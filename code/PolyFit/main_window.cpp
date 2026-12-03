@@ -121,6 +121,7 @@ MainWindow::~MainWindow()
 
 	AttributeSerializer::terminate();
 	Progress::instance()->set_client(nil) ;
+	Progress::terminate();
 	Logger::instance()->unregister_client(this);
 	Logger::terminate();
 }
@@ -258,7 +259,8 @@ void MainWindow::resetWeights() {
 	Method::weight_model_complexity = default_complexity_;
 
 	panelClick_->updateUI();
-	panelManual_->updateUI();
+	if (panelManual_)
+		panelManual_->updateUI();
 }
 
 
@@ -337,8 +339,6 @@ void MainWindow::createToolBar()
     solverBox_->addItem("GUROBI");
 #endif
     solverBox_->addItem("SCIP");
-	solverBox_->addItem("GLPK");
-	solverBox_->addItem("LPSOLVE");
 
 	QLabel* label = new QLabel(this);
 	label->setText("    Solver");
@@ -390,7 +390,7 @@ void MainWindow::about()
 #elif defined (ENV_64_BIT)
 	QString title = QMessageBox::tr("<h3>PolyFit (64-bit)</h3>");
 #else
-	QString title = QMessageBox::tr("<h3>PolyFit"</h3>);
+	QString title = QMessageBox::tr("<h3>PolyFit</h3>");
 #endif
 
 #ifndef NDEBUG
@@ -488,7 +488,7 @@ bool MainWindow::saveReconstruction()
 bool MainWindow::saveCandidateFaces()
 {
 	QString fileName = QFileDialog::getSaveFileName(this,
-		tr("Save candidate faces into an OBJ file"), optimizedMeshFileName_,
+		tr("Save candidate faces into an OBJ file"), hypothesisMeshFileName_,
 		tr("Mesh (*.obj)")
 	);
 
@@ -588,6 +588,9 @@ void MainWindow::snapshotScreen() {
 		tr("PNG Image (*.png)")
 	);
 
+	if (snapshotFileName.isEmpty())    // the user canceled the dialog
+		return;
+
 	canvas()->snapshotScreen(snapshotFileName);
 }
 
@@ -595,14 +598,10 @@ void MainWindow::snapshotScreen() {
 LinearProgramSolver::SolverName MainWindow::active_solver() const {
 	const QString& solverString = solverBox_->currentText();
 
-	//if (solverString == "GLPK")
-	//	return LinearProgramSolver::GLPK;
 #ifdef HAS_GUROBI
 	if (solverString == "GUROBI")
 		return LinearProgramSolver::GUROBI;
 #endif
-	//else if (solverString == "LPSOLVE")
-	//	return LinearProgramSolver::LPSOLVE;
 	
     // default to SCIP
 	return LinearProgramSolver::SCIP;

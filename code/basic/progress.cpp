@@ -74,12 +74,19 @@ Progress* Progress::instance() {
 }
 
 
+void Progress::terminate() {
+	delete instance_ ;
+	instance_ = nil ;
+}
+
+
 //_________________________________________________________
 
 
 ProgressClient::~ProgressClient() {
-	if (Progress::instance())
-		delete Progress::instance();
+	// Note: a client does not own the singleton. Deleting it here would leave
+	// Progress::instance_ dangling, and calling instance() would even create the
+	// singleton if it did not exist yet. Use Progress::terminate() instead.
 }
 
 //_________________________________________________________

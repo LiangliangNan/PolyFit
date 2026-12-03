@@ -48,7 +48,7 @@ public:
 
 	Map* generate();
 
-	void compute_confidences(Map* mesh, bool use_conficence = false);
+	void compute_confidences(Map* mesh, bool use_confidence = false);
 
 	// Intersection: a set of 'faces' intersecting at a common edge
 	struct SuperEdge : public std::vector<MapTypes::Halfedge*> {
@@ -76,7 +76,7 @@ private:
 
 	void merge(VertexGroup* g1, VertexGroup* g2);
 
-	// test if face 'f' insects plane 'plane'
+	// test if face 'f' intersects plane 'plane'
 	bool do_intersect(MapTypes::Facet* f, Plane3d* plane);
 
     struct Intersection {
@@ -145,6 +145,10 @@ private:
 	std::map<VertexGroup*, Plane3d*>	vertex_group_plane_;
 
 	std::vector<Plane3d*>  supporting_planes_;		// including the bbox face planes
+
+	// planes of previous runs: the meshes those runs produced may still reference
+	// them through their facet attributes, so keep them alive until 'clear()'
+	std::vector<Plane3d*>  retired_planes_;
 	float				   max_dist_;				// maximum distance to the supporting plane
 	
 	// How to use: triplet_intersection_[plane_min][plane_mid][plane_max]

@@ -53,6 +53,7 @@ public:
 	virtual ~Progress() ;
 
 	static Progress* instance() ;
+	static void terminate() ;
 
 	virtual void notify(std::size_t new_val) ;
 

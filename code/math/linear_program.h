@@ -224,9 +224,9 @@ public:
 	std::size_t num_binary_variables() const;
 
 	bool is_continuous() const;				// returns true if all variables are continuous
-	bool is_mix_integer_program() const;	// returns true if mixed inter program
-	bool is_integer_program() const;		// returns true if inter program
-	bool is_binary_proram() const;			// returns true if binary program
+	bool is_mix_integer_program() const;	// returns true if mixed integer program
+	bool is_integer_program() const;		// returns true if integer program
+	bool is_binary_program() const;			// returns true if binary program
 	
 	//////////////////////////////////////////////////////////////////////////
 

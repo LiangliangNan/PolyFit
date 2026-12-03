@@ -102,7 +102,7 @@ void bind_hypothesis_generator(py::module &m) {
             .def("refine_planes", &HypothesisGenerator::refine_planes, "Refine planes")
             .def("generate", &HypothesisGenerator::generate, "Generate candidate faces")
             .def("compute_confidences", &HypothesisGenerator::compute_confidences,
-                 py::arg("mesh"), py::arg("use_conficence") = false, "Compute confidences");
+                 py::arg("mesh"), py::arg("use_confidence") = false, "Compute confidences");
 }
 
 

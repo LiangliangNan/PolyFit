@@ -30,7 +30,7 @@ def main():
 
     # Input and output file paths
     input_file  = "../../../data/toy_data.bvg"          # <--- Update this path to your point cloud
-    output_file = "../../../data/toy_data-result.obj"   # <--- Update this path to where your want to save the result
+    output_file = "../../../data/toy_data-result.obj"   # <--- Update this path to where you want to save the result
 
     # Load point cloud from file
     point_cloud = polyfit.read_point_set(input_file)
@@ -64,7 +64,7 @@ def main():
     # Create an instance of FaceSelection
     selector = polyfit.FaceSelection(point_cloud, mesh)
     selector.optimize(hypothesis,
-                      polyfit.SCIP, # solver name (GUROBI requires a license, free for research and eduction)
+                      polyfit.SCIP, # solver name (GUROBI requires a license, free for research and education)
                       0.43,         # Weight of data fitting         <--- tune if needed.
                       0.27,         # Weight of model coverage       <--- tune if needed.
                       0.3)          # Weight of model complexity     <--- tune if needed.

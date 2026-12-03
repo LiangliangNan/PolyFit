@@ -88,7 +88,6 @@ private:
 	void writeSettings();
 	
 	bool doOpen(const QString &fileName);
-	bool doSave(const QString &fileName);
 
 	void setCurrentFile(const QString &fileName);
 	
@@ -126,4 +125,4 @@ private:
 	float default_complexity_;
 };
 
-#endif // TESTQGLVIEWER_H
+#endif // MAIN_WINDOW_H

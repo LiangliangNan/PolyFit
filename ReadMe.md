@@ -5,14 +5,14 @@
 
 
 # Polygonal surface reconstruction from point clouds 
-(implemented with C++ & with Python bindings)
+(implemented in C++ with Python bindings)
 
 
 
 ![](./images/polyfit.png)
 <p align="center">PolyFit reconstruction pipeline</p>
 
-PolyFit implements the hypothesis and selection based surface reconstruction method described in the following [paper](https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html):
+PolyFit implements the hypothesis-and-selection-based surface reconstruction method described in the following [paper](https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html):
 ```
 Liangliang Nan and Peter Wonka. 
 PolyFit: Polygonal Surface Reconstruction from Point Clouds. 
@@ -38,7 +38,7 @@ You can also build PolyFit from the source code (Python users see [here](./code/
 
   There are many options to build PolyFit. Choose one of the following (not an exhaustive list):
 
-  - Option 1 (purely on the command line): Use CMake to generate Makefiles and then `make` (on Linux/macOS) or `nmake`(on Windows with Microsoft 
+  - Option 1 (purely on the command line): Use CMake to generate Makefiles and then `make` (on Linux/macOS) or `nmake` (on Windows with Microsoft 
   Visual Studio). 
     - On Linux or macOS
         ```
@@ -85,12 +85,12 @@ This repository includes the following executable programs:
 ### Data
 Some test data can be downloaded from the [project page](https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html).
 
-More information about the data (e.g., data format) is described [here](./data/ReadMe-data.md).
+More information about the data (e.g., data format) is available [here](./data/ReadMe-data.md).
 
-**Plane extraction**. Incorporating plane extraction adds an unnecessary dependency to more third-party libraries (e.g., [RANSAC](http://cg.cs.uni-bonn.de/en/publications/paper-details/schnabel-2007-efficient/)). Besides, it has some randomness (due to the nature of RANSAC) and the data quality can vary a lot (it should be fine if some regions of the planes are missing). So I isolated this part from this demo version and you're expected to provide the planar segments as input. 
+**Plane extraction**. Incorporating plane extraction adds an unnecessary dependency on more third-party libraries (e.g., [RANSAC](http://cg.cs.uni-bonn.de/en/publications/paper-details/schnabel-2007-efficient/)). Besides, it has some randomness (due to the nature of RANSAC) and the data quality can vary a lot (it should be fine if some regions of the planes are missing). So I isolated this part from this demo version and you're expected to provide the planar segments as input. 
 
 You can use [Easy3D's Mapple](https://github.com/LiangliangNan/Easy3D/releases) to extract planes from point clouds. 
-After you load the point cloud to Mapple, go to the menu 'Point Cloud' -> "RANSAC primitive extraction', select "Plane" as the target primitive type, 
+After you load the point cloud to Mapple, go to the menu 'Point Cloud' -> 'RANSAC primitive extraction', select "Plane" as the target primitive type, 
 tune the parameters (if needed), and then click the "Extract" button. Then the extracted planar primitives will be visualized with each primitive randomly colored. 
 You can save the extracted planes into a file in 'bvg' (**B**inary **V**ertex **G**roup) format. The ASCII 'vg' format also works but is slower. 
 Please note, PolyFit assumes that the model is closed and all necessary planes are provided. 
@@ -102,10 +102,10 @@ Two solvers, namely Gurobi and SCIP (with source code), are provided in PolyFit.
 The Gurobi solver is more efficient and reliable and should always be your first choice.
 To use Gurobi, you need to install it and also obtain a license (free for academic use) from 
 [here](https://www.gurobi.com/downloads/end-user-license-agreement-academic/). You may also need to modify the path(s) 
-to Gurobi in [FindGUROBI.cmake](./code/cmake/FindGUROBI.cmake), for CMake to find Gurobi.
+to Gurobi in [FindGUROBI.cmake](./code/cmake/FindGUROBI.cmake), so that CMake can find Gurobi.
 In case you want a fast but open-source solver, please try SCIP, which is slower than Gurobi but acceptable. 
 The GLPK and lp_solve solvers (only available in previous PolyFit distributions) can only manage to solve small problems. 
-They are too slow (and thus may not guarantee to succeed). For example the data "Fig1", Gurobi takes only 0.02 seconds, while lp_solve 15 minutes. 
+They are too slow (and thus may not guarantee to succeed). For example, for the data "Fig1", Gurobi takes only 0.02 seconds, while lp_solve takes 15 minutes. 
 
 **Note for Linux users:** You may have to build the Gurobi library (`libgurobi_c++.a`) because the prebuilt one in the original package might NOT be compatible with your compiler. To do so, go to `src/build` and run `make`. Then replace the original `libgurobi_c++.a` (in the `lib` directory) with your generated file.
       
@@ -131,7 +131,7 @@ If you use the code/program (or part) of PolyFit in scientific work, please cite
 ---
 
 ### License
-This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation; either version 3 of the License or (at your option) any later version. The full text of the license can be found in the accompanying LICENSE file.
+This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation; either version 3 of the License, or (at your option) any later version. The full text of the license can be found in the accompanying LICENSE file.
 
 ---
 

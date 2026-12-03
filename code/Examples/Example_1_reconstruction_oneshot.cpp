@@ -43,10 +43,10 @@ int main(int argc, char **argv)
     // reconstruction
     auto mesh = reconstruct(
             point_cloud,
-            LinearProgramSolver::SCIP, // (GUROBI requires a license, which is free for research and eduction)
-            0.43,  // Weight of data_fitting
-            0.27,  // Weight of model_coverage
-            0.3   // Weight of model_complexity
+            LinearProgramSolver::SCIP, // (GUROBI requires a license, which is free for research and education)
+            0.43f,  // Weight of data_fitting
+            0.27f,  // Weight of model_coverage
+            0.3f    // Weight of model_complexity
     );
 
     if (!mesh) {

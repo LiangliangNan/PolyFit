@@ -269,7 +269,7 @@ void PaintCanvas::keyPressEvent(QKeyEvent *e) {
 void PaintCanvas::snapshotScreen(const QString& fileName) {
 	bool need_hide = show_coord_sys_;
 	if (need_hide)
-		show_coord_sys_ = false;  // hide the coord system temporally
+		show_coord_sys_ = false;  // hide the coord system temporarily
 
 	show_hint_text_ = false;
 	show_mouse_hint_ = false;
@@ -555,7 +555,7 @@ void PaintCanvas::generateQualityMeasures() {
 	}
 
 	const EdgeStyle s = mesh_render_->sharp_edge_style();
-	if (s.visible) { // temporally disable rendering a large number of sharp edges
+	if (s.visible) { // temporarily disable rendering a large number of sharp edges
 		EdgeStyle ss = s;
 		ss.visible = false;
 		mesh_render_->set_sharp_edge_style(ss);

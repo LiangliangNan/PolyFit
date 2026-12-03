@@ -14,7 +14,7 @@ The example data (along with additional test data and the reconstructed 3D model
 https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
 
 For your own data, you can use [Easy3D's Mapple](https://github.com/LiangliangNan/Easy3D/releases) to extract planes. 
-After you load the point cloud to Mapple, go to the menu 'Point Cloud' -> "RANSAC primitive extraction', select "Plane" as the target primitive type, 
+After you load the point cloud to Mapple, go to the menu 'Point Cloud' -> 'RANSAC primitive extraction', select "Plane" as the target primitive type, 
 tune the parameters if needed, and then click the "Extract" button. Then the extracted planar primitives will be visualized with each primitive randomly colored. 
 You can save the extracted planes into a file in 'bvg' (Binary Vertex Group) format. The ASCII 'vg' format also works but is slower. 
 
@@ -32,7 +32,7 @@ PolyFit assumes that planar segments have been extracted properly and are stored
 PolyFit handles planes only, so the model parameters are simply the plane parameters (e.g., a, b, c, and d in the plane 
 equation ax + by + cz + d = 0).
 
-Below is a details description of the ASCII vg format. The source code of PolyFit also contains an implementation for binary format. Please refer to [point_set_serializer_vg.cpp](https://github.com/LiangliangNan/PolyFit/blob/main/code/model/point_set_serializer_vg.cpp) of the source code for more information.
+Below is a detailed description of the ASCII vg format. The source code of PolyFit also contains an implementation for binary format. Please refer to [point_set_serializer_vg.cpp](https://github.com/LiangliangNan/PolyFit/blob/main/code/model/point_set_serializer_vg.cpp) of the source code for more information.
 
 ```
 // coordinates of the points 
@@ -63,7 +63,7 @@ num_group_parameters: 4    // must be 4 (planes are represented using 4 paramete
 group_parameters: a b c d  // 4 floating point numbers (e.g., a, b, c, and d for a plane)
 group_label: label         // the label (a string) of the 1st vertex group
 group_color: r g b         // 3 floating point numbers denoting the color of the 1st vertex group
-group_num_points: N        // N is an integer denoting the number of points in the 1st vertex group
+group_num_point: N         // N is an integer denoting the number of points in the 1st vertex group
 id1 ... idN                // N integer numbers denoting the indices of the points in the 1st vertex group
 num_children: 0            // a segment/primitive/object may contain subgroups, but for PolyFit this must be 0
 ...                        // the information of the groups (except the first and last groups)
@@ -72,7 +72,7 @@ num_group_parameters: 4
 group_parameters: a b c d
 group_label: label
 group_color: r g b
-group_num_points: N
+group_num_point: N
 id1 ... idN
 num_children: 0
 ```
@@ -97,7 +97,7 @@ num_groups: 7                 // there are 7 segments in this point cloud
 group_type: 0                 // the first segment is a plane
 num_group_parameters: 4       // there are 4 parameters for the plane
 group_parameters: -0.00494 -0.11430 0.99343 -0.03321  //a,b,c,and d in the plane equation ax+by+cz+d=0
-group_label: unknown          // the label for the plane is ¡°unknown¡± (not given)
+group_label: unknown          // the label for the plane is "unknown" (not given)
 group_color: 0.1 0.6 0.2
 group_num_point: 14433        // the plane consists of 14433 points
 30493 ... 8798                // here are the indices of the 14433 points

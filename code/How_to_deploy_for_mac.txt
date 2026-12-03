@@ -1,5 +1,5 @@
 Note: 
-This is a log of the steps the first time I depolyed PolyFit on macOS. There are tools that can do all the tricks automatically.
+This is a log of the steps the first time I deployed PolyFit on macOS. There are tools that can do all the tricks automatically.
 
 0. Go to the directory where the bundle file locates.
 
@@ -94,11 +94,11 @@ For PolyFit, it is:
 
 
 8. Boost dylib.
-	cp -R /opt/local/lib-/libboost_thread-mt.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib-/libboost_system-mt.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib-/libboost_chrono-mt.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib-/libboost_date_time-mt.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib-/libboost_atomic-mt.dylib PolyFit.app/Contents/Frameworks/
+	cp -R /opt/local/lib/libboost_thread-mt.dylib PolyFit.app/Contents/Frameworks/
+	cp -R /opt/local/lib/libboost_system-mt.dylib PolyFit.app/Contents/Frameworks/
+	cp -R /opt/local/lib/libboost_chrono-mt.dylib PolyFit.app/Contents/Frameworks/
+	cp -R /opt/local/lib/libboost_date_time-mt.dylib PolyFit.app/Contents/Frameworks/
+	cp -R /opt/local/lib/libboost_atomic-mt.dylib PolyFit.app/Contents/Frameworks/
 	install_name_tool -change /opt/local/lib/libboost_thread-mt.dylib  "@executable_path/../Frameworks/libboost_thread-mt.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
 	install_name_tool -change /opt/local/lib/libboost_system-mt.dylib  "@executable_path/../Frameworks/libboost_system-mt.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
 	install_name_tool -change /opt/local/lib/libboost_chrono-mt.dylib  "@executable_path/../Frameworks/libboost_chrono-mt.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib

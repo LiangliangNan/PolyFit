@@ -65,7 +65,7 @@ static std::list<unsigned int> points_on_plane(VertexGroup* g, const Plane3d& pl
 		int idx = g->at(i);
 		const vec3& p = points[idx];
 
-		float sdist = plane.squared_ditance(p);
+		float sdist = plane.squared_distance(p);
 		float dist = std::sqrt(sdist);
 		if (dist < dist_threshold)
 			result.push_back(idx);
@@ -122,7 +122,7 @@ void HypothesisGenerator::refine_planes() {
 		for (std::size_t j = 0; j < g->size(); ++j) {
 			int idx = g->at(j);
 			const vec3& p = points[idx];
-			float sdist = plane.squared_ditance(p);
+			float sdist = plane.squared_distance(p);
 			g_max_dist = std::max(g_max_dist, std::sqrt(sdist));
 		}
 
@@ -172,6 +172,9 @@ void HypothesisGenerator::refine_planes() {
 
 
 void HypothesisGenerator::collect_valid_planes() {
+	// Retire (rather than drop) the planes of a previous run: the mesh produced by
+	// that run may still reference them through its facet attributes.
+	retired_planes_.insert(retired_planes_.end(), supporting_planes_.begin(), supporting_planes_.end());
 	supporting_planes_.clear();
 	plane_segments_.clear();
 	vertex_group_plane_.clear();
@@ -437,7 +440,7 @@ Map* HypothesisGenerator::compute_proxy_mesh(Map* bbox_mesh) {
 
 						FOR_EACH_FACET(Map, bbox_mesh, fc) {
 							Plane3d* bbox_plane = bbox_mesh_face_supporting_plane[fc];
-							if ((bbox_plane->squared_ditance(h->vertex()->point()) < 1e-6) && (bbox_plane->squared_ditance(h->prev()->vertex()->point()) < 1e-6)) {
+							if ((bbox_plane->squared_distance(h->vertex()->point()) < 1e-6) && (bbox_plane->squared_distance(h->prev()->vertex()->point()) < 1e-6)) {
 								edge_source_planes[h].insert(bbox_plane);
 								break;
 							}
@@ -529,12 +532,12 @@ void HypothesisGenerator::compute_intersections(
     do {
         const vec3& s = h->opposite()->vertex()->point();
         const vec3& t = h->vertex()->point();
-        if (plane->squared_ditance(t) <= Method::snap_sqr_distance_threshold) {		// plane cuts at vertex 't'
+        if (plane->squared_distance(t) <= Method::snap_sqr_distance_threshold) {		// plane cuts at vertex 't'
             Intersection it(Intersection::EXISTING_VERTEX);
             it.vtx = h->vertex();
             vts.push_back(it);
         }
-        else if (plane->squared_ditance(s) > Method::snap_sqr_distance_threshold) {	// cut at the edge
+        else if (plane->squared_distance(s) > Method::snap_sqr_distance_threshold) {	// cut at the edge
             const std::set<Plane3d*>& source_planes = edge_source_planes_[h];
             if (source_planes.size() == 2) {  // if the edge was computed from two faces, I use the source faces for computing the intersecting point
                 if (plane->intersection(s, t)) {
@@ -552,7 +555,13 @@ void HypothesisGenerator::compute_intersections(
                         else {
                             vec3 q;
                             if (intersection_plane_triplet(plane1, plane2, plane3, q)) {
-                                triplet_intersection_[plane1][plane2][plane3] = p; // store the intersection in our data base
+                                // store the intersection in our data base, using the same (ascending) plane order
+                                // as triplet_intersection() and query_intersection() do
+                                Plane3d* planes[3] = { plane1, plane2, plane3 };
+                                std::sort(planes, planes + 3);
+                                vec3* new_point = new vec3(q);
+                                triplet_intersection_[planes[0]][planes[1]][planes[2]] = new_point;
+                                intersecting_points_.push_back(new_point);   // owned; released in clear()
                                 Intersection it(Intersection::NEW_VERTEX);
                                 it.edge = h;
                                 it.pos = q;
@@ -925,6 +934,10 @@ Map* HypothesisGenerator::generate() {
 
 	Map* bbox_mesh = construct_bbox_mesh();
 	Map* mesh = compute_proxy_mesh(bbox_mesh);
+	// the bbox mesh is only a helper for constructing the proxy mesh
+	delete bbox_mesh;
+	bbox_mesh = nil;
+
 	if (!mesh)
 		return nil;
 
@@ -956,9 +969,16 @@ void HypothesisGenerator::clear() {
 		delete supporting_planes_[i];
 	supporting_planes_.clear();
 
+	for (std::size_t i = 0; i < retired_planes_.size(); ++i)
+		delete retired_planes_[i];
+	retired_planes_.clear();
+
 	for (std::size_t i = 0; i < intersecting_points_.size(); ++i)
 		delete intersecting_points_[i];
 	intersecting_points_.clear();
+
+	// the intersection database points into the storage released above
+	triplet_intersection_.clear();
 }
 
 
@@ -1025,7 +1045,7 @@ float HypothesisGenerator::compute_point_confidences(PointSet* pset, int s1 /* =
 }
 
 
-void HypothesisGenerator::compute_confidences(Map* mesh, bool use_conficence /* = false */) {
+void HypothesisGenerator::compute_confidences(Map* mesh, bool use_confidence /* = false */) {
 	facet_attrib_supporting_vertex_group_.bind(mesh, Method::facet_attrib_supporting_vertex_group);
 
 	StopWatch w;
@@ -1045,7 +1065,7 @@ void HypothesisGenerator::compute_confidences(Map* mesh, bool use_conficence /* 
 		for (std::size_t j = 0; j < g->size(); ++j) {
 			int idx = g->at(j);
 			const vec3& p = pts[idx];
-			float sdist = plane.squared_ditance(p);
+			float sdist = plane.squared_distance(p);
 			max_dist = std::max(max_dist, sdist);
 		}
 	}
@@ -1077,7 +1097,7 @@ void HypothesisGenerator::compute_confidences(Map* mesh, bool use_conficence /* 
 
 		std::vector<unsigned int> points;
 		double num = facet_points_projected_in(pset_, g, f, max_dist, points);
-		if (use_conficence)
+		if (use_confidence)
 			facet_attrib_supporting_point_num[f] = num;
 		else
 			facet_attrib_supporting_point_num[f] = static_cast<double>(points.size());
@@ -1125,7 +1145,7 @@ float HypothesisGenerator::facet_points_projected_in(PointSet* pset, VertexGroup
 		const vec2& q = Geom::to_2d(orig, base1, base2, p);
 		if (Geom::point_is_in_polygon(plg2d, q)) {
 			points.push_back(idx);
-			float dist = std::sqrt(plane.squared_ditance(p));
+			float dist = std::sqrt(plane.squared_distance(p));
 			if (dist < epsilon) { // in case of numerical issues (floating point precision)
 				count += (1 - dist / epsilon) * confidences[idx];
 			}

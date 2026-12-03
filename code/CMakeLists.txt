@@ -16,8 +16,9 @@ project(PolyFit VERSION ${PolyFit_VERSION_STRING})
 # One shouldn't generate the BUILD project directly in the SOURCES folder!
 if ( ${CMAKE_CURRENT_BINARY_DIR} STREQUAL ${CMAKE_CURRENT_SOURCE_DIR} )
         if ( NOT SAME_BUILD_AND_SOURCE_FOLDER_WARNING_ALREADY_ISSUED )
-                message(FATAL_ERROR "It is not advised to BUILD the binaries directly in the SOURCE folder!\n If you want to proceed with this option, just CONFIGURE the project once again" )
-                set( SAME_BUILD_AND_SOURCE_FOLDER_WARNING_ALREADY_ISSUED TRUE )
+                # Warn only once: configuring again is the documented way to proceed with an in-source build.
+                message(WARNING "It is not advised to BUILD the binaries directly in the SOURCE folder!\n If you want to proceed with this option, just CONFIGURE the project once again" )
+                set( SAME_BUILD_AND_SOURCE_FOLDER_WARNING_ALREADY_ISSUED TRUE CACHE INTERNAL "In-source build warning already issued" )
         endif()
 endif()
 
@@ -29,7 +30,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
         # The /MP flag is available and works as intended with the MSVC compiler
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /MP")
-elseif(CMAKE_BUILD_PARALLEL_LEVEL)
+elseif(NOT DEFINED CMAKE_BUILD_PARALLEL_LEVEL)
         # Use build system parallelism (e.g., `make -j` or `ninja`)
         set(CMAKE_BUILD_PARALLEL_LEVEL 8) # Example: Use 8 threads
 endif()

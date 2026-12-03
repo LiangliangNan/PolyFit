@@ -324,7 +324,7 @@ namespace FileUtils {
 
 	// strip all extensions from the filename.
 	std::string name_less_all_extensions(const std::string& file_name) {
-		// Finds start serach position: from last slash, or the begining of the string if none found
+		// Finds start search position: from last slash, or the beginning of the string if none found
 		std::string::size_type startPos = file_name.find_last_of(PATH_SEPARATORS);  // Finds forward slash *or* back slash
 		if (startPos == std::string::npos) 
 			startPos = 0;

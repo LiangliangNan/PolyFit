@@ -76,7 +76,7 @@ public:
 	inline FT value(const Point3& p) const { return (coeff_[0] * p.x + coeff_[1] * p.y + coeff_[2] * p.z + coeff_[3]); }
 
 	// squared distance of a point 'p' to this plane
-	FT	squared_ditance(const Point3 &p) const;
+	FT	squared_distance(const Point3 &p) const;
 
 	// compute the intersection with 'line'.
 	// returns false if the line is parallel with this plane.
@@ -227,9 +227,9 @@ typename GenericPlane3<FT>::Point3 GenericPlane3<FT>::point() const {
 
 
 // return values:
-//   1: p is on the positive side
-//  -1: p is on the negative side
-//   0: the point p is and 0 if the point is belonging the plane.
+//   POSITIVE: p is on the positive side
+//   NEGATIVE: p is on the negative side
+//   ZERO:     p lies on the plane
 template <class FT> inline
 Sign GenericPlane3<FT>::orient(const Point3& p) const {
 	FT v = value(p);
@@ -259,7 +259,7 @@ typename GenericPlane3<FT>::Point3 GenericPlane3<FT>::projection(const Point3& p
 
 
 template <class FT> inline
-FT GenericPlane3<FT>::squared_ditance(const Point3& p) const {
+FT GenericPlane3<FT>::squared_distance(const Point3& p) const {
 	FT v = value(p);
 	return (v * v) / (coeff_[0] * coeff_[0] + coeff_[1] * coeff_[1] + coeff_[2] * coeff_[2]);
 }
@@ -269,7 +269,7 @@ template <class FT> inline
 bool GenericPlane3<FT>::intersection(const Line3& line) const {
 	Vector3 dir = line.direction();
 	FT c = dot(dir, normal());
-	if (mpl_abs(c) < 1e-15)
+	if (std::abs(c) < 1e-15)
 		return false;
 	else
 		return true;

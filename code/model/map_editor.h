@@ -83,7 +83,7 @@ public:
     void inside_out(bool reorient_normal = true);
 
     /**
-    * Checks wether the two specified half-edges can be glued,
+    * Checks whether the two specified half-edges can be glued,
     * from a topological point of view. h0 and h1 should point
     * in reverse direction, and should be on the border.
     */

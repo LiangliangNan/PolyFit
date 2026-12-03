@@ -246,6 +246,8 @@ void PointSetSerializer_vg::load_vg(PointSet* pset, const std::string& file_name
 		input >> dumy >> num_children;
 		for (int j = 0; j<num_children; ++j) {
 			VertexGroup::Ptr chld = read_ascii_group(input);
+			if (!chld)
+				continue;
 			if (!chld->empty()) {
 				chld->set_point_set(pset);
 				g->add_child(chld);
@@ -363,12 +365,13 @@ void PointSetSerializer_vg::load_bvg(PointSet* pset, const std::string& file_nam
 		input.read((char*)&num_children, sizeof(int));
 		for (int j = 0; j < num_children; ++j) {
 			VertexGroup::Ptr chld = read_binary_group(input);
+			if (!chld)
+				continue;
 			if (!chld->empty()) {
 				chld->set_point_set(pset);
 				g->add_child(chld);
 			}
-			else
-				delete chld;
+			// note: chld is reference counted and released automatically
 		}
 	}
 }

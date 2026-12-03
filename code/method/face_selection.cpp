@@ -345,8 +345,8 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
 #if 1
     // check if input is legal
     for (std::size_t i = 0; i<adjacency.size(); ++i) {
-        const auto& SuperEdge = adjacency[i];
-        if (SuperEdge.size() != 2) {
+        const auto& fan = adjacency[i];
+        if (fan.size() != 2) {
             Logger::err("-") << "number of faces associated with an edge should be 2." << std::endl;
             return;
         }

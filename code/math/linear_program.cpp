@@ -367,13 +367,13 @@ std::size_t LinearProgram::num_continuous_variables() const {
 
 
 std::size_t LinearProgram::num_integer_variables() const {
-	std::size_t num_iteger_var = 0;
+	std::size_t num_integer_var = 0;
 	for (std::size_t i = 0; i < variables_.size(); ++i) {
 		const Variable* v = variables_[i];
 		if (v->variable_type() == Variable::INTEGER || v->variable_type() == Variable::BINARY)
-			++num_iteger_var;
+			++num_integer_var;
 	}
-	return num_iteger_var;
+	return num_integer_var;
 }
 
 std::size_t LinearProgram::num_binary_variables() const {
@@ -394,14 +394,14 @@ bool LinearProgram::is_continuous() const {
 }
 
 
-// returns true if mixed inter program
+// returns true if mixed integer program
 bool LinearProgram::is_mix_integer_program() const {
 	std::size_t num = num_continuous_variables();
 	return (num > 0) && (num < variables_.size());
 }
 
 
-// returns true if inter program
+// returns true if integer program
 bool LinearProgram::is_integer_program() const {
 	std::size_t num = num_integer_variables();
 	return (num > 0) && (num == variables_.size()); // or (num_continuous_variables() == 0)
@@ -409,7 +409,7 @@ bool LinearProgram::is_integer_program() const {
 
 
 // returns true if binary program
-bool LinearProgram::is_binary_proram() const {
+bool LinearProgram::is_binary_program() const {
 	std::size_t num = num_binary_variables();
 	return (num > 0) && (num == variables_.size());
 }
