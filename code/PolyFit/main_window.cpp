@@ -541,12 +541,12 @@ bool MainWindow::doOpen(const QString &fileName)
 		hypothesisMeshFileName_ = pointCloudFileName_;
 		int idx = fileName.lastIndexOf(".");
 		hypothesisMeshFileName_.truncate(idx);
-		hypothesisMeshFileName_.append(".eobj");
+		hypothesisMeshFileName_.append("-hypo.obj");
 
 		optimizedMeshFileName_ = pointCloudFileName_;
 		idx = fileName.lastIndexOf(".");
 		optimizedMeshFileName_.truncate(idx);
-		optimizedMeshFileName_.append(".obj");
+		optimizedMeshFileName_.append("-result.obj");
 	}
 
 	if (pset || mesh) {
