@@ -22,6 +22,9 @@
 #include <model/map_geometry.h>
 #include <math/quaternion.h>
 
+#include <cmath>
+#include <vector>
+
 /* this is how we can safely include GLU */
 #if defined(__APPLE__) && defined(__MACH__)
 #   include <OpenGL/glu.h>
@@ -33,6 +36,100 @@
 #endif
 
 static GLUquadric* g_quadric = 0;
+
+namespace {
+
+    double cross2(const vec2& a, const vec2& b) {
+        return a.x * b.y - a.y * b.x;
+    }
+
+    bool point_in_triangle(const vec2& p, const vec2& a, const vec2& b, const vec2& c) {
+        const double d1 = cross2(b - a, p - a);
+        const double d2 = cross2(c - b, p - b);
+        const double d3 = cross2(a - c, p - c);
+        return (d1 > 0.0 && d2 > 0.0 && d3 > 0.0) || (d1 < 0.0 && d2 < 0.0 && d3 < 0.0);
+    }
+
+    // Divides a planar polygon into triangles (ear clipping). GL_POLYGON needs a convex
+    // polygon, so a non-convex polygon is drawn as triangles.
+    void triangulate(const std::vector<vec3>& points, const vec3& normal, std::vector<int>& triangles) {
+        const int num = static_cast<int>(points.size());
+        if (num < 3)
+            return;
+
+        // a 2D system on the plane of the polygon
+        vec3 axis(0.0, 0.0, 1.0);
+        if (std::abs(normal.z) > 0.9)
+            axis = vec3(1.0, 0.0, 0.0);
+        const vec3 u = normalize(cross(axis, normal));
+        const vec3 w = cross(normal, u);
+
+        std::vector<vec2> p(num);
+        for (int i = 0; i < num; ++i) {
+            const vec3 d = points[i] - points[0];
+            p[i] = vec2(dot(d, u), dot(d, w));
+        }
+
+        double area = 0.0;
+        for (int i = 0; i < num; ++i)
+            area += p[i].x * p[(i + 1) % num].y - p[(i + 1) % num].x * p[i].y;
+
+        // the vertices in counter-clockwise order
+        std::vector<int> order(num);
+        for (int i = 0; i < num; ++i)
+            order[i] = (area >= 0.0) ? i : (num - 1 - i);
+
+        int count = num;
+        int guard = 0;
+        while (count > 3 && guard++ < 2 * num) {
+            bool ear = false;
+            for (int i = 0; i < count; ++i) {
+                const int i0 = order[(i + count - 1) % count];
+                const int i1 = order[i];
+                const int i2 = order[(i + 1) % count];
+                if (cross2(p[i1] - p[i0], p[i2] - p[i1]) <= 0.0)
+                    continue;   // not a convex corner
+
+                bool inside = false;
+                for (int k = 0; k < count && !inside; ++k) {
+                    const int ik = order[k];
+                    if (ik == i0 || ik == i1 || ik == i2)
+                        continue;
+                    if (point_in_triangle(p[ik], p[i0], p[i1], p[i2]))
+                        inside = true;
+                }
+                if (inside)
+                    continue;
+
+                triangles.push_back(i0);
+                triangles.push_back(i1);
+                triangles.push_back(i2);
+                order.erase(order.begin() + i);
+                --count;
+                ear = true;
+                break;
+            }
+            if (!ear)
+                break;
+        }
+
+        if (count == 3) {
+            triangles.push_back(order[0]);
+            triangles.push_back(order[1]);
+            triangles.push_back(order[2]);
+        }
+        else {
+            // the polygon is not simple: draw it as a fan
+            triangles.clear();
+            for (int i = 1; i + 1 < num; ++i) {
+                triangles.push_back(0);
+                triangles.push_back(i);
+                triangles.push_back(i + 1);
+            }
+        }
+    }
+
+} // namespace
 
 SurfaceRender::SurfaceRender(Canvas* cvs) 
 	: canvas_(cvs)
@@ -128,13 +225,23 @@ void SurfaceRender::draw_surface(Map* mesh) {
 		if (facet_color_.is_bound())
 			glColor4fv(facet_color_[it].data());
 
-		glBegin(GL_POLYGON);
+		// GL_POLYGON needs a convex polygon, so the facet is drawn as triangles.
+		std::vector<vec3> points;
 		Map::Halfedge* jt = it->halfedge();
 		do {
-			const vec3& p = jt->vertex()->point();
-			glVertex3fv(p.data());
+			points.push_back(jt->vertex()->point());
 			jt = jt->next();
 		} while (jt != it->halfedge());
+
+		std::vector<int> triangles;
+		triangulate(points, n, triangles);
+
+		glBegin(GL_TRIANGLES);
+		for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+			glVertex3fv(points[triangles[i]].data());
+			glVertex3fv(points[triangles[i + 1]].data());
+			glVertex3fv(points[triangles[i + 2]].data());
+		}
 		glEnd();
 	}
 

@@ -30,6 +30,7 @@
 #include <method/hypothesis_generator.h>
 #include <method/face_selection.h>
 #include <method/method_global.h>
+#include <method/plane_merger.h>
 
 #include "main_window.h"
 
@@ -612,30 +613,14 @@ void PaintCanvas::optimization() {
                       Method::weight_model_coverage,
                       Method::weight_model_complexity);
 
-#if 0 // not stable!!!
-    { // to stitch the coincident edges and related vertices
-		const HypothesisGenerator::Adjacency& adjacency = hypothesis_->extract_adjacency(mesh);
-        MapEditor editor(mesh);
-        for (auto pair : adjacency) {
-            if (pair.size() != 2) {
-                std::cerr << "error: an edge should be associated with two faces" << std::endl;
-                continue;
-            }
-            auto h0 = pair[0];
-            auto h1 = pair[1];
-            if (dot(Geom::vector(h0), Geom::vector(h1)) < 0)
-                editor.glue(h0->opposite(), h1->opposite());
-        }
-
-        int num = 0;
-        FOR_EACH_EDGE(Map, mesh, it) {
-            if (it->is_border_edge())
-                ++num;
-        }
-        if (num == 0)
-            Logger::out("-") << "final model is watertight" << std::endl;
-        else
-            Logger::warn("-") << "final model has " << num << " border edges" << std::endl;
+#if 0
+    // merge the faces lying on the same plane, so that the saved/exported model shows only
+    // the edges between different planes (the same as the rendering)
+    PlaneMerger merger(mesh);
+    Map* merged_mesh = merger.merge();
+    if (merged_mesh) {
+        delete mesh;
+        mesh = merged_mesh;
     }
 #endif
 

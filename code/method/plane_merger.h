@@ -1,0 +1,65 @@
+/* ---------------------------------------------------------------------------
+ * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
+ * https://3d.bk.tudelft.nl/liangliang/
+ *
+ * This file is part of PolyFit. If it is useful in your research/work,
+ * I would be grateful if you show your appreciation by citing it:
+ *
+ *     Liangliang Nan and Peter Wonka.
+ *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *     ICCV 2017.
+ *
+ *  For more information:
+ *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ---------------------------------------------------------------------------
+ */
+
+#ifndef _PLANE_MERGER_H_
+#define _PLANE_MERGER_H_
+
+#include <method/method_common.h>
+
+class Map;
+
+/**
+ * @brief Merges the faces that lie on the same plane into a single polygon.
+ * @details The result of the face selection step is a set of convex faces. Several faces can
+ *      lie on the same plane (they originate from the same candidate plane). PolyFit renders
+ *      only the edges between different planes, but other software shows all the faces and
+ *      thus all the edges.
+ *      This class takes such a model and merges the faces of each planar region into one
+ *      polygon. The output is a general polygonal surface mesh: one polygon represents one
+ *      planar region and its edges are the edges between different planes.
+ *      A facet of the model cannot have holes. So a region with holes is divided into simple
+ *      polygons: each hole is opened by two cuts between the region boundary and the hole.
+ *      These cuts are extra edges inside the plane. If a region cannot be divided, its faces
+ *      are kept.
+ *      A loop of the boundary with a negligible area (a sliver) is ignored, so it does not
+ *      add a cut and a tiny polygon.
+ *      The class uses the positions of the vertices, not their identity: a model read from a
+ *      file often contains the same position more than once, and such vertices must be one
+ *      vertex to trace the boundary of a plane.
+ *      The input model is not modified.
+ */
+class METHOD_API PlaneMerger
+{
+public:
+    // 'model' is the reconstructed model (e.g., the result of FaceSelection::optimize()).
+    explicit PlaneMerger(Map* model);
+    ~PlaneMerger();
+
+    // Returns the merged model. The caller owns the returned model.
+    // Returns nullptr if the merging fails.
+    Map* merge();
+
+    // A vertex on a straight boundary is removed. A vertex is on a straight boundary if its
+    // distance to the segment between its two neighbors is smaller than 'eps'.
+    // If 'eps' <= 0, a value relative to the size of the model is used (this is the default).
+    void set_collinearity_tolerance(double eps) { epsilon_ = eps; }
+
+private:
+    Map*   model_;
+    double epsilon_;
+};
+
+#endif
