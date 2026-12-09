@@ -625,18 +625,16 @@ void PaintCanvas::optimization() {
 #endif
 
 		optimized_mesh_ = mesh;
-
-		main_window_->checkBoxShowInput->setChecked(false);
-		main_window_->checkBoxShowCandidates->setChecked(false);
-		main_window_->checkBoxShowResult->setChecked(true);
-		main_window_->actionOptimization->setDisabled(false);
-		main_window_->defaultRenderingForResult();
-
 		hint_text_ = "Done! You may tune the parameters to reproduce the result.";
 		hint_text2nd_ = "To see where the faces originate, check \'Per-face Color\' in the rendering panel.";
-
-		update_all();
 	}
 	else
 		hint_text_ = "Optimization failed. Check the details in 'PolyFit.log'.";
+
+	main_window_->checkBoxShowInput->setChecked(false);
+	main_window_->checkBoxShowCandidates->setChecked(false);
+	main_window_->checkBoxShowResult->setChecked(true);
+	main_window_->actionOptimization->setDisabled(false);
+	main_window_->defaultRenderingForResult();
+	update_all();
 }
