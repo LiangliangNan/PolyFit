@@ -685,9 +685,9 @@ void PolyFitViewer::save_mesh(Map* mesh, std::string& file_name, const char* wha
 
 void PolyFitViewer::snapshot_screen() {
     std::string default_name = optimized_mesh_file_.empty() ? "snapshot" : base_name(optimized_mesh_file_);
-    default_name += ".bmp";
+    default_name += ".png";
 
-    const std::string file_name = easy3d::dialog::save("Please choose a file name", default_name, {"*.bmp"});
+    const std::string file_name = easy3d::dialog::save("Please choose a file name", default_name, {"*.png", "*.bmp"});
     if (file_name.empty())
         return;
 

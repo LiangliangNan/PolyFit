@@ -16,17 +16,14 @@
 
 #include "icons.h"
 
-// stb_image: a single header image loader (public domain, https://github.com/nothings/stb).
-// It is used only here, to read the PNG files of the tool bar icons.
-#define STB_IMAGE_IMPLEMENTATION
-#include <3rd_party/stb/stb_image.h>
-
 #include <imgui.h>
 
+#include <easy3d/fileio/image_io.h>
 #include <easy3d/viewer/opengl.h>
 
 #include <algorithm>
 #include <iostream>
+#include <vector>
 
 
 namespace icons {
@@ -34,9 +31,11 @@ namespace icons {
     Icon load(const std::string& file_name) {
         Icon icon;
 
+        // four channels (RGBA), with the first row of the image at the top, as the texture
+        // coordinates of ImGui expect it
+        std::vector<unsigned char> pixels;
         int width = 0, height = 0, channels = 0;
-        unsigned char* pixels = stbi_load(file_name.c_str(), &width, &height, &channels, 4);
-        if (!pixels) {
+        if (!easy3d::ImageIO::load(file_name, pixels, width, height, channels, 4, false)) {
             std::cerr << "cannot load the icon " << file_name << std::endl;
             return icon;
         }
@@ -48,10 +47,8 @@ namespace icons {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
         glBindTexture(GL_TEXTURE_2D, 0);
-
-        stbi_image_free(pixels);
 
         icon.texture = texture;
         return icon;

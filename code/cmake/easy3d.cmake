@@ -23,11 +23,14 @@ set(EASY3D_UTIL_SOURCES
 set(EASY3D_FILEIO_SOURCES
     ${EASY3D_DIR}/fileio/graph_io.cpp
     ${EASY3D_DIR}/fileio/graph_io_ply.cpp
+    ${EASY3D_DIR}/fileio/image_io.cpp
     ${EASY3D_DIR}/fileio/ply_reader_writer.cpp
     ${EASY3D_DIR}/fileio/point_cloud_io.cpp
+    ${EASY3D_DIR}/fileio/point_cloud_io_vg.cpp
     ${EASY3D_DIR}/fileio/point_cloud_io_xyz.cpp
     ${EASY3D_DIR}/fileio/surface_mesh_io.cpp
     ${EASY3D_DIR}/fileio/surface_mesh_io_obj.cpp
+    ${EASY3D_DIR}/fileio/translator.cpp
     )
 
 # 'texture.cpp' is not built: it belongs to a later version of Easy3D and needs the

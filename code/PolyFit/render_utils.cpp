@@ -17,13 +17,11 @@
 #include "render_utils.h"
 
 #include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <iostream>
 #include <vector>
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
+#include <easy3d/fileio/image_io.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/opengl.h>
 
@@ -294,48 +292,9 @@ namespace render_utils {
         glReadBuffer(GL_BACK);
         glReadPixels(x, y, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
 
-        std::FILE* file = std::fopen(file_name.c_str(), "wb");
-        if (!file) {
-            std::cerr << "failed opening the file '" << file_name << "'" << std::endl;
-            return false;
-        }
-
-        // a 24-bit BMP image. The rows are stored from the bottom to the top, which is
-        // also the order of the OpenGL framebuffer.
-        const int row_size = (width * 3 + 3) & ~3;
-        const unsigned int image_size = row_size * height;
-        const unsigned int file_size = 54 + image_size;
-
-        unsigned char header[54] = {0};
-        header[0] = 'B'; header[1] = 'M';
-        std::memcpy(header + 2, &file_size, 4);
-        const unsigned int offset = 54;
-        std::memcpy(header + 10, &offset, 4);
-        const unsigned int header_size = 40;
-        std::memcpy(header + 14, &header_size, 4);
-        std::memcpy(header + 18, &width, 4);
-        std::memcpy(header + 22, &height, 4);
-        const unsigned short planes = 1;
-        std::memcpy(header + 26, &planes, 2);
-        const unsigned short bits = 24;
-        std::memcpy(header + 28, &bits, 2);
-        std::memcpy(header + 34, &image_size, 4);
-
-        std::fwrite(header, 1, 54, file);
-
-        std::vector<unsigned char> row(row_size, 0);
-        for (int line = 0; line < height; ++line) {
-            const unsigned char* src = pixels.data() + static_cast<std::size_t>(line) * width * 3;
-            for (int column = 0; column < width; ++column) {
-                row[column * 3 + 0] = src[column * 3 + 2];    // blue
-                row[column * 3 + 1] = src[column * 3 + 1];    // green
-                row[column * 3 + 2] = src[column * 3 + 0];    // red
-            }
-            std::fwrite(row.data(), 1, row_size, file);
-        }
-
-        std::fclose(file);
-        return true;
+        // The rows of the framebuffer start at the bottom, so the image is flipped. The
+        // format of the file is chosen by its extension (e.g., .png or .bmp).
+        return easy3d::ImageIO::save(file_name, pixels, width, height, 3, true);
     }
 
 } // namespace render_utils
