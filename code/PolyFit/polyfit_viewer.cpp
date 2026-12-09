@@ -1,0 +1,903 @@
+/* ---------------------------------------------------------------------------
+ * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
+ * https://3d.bk.tudelft.nl/liangliang/
+ *
+ * This file is part of PolyFit. If it is useful in your research/work,
+ * I would be grateful if you show your appreciation by citing it:
+ *
+ *     Liangliang Nan and Peter Wonka.
+ *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *     ICCV 2017.
+ *
+ *  For more information:
+ *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ---------------------------------------------------------------------------
+ */
+
+#include "polyfit_viewer.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+
+#include <imgui.h>
+#include <backends/imgui_impl_glfw.h>
+#include <backends/imgui_impl_opengl3.h>
+
+#include <easy3d/core/point_cloud.h>
+#include <easy3d/core/surface_mesh.h>
+#include <easy3d/viewer/camera.h>
+#include <easy3d/viewer/drawable.h>
+#include <easy3d/viewer/manipulated_camera_frame.h>
+#include <easy3d/viewer/opengl.h>
+#include <easy3d/viewer/setting.h>
+#include <easy3d/viewer/shader_manager.h>
+#include <easy3d/viewer/shader_program.h>
+#include <easy3d/util/dialogs.h>
+#include <easy3d/util/file_system.h>
+
+#include <3rd_party/glfw/include/GLFW/glfw3.h>
+
+#include <basic/basic_types.h>
+#include <basic/file_utils.h>
+#include <basic/stop_watch.h>
+#include <method/face_selection.h>
+#include <method/hypothesis_generator.h>
+#include <method/method_global.h>
+#include <model/map_attributes.h>
+#include <model/map_enumerator.h>
+#include <model/map_geometry.h>
+#include <model/map_io.h>
+#include <model/point_set_io.h>
+#include <model/vertex_group.h>
+
+#include "macos_dialog_helper.h"
+#include "render_utils.h"
+
+
+namespace {
+
+    std::string lowercase_extension(const std::string& file_name) {
+        std::string ext = FileUtils::extension(file_name);
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return ext;
+    }
+
+    std::string base_name(const std::string& file_name) {
+        const std::size_t pos = file_name.find_last_of('.');
+        return (pos == std::string::npos) ? file_name : file_name.substr(0, pos);
+    }
+
+    std::string simple_name(const std::string& file_name) {
+        const std::size_t pos = file_name.find_last_of("/\\");
+        return (pos == std::string::npos) ? file_name : file_name.substr(pos + 1);
+    }
+
+    bool imgui_wants_mouse() {
+        return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
+    }
+
+    bool imgui_wants_keyboard() {
+        return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureKeyboard;
+    }
+
+} // namespace
+
+
+PolyFitViewer::PolyFitViewer()
+    : easy3d::Viewer("PolyFit", 4, 3, 2)
+    , hypothesis_(nullptr)
+    , point_cloud_model_(nullptr)
+    , hypothesis_model_(nullptr)
+    , result_model_(nullptr)
+    , manual_weights_(false)
+    , weight_fitting_(0.0f)
+    , weight_coverage_(0.0f)
+    , weight_complexity_(0.0f)
+    , default_fitting_(0.0f)
+    , default_coverage_(0.0f)
+    , default_complexity_(0.0f)
+#ifdef HAS_GUROBI
+    , solver_index_(1)      // SCIP is the default: Gurobi needs a license
+#else
+    , solver_index_(0)
+#endif
+    , optimization_ready_(false)
+    , show_about_(false)
+    , num_points_(0)
+    , num_candidate_faces_(0)
+    , num_final_faces_(0)
+    , status_time_(0.0)
+    , log_scroll_to_bottom_(false)
+    , progress_(0.0f)
+    , show_mouse_hint_(false)
+    , quit_after_snapshot_(false)
+    , first_frame_(true)
+    , imgui_initialized_(false)
+{
+    set_title("PolyFit");
+    set_background_color(easy3d::vec4(1.0f, 1.0f, 1.0f, 1.0f));
+
+    camera()->setType(easy3d::Camera::PERSPECTIVE);
+    camera()->setViewDirection(easy3d::vec3(0.0f, 1.0f, 0.0f));
+
+    default_fitting_ = truncate_digits(Method::weight_data_fitting, 3);
+    default_coverage_ = truncate_digits(Method::weight_model_coverage, 3);
+    default_complexity_ = truncate_digits(Method::weight_model_complexity, 3);
+    reset_weights();
+
+    hint_text_ = "To start, click 'Open' to load a point cloud.";
+
+    // the viewer shows the log messages of the algorithms
+    Logger::instance()->register_client(this);
+}
+
+
+PolyFitViewer::~PolyFitViewer() {
+}
+
+
+void PolyFitViewer::init() {
+    Viewer::init();
+
+    // ---- the user interface ----
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;   // do not write an imgui.ini file
+
+    // A system font, drawn at the resolution of the screen. The font of ImGui is a small
+    // bitmap font, which looks poor on a high resolution screen.
+    float xscale = 1.0f, yscale = 1.0f;
+    glfwGetWindowContentScale(window_, &xscale, &yscale);
+    const float scale = std::max(1.0f, xscale);
+    const char* fonts[] = {
+        "/System/Library/Fonts/Supplemental/Arial.ttf",     // macOS
+        "C:/Windows/Fonts/segoeui.ttf",                     // Windows
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",  // Linux
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    };
+    for (const char* path : fonts) {
+        std::ifstream file(path);
+        if (!file.good())
+            continue;
+        if (io.Fonts->AddFontFromFileTTF(path, 15.0f * scale)) {
+            io.FontGlobalScale = 1.0f / scale;
+            break;
+        }
+    }
+
+    ImGui::StyleColorsLight();
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.FrameRounding = 3.0f;
+    style.GrabRounding = 3.0f;
+    style.FramePadding = ImVec2(6.0f, 4.0f);
+    style.ItemSpacing = ImVec2(8.0f, 6.0f);
+
+    ImGui_ImplGlfw_InitForOpenGL(window_, true);
+    ImGui_ImplOpenGL3_Init("#version 150");
+    imgui_initialized_ = true;
+
+    load_icons();
+
+    Progress::instance()->set_client(this);
+}
+
+
+void PolyFitViewer::cleanup() {
+    if (!window_)    // already cleaned up
+        return;
+
+    if (imgui_initialized_) {
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+        imgui_initialized_ = false;
+    }
+
+    release_icons();
+
+    Logger::instance()->unregister_client(this);
+    Progress::instance()->set_client(nullptr);
+
+    clear_data();
+
+    Viewer::cleanup();
+
+    // the models were deleted by the viewer
+    point_cloud_model_ = nullptr;
+    hypothesis_model_ = nullptr;
+    result_model_ = nullptr;
+}
+
+
+void PolyFitViewer::clear_data() {
+    if (point_cloud_model_) {
+        delete_model(point_cloud_model_);
+        point_cloud_model_ = nullptr;
+    }
+    if (hypothesis_model_) {
+        delete_model(hypothesis_model_);
+        hypothesis_model_ = nullptr;
+    }
+    if (result_model_) {
+        delete_model(result_model_);
+        result_model_ = nullptr;
+    }
+
+    point_set_.forget();
+    hypothesis_mesh_.forget();
+    optimized_mesh_.forget();
+
+    if (hypothesis_) {
+        delete hypothesis_;
+        hypothesis_ = nullptr;
+    }
+
+    optimization_ready_ = false;
+    num_points_ = 0;
+    num_candidate_faces_ = 0;
+    num_final_faces_ = 0;
+}
+
+
+void PolyFitViewer::draw() {
+    draw_scene();
+
+    // the snapshot is taken here: the user interface is not drawn yet
+    if (!snapshot_file_.empty()) {
+        int w = 0, h = 0;
+        glfwGetFramebufferSize(window_, &w, &h);
+        if (render_utils::save_framebuffer(snapshot_file_, w, h))
+            set_status("Snapshot saved", 2.0);
+        else
+            set_status("Saving the snapshot failed", 2.0);
+        snapshot_file_.clear();
+
+        if (quit_after_snapshot_)
+            glfwSetWindowShouldClose(window_, true);
+    }
+}
+
+
+void PolyFitViewer::draw_scene() {
+    const easy3d::mat4& MVP = camera()->modelViewProjectionMatrix();
+    const easy3d::vec3& wCamPos = camera()->position();
+    const easy3d::mat4& MV = camera()->modelViewMatrix();
+    const easy3d::vec4& wLightPos = inverse(MV) * easy3d::setting::light_position;
+
+    // ---- the points ----
+    easy3d::ShaderProgram* program = easy3d::ShaderManager::get_program("points_color");
+    if (!program) {
+        std::vector<easy3d::ShaderProgram::Attribute> attributes;
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::POSITION, "vtx_position"));
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::COLOR, "vtx_color"));
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::NORMAL, "vtx_normal"));
+        program = easy3d::ShaderManager::create_program_from_files("points_color", attributes);
+    }
+    if (program) {
+        program->bind();
+        program->set_uniform("MVP", MVP);
+        program->set_uniform("wLightPos", wLightPos);
+        program->set_uniform("wCamPos", wCamPos);
+        for (auto m : models_) {
+            if (!m->is_visible())
+                continue;
+            for (auto d : m->points_drawables()) {
+                if (!d->is_visible())
+                    continue;
+                program->set_uniform("lighting", d->normal_buffer());
+                program->set_uniform("per_vertex_color", d->per_vertex_color() && d->color_buffer());
+                program->set_uniform("default_color", d->default_color());
+                d->draw(false);
+            }
+        }
+        program->release();
+    }
+
+    // ---- the lines ----
+    program = easy3d::ShaderManager::get_program("lines_color");
+    if (!program) {
+        std::vector<easy3d::ShaderProgram::Attribute> attributes;
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::POSITION, "vtx_position"));
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::COLOR, "vtx_color"));
+        program = easy3d::ShaderManager::create_program_from_files("lines_color", attributes);
+    }
+    if (program) {
+        program->bind();
+        program->set_uniform("MVP", MVP);
+        for (auto m : models_) {
+            if (!m->is_visible())
+                continue;
+            for (auto d : m->lines_drawables()) {
+                if (!d->is_visible())
+                    continue;
+                program->set_uniform("per_vertex_color", d->per_vertex_color() && d->color_buffer());
+                program->set_uniform("default_color", d->default_color());
+                d->draw(false);
+            }
+        }
+        program->release();
+    }
+
+    // ---- the triangles ----
+    program = easy3d::ShaderManager::get_program("surface_color");
+    if (!program) {
+        std::vector<easy3d::ShaderProgram::Attribute> attributes;
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::POSITION, "vtx_position"));
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::COLOR, "vtx_color"));
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::NORMAL, "vtx_normal"));
+        program = easy3d::ShaderManager::create_program_from_files("surface_color", attributes);
+    }
+    if (program) {
+        program->bind();
+        program->set_uniform("MVP", MVP);
+        program->set_uniform("wLightPos", wLightPos);
+        program->set_uniform("wCamPos", wCamPos);
+        program->set_uniform("Alpha", 1.0f);
+        for (auto m : models_) {
+            if (!m->is_visible())
+                continue;
+            for (auto d : m->triangles_drawables()) {
+                if (!d->is_visible())
+                    continue;
+                program->set_uniform("per_vertex_color", d->per_vertex_color() && d->color_buffer());
+                program->set_uniform("default_color", d->default_color());
+                d->draw(false);
+            }
+        }
+        program->release();
+    }
+}
+
+
+void PolyFitViewer::post_draw() {
+    // the corner axes of Easy3D
+    Viewer::post_draw();
+
+    if (!imgui_initialized_)
+        return;
+
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+
+    draw_ui();
+
+    ImGui::Render();
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+    if (first_frame_) {
+        first_frame_ = false;
+        glfwFocusWindow(window_);
+    }
+}
+
+
+void PolyFitViewer::load_icons() {
+    const std::string directory = easy3d::file_system::executable_directory() + "/resources/icons/";
+    icon_open_ = icons::load(directory + "fileopen.png");
+    icon_snapshot_ = icons::load(directory + "snap_shot.png");
+    icon_save_ = icons::load(directory + "filesave.png");
+    icon_refine_ = icons::load(directory + "step1.png");
+    icon_hypothesis_ = icons::load(directory + "step2.png");
+    icon_confidences_ = icons::load(directory + "step3.png");
+    icon_optimization_ = icons::load(directory + "step4.png");
+    icon_about_ = icons::load(directory + "about.png");
+}
+
+
+void PolyFitViewer::release_icons() {
+    icons::release(icon_open_);
+    icons::release(icon_snapshot_);
+    icons::release(icon_save_);
+    icons::release(icon_refine_);
+    icons::release(icon_hypothesis_);
+    icons::release(icon_confidences_);
+    icons::release(icon_optimization_);
+    icons::release(icon_about_);
+}
+
+
+void PolyFitViewer::update_point_cloud_model() {
+    if (point_cloud_model_) {
+        delete_model(point_cloud_model_);
+        point_cloud_model_ = nullptr;
+    }
+
+    if (!point_set_)
+        return;
+
+    point_cloud_model_ = render_utils::create_point_cloud(point_set_, render_.per_point_color, render_.point_color);
+    if (!point_cloud_model_)
+        return;
+
+    add_model(point_cloud_model_);
+    point_cloud_model_->set_visible(render_.show_input);
+    for (auto d : point_cloud_model_->points_drawables()) {
+        if (d->name() == "point_set") {
+            d->set_visible(render_.show_point_set);
+            d->set_point_size(render_.point_size);
+        }
+        else if (d->name() == "segments") {
+            d->set_visible(render_.show_segments);
+            d->set_point_size(render_.segment_point_size);
+        }
+    }
+}
+
+
+void PolyFitViewer::update_mesh_models() {
+    if (hypothesis_model_) {
+        delete_model(hypothesis_model_);
+        hypothesis_model_ = nullptr;
+    }
+    if (result_model_) {
+        delete_model(result_model_);
+        result_model_ = nullptr;
+    }
+
+    if (hypothesis_mesh_) {
+        hypothesis_model_ = render_utils::create_surface_mesh(hypothesis_mesh_, render_.per_face_color,
+                                                             render_.surface_color, render_.sharp_edge_color);
+        if (hypothesis_model_) {
+            add_model(hypothesis_model_);
+            hypothesis_model_->set_visible(render_.show_candidates);
+            for (auto d : hypothesis_model_->triangles_drawables())
+                d->set_visible(render_.show_surface);
+            for (auto d : hypothesis_model_->lines_drawables())
+                d->set_visible(render_.show_sharp_edges);
+        }
+    }
+
+    if (optimized_mesh_) {
+        result_model_ = render_utils::create_surface_mesh(optimized_mesh_, render_.per_face_color,
+                                                          render_.surface_color, render_.sharp_edge_color);
+        if (result_model_) {
+            add_model(result_model_);
+            result_model_->set_visible(render_.show_result);
+            for (auto d : result_model_->triangles_drawables())
+                d->set_visible(render_.show_surface);
+            for (auto d : result_model_->lines_drawables())
+                d->set_visible(render_.show_sharp_edges);
+        }
+    }
+}
+
+
+void PolyFitViewer::update_status() {
+    num_points_ = point_set_ ? static_cast<int>(point_set_->num_points()) : 0;
+    num_candidate_faces_ = hypothesis_mesh_ ? hypothesis_mesh_->size_of_facets() : 0;
+
+    num_final_faces_ = 0;
+    if (optimized_mesh_) {
+        // the number of planar faces, not the number of the original face candidates
+        MapFacetAttribute<int> attrib(optimized_mesh_);
+        num_final_faces_ = MapEnumerator::enumerate_planar_components(optimized_mesh_, attrib);
+    }
+}
+
+
+void PolyFitViewer::set_status(const std::string& msg, double seconds) {
+    status_message_ = msg;
+    status_time_ = glfwGetTime() + seconds;
+    update();
+}
+
+
+void PolyFitViewer::add_log(const std::string& msg) {
+    log_text_ += msg;
+    // keep the log short
+    const std::size_t max_length = 20000;
+    if (log_text_.size() > max_length)
+        log_text_ = log_text_.substr(log_text_.size() - max_length);
+    log_scroll_to_bottom_ = true;
+    update();
+}
+
+
+void PolyFitViewer::out_message(const std::string& msg) {
+    add_log(msg);
+}
+
+
+void PolyFitViewer::warn_message(const std::string& msg) {
+    add_log(msg);
+}
+
+
+void PolyFitViewer::err_message(const std::string& msg) {
+    add_log(msg);
+}
+
+
+void PolyFitViewer::status_message(const std::string& msg, int timeout) {
+    set_status(msg, timeout > 0 ? timeout / 1000.0 : 2.0);
+}
+
+
+void PolyFitViewer::notify_progress(std::size_t value) {
+    progress_ = static_cast<float>(value) / 100.0f;
+    if (progress_ < 0.0f) progress_ = 0.0f;
+    if (progress_ > 1.0f) progress_ = 1.0f;
+    update();
+}
+
+
+void PolyFitViewer::reset_weights() {
+    Method::weight_data_fitting = default_fitting_;
+    Method::weight_model_coverage = default_coverage_;
+    Method::weight_model_complexity = default_complexity_;
+
+    weight_fitting_ = static_cast<float>(default_fitting_);
+    weight_coverage_ = static_cast<float>(default_coverage_);
+    weight_complexity_ = static_cast<float>(default_complexity_);
+}
+
+
+LinearProgramSolver::SolverName PolyFitViewer::active_solver() const {
+#ifdef HAS_GUROBI
+    if (solver_index_ == 0)
+        return LinearProgramSolver::GUROBI;
+#endif
+    return LinearProgramSolver::SCIP;
+}
+
+
+void PolyFitViewer::open_file_dialog() {
+    // A native dialog closes at once when the application is in the background.
+    activate_application();
+
+    const std::vector<std::string> filetypes = {"*.vg", "*.bvg", "*.obj"};
+    const std::string file_name = easy3d::dialog::open("Please choose the file to open", "", filetypes);
+    if (!file_name.empty())
+        open_file(file_name);
+}
+
+
+bool PolyFitViewer::open_file(const std::string& file_name) {
+    const std::string ext = lowercase_extension(file_name);
+
+    if (ext == "obj") {
+        Map* mesh = MapIO::read(file_name);
+        if (!mesh) {
+            set_status("Open failed", 2.0);
+            return false;
+        }
+
+        clear_data();
+        optimized_mesh_ = mesh;
+        optimized_mesh_file_ = file_name;
+
+        update_mesh_models();
+        update_status();
+        fit_screen();
+
+        set_title("PolyFit - " + simple_name(file_name));
+        set_status("File loaded", 2.0);
+        return true;
+    }
+
+    PointSet* pset = PointSetIO::read(file_name);
+    if (!pset) {
+        set_status("Open failed", 2.0);
+        return false;
+    }
+
+    clear_data();
+    point_set_ = pset;
+    point_cloud_file_ = file_name;
+
+    // a random color for each vertex group (in case the file has no color information)
+    for (auto g : point_set_->groups())
+        g->set_color(random_color());
+
+    // the default names of the files to save
+    const std::string base = base_name(file_name);
+    hypothesis_mesh_file_ = base + "-hypo.obj";
+    optimized_mesh_file_ = base + "-result.obj";
+
+    render_.show_input = true;
+    render_.show_candidates = true;
+    render_.show_result = true;
+
+    update_point_cloud_model();
+    update_status();
+    fit_screen();
+
+    hint_text_ = "Next: click 'Refine' to merge very close and near-parallel planar segments.";
+    hint_text_2nd_.clear();
+    show_mouse_hint_ = true;
+
+    set_title("PolyFit - " + simple_name(file_name));
+    set_status("File loaded", 2.0);
+    return true;
+}
+
+
+void PolyFitViewer::save_reconstruction() {
+    if (!optimized_mesh_) {
+        Logger::warn("-") << "the reconstruction result does not exist" << std::endl;
+        return;
+    }
+
+    activate_application();
+
+    const std::string file_name = easy3d::dialog::save("Please choose a file name", optimized_mesh_file_, {"*.obj"});
+    if (file_name.empty())
+        return;
+
+    if (MapIO::save(file_name, optimized_mesh_)) {
+        optimized_mesh_file_ = file_name;
+        set_status("File saved", 2.0);
+    }
+    else
+        set_status("Saving failed", 2.0);
+}
+
+
+void PolyFitViewer::save_candidate_faces() {
+    if (!hypothesis_mesh_) {
+        Logger::warn("-") << "the candidate faces do not exist" << std::endl;
+        return;
+    }
+
+    activate_application();
+
+    const std::string file_name = easy3d::dialog::save("Please choose a file name", hypothesis_mesh_file_, {"*.obj"});
+    if (file_name.empty())
+        return;
+
+    if (MapIO::save(file_name, hypothesis_mesh_)) {
+        hypothesis_mesh_file_ = file_name;
+        set_status("File saved", 2.0);
+    }
+    else
+        set_status("Saving failed", 2.0);
+}
+
+
+void PolyFitViewer::snapshot_screen() {
+    std::string default_name = optimized_mesh_file_.empty() ? "snapshot" : base_name(optimized_mesh_file_);
+    default_name += ".bmp";
+
+    activate_application();
+
+    const std::string file_name = easy3d::dialog::save("Please choose a file name", default_name, {"*.bmp"});
+    if (file_name.empty())
+        return;
+
+    snapshot_file_ = file_name;
+    update();
+}
+
+
+void PolyFitViewer::set_snapshot_and_quit(const std::string& file_name) {
+    snapshot_file_ = file_name;
+    quit_after_snapshot_ = true;
+}
+
+
+void PolyFitViewer::fit_screen() {
+    easy3d::Box3 box;
+    if (point_cloud_model_)
+        box.add_box(point_cloud_model_->bounding_box());
+    if (hypothesis_model_)
+        box.add_box(hypothesis_model_->bounding_box());
+    if (result_model_)
+        box.add_box(result_model_->bounding_box());
+
+    if (!point_cloud_model_ && !hypothesis_model_ && !result_model_)
+        return;
+
+    camera()->setSceneBoundingBox(box.min(), box.max());
+    camera()->showEntireScene();
+    update();
+}
+
+
+void PolyFitViewer::refine_planes() {
+    if (!point_set_) {
+        Logger::warn("-") << "point set does not exist" << std::endl;
+        return;
+    }
+    if (point_set_->groups().empty()) {
+        Logger::warn("-") << "planar segments do not exist" << std::endl;
+        return;
+    }
+
+    if (hypothesis_) {
+        delete hypothesis_;
+        hypothesis_ = nullptr;
+    }
+    hypothesis_ = new HypothesisGenerator(point_set_);
+    hypothesis_->refine_planes();
+
+    render_.show_input = true;
+    render_.per_face_color = true;  // the default rendering for the candidates
+
+    hint_text_ = "Next: click 'Hypothesis' to generate candidate faces.";
+    hint_text_2nd_.clear();
+
+    update_point_cloud_model();
+    update_status();
+}
+
+
+void PolyFitViewer::generate_hypothesis() {
+    if (!point_set_) {
+        Logger::warn("-") << "point set does not exist" << std::endl;
+        return;
+    }
+    if (!hypothesis_) {
+        Logger::warn("-") << "please refine the planes first" << std::endl;
+        return;
+    }
+    if (point_set_->groups().empty()) {
+        Logger::warn("-") << "planar segments do not exist" << std::endl;
+        return;
+    }
+
+    Logger::out("-") << "generating plane hypothesis..." << std::endl;
+
+    StopWatch w;
+    hypothesis_mesh_ = hypothesis_->generate();
+    if (hypothesis_mesh_) {
+        Logger::out("-") << "done. " << w.elapsed() << " sec." << std::endl;
+
+        MapFacetAttribute<Color> color(hypothesis_mesh_, "color");
+        FOR_EACH_FACET(Map, hypothesis_mesh_, it)
+            color[it] = random_color();
+
+        render_.show_input = false;
+        render_.show_candidates = true;
+        render_.per_face_color = true;
+
+        hint_text_ = "Next: click 'Confidences' to compute point/face confidences.";
+        hint_text_2nd_.clear();
+
+        update_point_cloud_model();
+        update_mesh_models();
+        update_status();
+    }
+    else {
+        Logger::err("-") << "Failed generating candidate faces. Check if the input point cloud "
+                            "has good planar segments." << std::endl;
+        hint_text_ = "Failed generating candidate faces :-(";
+        hint_text_2nd_ = "Check if the input point cloud has good planar segments.";
+    }
+}
+
+
+void PolyFitViewer::compute_confidences() {
+    if (!point_set_) {
+        Logger::warn("-") << "point set does not exist" << std::endl;
+        return;
+    }
+    if (!hypothesis_mesh_ || !hypothesis_) {
+        Logger::warn("-") << "face hypothesis do not exist" << std::endl;
+        return;
+    }
+
+    hypothesis_->compute_confidences(hypothesis_mesh_, false);
+
+    optimization_ready_ = hypothesis_->ready_for_optimization(hypothesis_mesh_);
+
+    render_.show_candidates = true;
+    render_.per_face_color = true;
+
+    hint_text_ = "Next: click 'Optimization' for face selection.";
+    hint_text_2nd_.clear();
+
+    update_mesh_models();
+    update_status();
+}
+
+
+void PolyFitViewer::optimize() {
+    if (!point_set_) {
+        Logger::warn("-") << "point set does not exist" << std::endl;
+        return;
+    }
+    if (!hypothesis_mesh_ || !hypothesis_) {
+        Logger::warn("-") << "face hypothesis do not exist" << std::endl;
+        return;
+    }
+    if (!optimization_ready_) {
+        Logger::warn("-") << "please generate quality measures first" << std::endl;
+        return;
+    }
+
+    Map* mesh = Geom::duplicate(hypothesis_mesh_);
+
+    FaceSelection selector(point_set_, mesh);
+    const bool succeeded = selector.optimize(hypothesis_,
+                                             active_solver(),
+                                             Method::weight_data_fitting,
+                                             Method::weight_model_coverage,
+                                             Method::weight_model_complexity);
+    if (succeeded) {
+        optimized_mesh_ = mesh;
+        hint_text_ = "Done! You may tune the parameters to reproduce the result.";
+        hint_text_2nd_ = "To see where the faces originate, check 'Per-face Color' in the rendering panel.";
+    }
+    else {
+        delete mesh;
+        hint_text_ = "Optimization failed. Check the details in 'PolyFit.log'.";
+        hint_text_2nd_.clear();
+    }
+
+    render_.show_input = false;
+    render_.show_candidates = false;
+    render_.show_result = true;
+    render_.per_face_color = false;     // the default rendering for the result
+
+    update_point_cloud_model();
+    update_mesh_models();
+    update_status();
+}
+
+
+bool PolyFitViewer::drop_event(const std::vector<std::string>& filenames) {
+    if (filenames.empty())
+        return false;
+    return open_file(filenames.front());
+}
+
+
+bool PolyFitViewer::mouse_press_event(int x, int y, int button, int modifiers) {
+    if (imgui_wants_mouse())
+        return false;
+    return Viewer::mouse_press_event(x, y, button, modifiers);
+}
+
+
+bool PolyFitViewer::mouse_release_event(int x, int y, int button, int modifiers) {
+    if (imgui_wants_mouse())
+        return false;
+    return Viewer::mouse_release_event(x, y, button, modifiers);
+}
+
+
+bool PolyFitViewer::mouse_drag_event(int x, int y, int dx, int dy, int button, int modifiers) {
+    if (imgui_wants_mouse())
+        return false;
+    return Viewer::mouse_drag_event(x, y, dx, dy, button, modifiers);
+}
+
+
+bool PolyFitViewer::mouse_scroll_event(int x, int y, int dx, int dy) {
+    if (imgui_wants_mouse())
+        return false;
+    return Viewer::mouse_scroll_event(x, y, dx, dy);
+}
+
+
+bool PolyFitViewer::key_press_event(int key, int modifiers) {
+    if (imgui_wants_keyboard())
+        return false;
+
+    // the shortcuts of the original application
+    if (modifiers & GLFW_MOD_CONTROL) {
+        if (key == GLFW_KEY_O) {
+            open_file_dialog();
+            return true;
+        }
+        if (key == GLFW_KEY_S) {
+            save_reconstruction();
+            return true;
+        }
+    }
+
+    return Viewer::key_press_event(key, modifiers);
+}
+
+
+bool PolyFitViewer::char_input_event(unsigned int codepoint) {
+    if (imgui_wants_keyboard())
+        return false;
+    return Viewer::char_input_event(codepoint);
+}

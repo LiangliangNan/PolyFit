@@ -66,19 +66,33 @@ endif ()
 
 ################################################################################
 
-add_subdirectory(3rd_party/QGLViewer)
+### third party libraries
+add_subdirectory(3rd_party/glew)
+
+# GLFW: the window and OpenGL context of the viewer
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(3rd_party/glfw)
+
+add_subdirectory(3rd_party/rply)
+add_subdirectory(3rd_party/imgui)
+
+# Easy3D: the targets are defined here, see the comments in the file
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/easy3d.cmake)
+
 add_subdirectory(3rd_party/scip)
 add_subdirectory(3rd_party/soplex)
-add_subdirectory(3rd_party/glew)
 add_subdirectory(3rd_party/pybind11)
 
+### PolyFit libraries
 add_subdirectory(basic)
 add_subdirectory(math)
 add_subdirectory(method)
 add_subdirectory(model)
-add_subdirectory(renderer)
 
-
+### PolyFit applications
 add_subdirectory(Examples)
 add_subdirectory(PolyFit)
 
