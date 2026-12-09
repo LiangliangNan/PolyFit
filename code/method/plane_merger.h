@@ -19,7 +19,7 @@
 
 #include <method/method_common.h>
 
-class Map;
+#include <easy3d/core/surface_mesh.h>
 
 /**
  * @brief Merges the faces that lie on the same plane into a single polygon.
@@ -45,12 +45,12 @@ class METHOD_API PlaneMerger
 {
 public:
     // 'model' is the reconstructed model (e.g., the result of FaceSelection::optimize()).
-    explicit PlaneMerger(Map* model);
+    explicit PlaneMerger(easy3d::SurfaceMesh* model);
     ~PlaneMerger();
 
     // Returns the merged model. The caller owns the returned model.
     // Returns nullptr if the merging fails.
-    Map* merge();
+    easy3d::SurfaceMesh* merge();
 
     // A vertex on a straight boundary is removed. A vertex is on a straight boundary if its
     // distance to the segment between its two neighbors is smaller than 'eps'.
@@ -58,7 +58,7 @@ public:
     void set_collinearity_tolerance(double eps) { epsilon_ = eps; }
 
 private:
-    Map*   model_;
+    easy3d::SurfaceMesh* model_;
     double epsilon_;
 };
 

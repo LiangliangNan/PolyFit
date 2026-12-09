@@ -18,17 +18,15 @@
 #define POLYFIT_VIEWER_H
 
 #include <functional>
+#include <memory>
 #include <string>
+#include <streambuf>
 #include <vector>
 
 #include <easy3d/viewer/viewer.h>
 #include <easy3d/core/types.h>
 
-#include <basic/logger.h>
-#include <basic/progress.h>
-#include <math/linear_program_solver.h>
-#include <model/map.h>
-#include <model/point_set.h>
+#include <solver/linear_program_solver.h>
 
 #include "icons.h"
 
@@ -47,9 +45,10 @@ namespace easy3d {
 //  - a side panel with the weights, the scene controls, the rendering settings
 //    and the log output;
 //  - a status bar with the numbers of points and faces and the progress.
-class PolyFitViewer : public easy3d::Viewer, public LoggerClient, public ProgressClient {
+class PolyFitViewer : public easy3d::Viewer {
 public:
     PolyFitViewer();
+    ~PolyFitViewer();
 
     // ---- easy3d::Viewer ----
     void init() override;
@@ -58,15 +57,6 @@ public:
     void post_draw() override;
 
     bool drop_event(const std::vector<std::string>& filenames) override;
-
-    // ---- LoggerClient ----
-    void out_message(const std::string& msg) override;
-    void warn_message(const std::string& msg) override;
-    void err_message(const std::string& msg) override;
-    void status_message(const std::string& msg, int timeout) override;
-
-    // ---- ProgressClient ----
-    void notify_progress(std::size_t value) override;
 
     // ---- the file ----
     bool open_file(const std::string& file_name);
@@ -86,7 +76,7 @@ private:
     void save_candidate_faces();
 
     // Asks for a file name and saves the mesh there.
-    void save_mesh(Map* mesh, std::string& file_name, const char* what);
+    void save_mesh(easy3d::SurfaceMesh* mesh, std::string& file_name, const char* what);
     void snapshot_screen();
     void refine_planes();
     void generate_hypothesis();
@@ -104,12 +94,16 @@ private:
     void draw_log_panel();
     void draw_status_bar();
     void draw_hint_text();
-    void draw_axes_widget();
     void draw_about_window();
 
     // the scene
     void draw_scene();
     void pump_frame();
+
+    // The progress of a long computation. Its value is shown in the status bar, and the window
+    // is redrawn so that the user sees the progress bar and the application stays responsive.
+    static void progress_changed(float progress);
+    static PolyFitViewer* progress_viewer_;
     void update_point_cloud_model();
     void update_point_drawables();
     void update_mesh_models();
@@ -169,9 +163,9 @@ private:
     };
 
     // the data
-    PointSet::Ptr point_set_;
-    Map::Ptr hypothesis_mesh_;
-    Map::Ptr optimized_mesh_;
+    std::shared_ptr<easy3d::PointCloud> point_cloud_;     // the input point cloud
+    easy3d::SurfaceMesh* hypothesis_mesh_;                // the candidate faces (owned)
+    easy3d::SurfaceMesh* optimized_mesh_;                 // the result (owned)
     HypothesisGenerator* hypothesis_;
 
     // the models of the viewer (owned by the viewer)
@@ -218,6 +212,11 @@ private:
     std::function<void()> pending_action_;
     bool busy_;
     double last_pump_;
+
+    // The messages of the algorithms are written to the standard error. This buffer collects
+    // them, so that the log panel shows them.
+    std::streambuf* log_capture_;
+    std::streambuf* old_cerr_buffer_;
 
     // the icons of the tool bar
     Icon icon_open_;

@@ -28,6 +28,7 @@
 #include <easy3d/fileio/point_cloud_io_vg.h>
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/util/file_system.h>
+#include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
 
 
@@ -43,17 +44,13 @@ namespace easy3d {
 		StopWatch w;
 		bool success = false;
 
+        // The readers of the PLY, BIN and LAS formats are not part of this copy of Easy3D:
+        // this copy reads the XYZ, BXYZ, VG and BVG formats.
         const std::string &ext = file_system::extension(file_name, true);
-        if (ext == "ply")
-            success = io::load_ply(file_name, cloud.get());
-        else if (ext == "bin")
-            success = io::load_bin(file_name, cloud.get());
-        else if (ext == "xyz")
+        if (ext == "xyz")
             success = io::load_xyz(file_name, cloud.get());
         else if (ext == "bxyz")
             success = io::load_bxyz(file_name, cloud.get());
-        else if (ext == "las" || ext == "laz")
-            success = io::load_las(file_name, cloud.get());
         else if (ext == "vg")
             success = io::PointCloudIO_vg::load_vg(file_name, cloud.get());
         else if (ext == "bvg")
@@ -91,20 +88,10 @@ namespace easy3d {
 
         std::string final_name = file_name;
         const std::string &ext = file_system::extension(file_name, true);
-        if (ext == "ply" || ext.empty()) {
-            if (ext.empty()) {
-                LOG(ERROR) << "No extension specified. Default to ply";
-                final_name = final_name + ".ply";
-            }
-            success = io::save_ply(final_name, cloud, true);
-        } else if (ext == "bin")
-            success = io::save_bin(final_name, cloud);
-        else if (ext == "xyz")
+        if (ext == "xyz")
             success = io::save_xyz(final_name, cloud);
         else if (ext == "bxyz")
             success = io::save_bxyz(final_name, cloud);
-        else if (ext == "las" || ext == "laz")
-            success = io::save_las(final_name, cloud);
         else if (ext == "vg")
             success = io::PointCloudIO_vg::save_vg(file_name, cloud);
         else if (ext == "bvg")

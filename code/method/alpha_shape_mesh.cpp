@@ -14,18 +14,15 @@
  * ---------------------------------------------------------------------------
  */
 
-#include <method/alpha_shape_mesh.h>
-#include <math/math_types.h>
-#include <model/vertex_group.h>
-#include <basic/stop_watch.h>
-#include <basic/logger.h>
-#include <model/map.h>
-#include <model/map_builder.h>
+// The CGAL headers (and the Boost headers they use) come first: the macros of
+// <easy3d/core/constant.h>, which the Easy3D headers define, break the Boost headers.
 #include <method/alpha_shape.h>
+#include <method/alpha_shape_mesh.h>
+#include <method/vertex_group.h>
 
 
 // return the indices of boundary points
-Map* AlphaShapeMesh::apply(AlphaShape* as, const Plane3d& plane, float radius) {
+easy3d::SurfaceMesh* AlphaShapeMesh::apply(AlphaShape* as, const Plane3d& plane, float radius) {
     double alpha_value = radius * radius;
 	as->set_alpha(alpha_value);
 
@@ -61,38 +58,28 @@ Map* AlphaShapeMesh::apply(AlphaShape* as, const Plane3d& plane, float radius) {
 	if (faces.empty())
         return nullptr;
 
-	Map* mesh = new Map;
-	MapBuilder builder(mesh);
-	builder.set_quiet(true);
-	builder.begin_surface();
+	easy3d::SurfaceMesh* mesh = new easy3d::SurfaceMesh;
 
+	std::vector<easy3d::SurfaceMesh::Vertex> vertices;
 	for (std::size_t i = 0; i < points.size(); ++i)
-		builder.add_vertex(points[i]);
+		vertices.push_back(mesh->add_vertex(points[i]));
 
 	for (std::size_t i = 0; i < faces.size(); ++i) {
 		const Triangle& tri = faces[i];
-		builder.begin_facet();
-        for (std::size_t j = 0; j < 3; ++j) {
-            int idx = tri[j];
-			builder.add_vertex_to_facet(idx);
-		}
-		builder.end_facet();
+		mesh->add_triangle(vertices[tri[0]], vertices[tri[1]], vertices[tri[2]]);
 	}
-
-	builder.end_surface();
 
 	return mesh;
 }
 
 
 
-Map* AlphaShapeMesh::apply(const VertexGroup* g, float radius) {
-	const PointSet* pset = g->point_set();
-	if (!pset)
+easy3d::SurfaceMesh* AlphaShapeMesh::apply(const VertexGroup* g, const easy3d::PointCloud* cloud, float radius) {
+	if (!cloud)
         return nullptr;
 
 	std::size_t num_input = g->size();
-	const std::vector<vec3>& points = pset->points();
+	const std::vector<vec3>& points = cloud->points();
 
 	std::list<Point2> pts;
 	const Plane3d& plane = g->plane();
@@ -110,13 +97,13 @@ Map* AlphaShapeMesh::apply(const VertexGroup* g, float radius) {
 }
 
 
-Map* AlphaShapeMesh::apply(const PointSet* pset, const std::vector<unsigned int>& point_indices, const Plane3d& plane, float radius) {
+easy3d::SurfaceMesh* AlphaShapeMesh::apply(const easy3d::PointCloud* cloud, const std::vector<unsigned int>& point_indices, const Plane3d& plane, float radius) {
 	if (point_indices.size() < 10) {
-		//Logger::out("-") << "very few points - no need to compute AlphaShapeMesh" << std::endl;
+		// very few points - no need to compute AlphaShapeMesh
         return nullptr;
 	}
 
-	const std::vector<vec3>& points = pset->points();
+	const std::vector<vec3>& points = cloud->points();
 
 	std::list<Point2> pts;
 	for (std::size_t i = 0; i < point_indices.size(); ++i) {

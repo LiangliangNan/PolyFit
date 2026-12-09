@@ -88,10 +88,8 @@ add_subdirectory(3rd_party/soplex)
 add_subdirectory(3rd_party/pybind11)
 
 ### PolyFit libraries
-add_subdirectory(basic)
-add_subdirectory(math)
+add_subdirectory(solver)
 add_subdirectory(method)
-add_subdirectory(model)
 
 ### PolyFit applications
 add_subdirectory(Examples)

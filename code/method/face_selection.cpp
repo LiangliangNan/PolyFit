@@ -17,19 +17,180 @@
 
 #include <method/face_selection.h>
 #include <method/method_global.h>
-#include <basic/stop_watch.h>
-#include <model/point_set.h>
-#include <model/map_geometry.h>
-#include <basic/logger.h>
-#include <model/map_editor.h>
+#include <method/geometry.h>
 #include <method/hypothesis_generator.h>
 
+#include <easy3d/util/logging.h>
+#include <easy3d/util/stop_watch.h>
+
 #include <algorithm>
+#include <cassert>
+#include <cmath>
 #include <limits>
+#include <set>
+#include <utility>
+#include <vector>
 
 
-FaceSelection::FaceSelection(PointSet* pset, Map* model)
-	: pset_(pset)
+namespace {
+
+    // the names of the attributes of the model. The mesh and the renderer share them.
+    const char* FACET_INDEX = "f:facet_index";
+    const char* SUPPORTING_PLANE = "FacetSupportingPlane";
+    const char* EDGE_SOURCE_PLANES = "EdgeSourcePlanes";
+    const char* VERTEX_SOURCE_PLANES = "VertexSourcePlanes";
+    const char* SHARP_EDGE = "SharpEdge";
+
+
+    // The area of the bounding box of the model. The model coverage term is divided by it.
+    double bbox_area(const easy3d::SurfaceMesh* mesh) {
+        easy3d::Box3 box;
+        for (auto v : mesh->vertices())
+            box.add_point(mesh->position(v));
+        if (!box.initialized())
+            return 1.0;
+        const easy3d::vec3 diagonal = box.max() - box.min();
+        return 2.0 * (diagonal.x * diagonal.y + diagonal.y * diagonal.z + diagonal.z * diagonal.x);
+    }
+
+
+    // The direction of a halfedge.
+    easy3d::vec3 halfedge_vector(const easy3d::SurfaceMesh* mesh, easy3d::SurfaceMesh::Halfedge h) {
+        return mesh->position(mesh->to_vertex(h)) - mesh->position(mesh->from_vertex(h));
+    }
+
+
+    // The normal of a vertex: the sum of the normals of its faces.
+    easy3d::vec3 vertex_normal(const easy3d::SurfaceMesh* mesh, easy3d::SurfaceMesh::Vertex v) {
+        easy3d::vec3 result(0.0f, 0.0f, 0.0f);
+        for (auto h : mesh->halfedges(v)) {
+            if (!mesh->is_boundary(h))
+                result += Geom::facet_normal(mesh, mesh->face(h));
+        }
+        return easy3d::normalize(result);
+    }
+
+
+    // A face of the model, remembered before the mesh is created again.
+    struct FaceRecord {
+        std::vector<unsigned int>   vertices;   // the indices of the vertices of the mesh
+        VertexGroup*                group;
+        Plane3d*                    plane;
+        double                      point_num;
+        double                      area;
+        double                      covered_area;
+        bool                        flip;
+    };
+
+
+    // Replaces all the faces of the mesh by the same faces with a new orientation.
+    // The orientation of a face cannot be reversed in place, because its halfedges belong to the
+    // faces next to it. So the mesh is created again, with the same vertices (and the same indices)
+    // and the same faces in the same order. The attributes of the faces are set again.
+    // The caller must not use the old face handles after this function.
+    bool recreate_faces(easy3d::SurfaceMesh* mesh, std::vector<FaceRecord>& records, bool reverse_all) {
+        // the sharp edges, described by the indices of their two vertices
+        std::set<std::pair<unsigned int, unsigned int> > sharp_edges;
+        auto sharp = mesh->get_halfedge_property<bool>(SHARP_EDGE);
+        if (sharp) {
+            for (auto h : mesh->halfedges()) {
+                if (sharp[h]) {
+                    const unsigned int a = mesh->from_vertex(h).idx();
+                    const unsigned int b = mesh->to_vertex(h).idx();
+                    sharp_edges.insert(std::make_pair(std::min(a, b), std::max(a, b)));
+                }
+            }
+        }
+
+        // remember the vertices
+        std::vector<easy3d::SurfaceMesh::Vertex> old_vertices;
+        for (auto v : mesh->vertices())
+            old_vertices.push_back(v);
+
+        const std::size_t num_vertices = mesh->vertices_size();
+        std::vector<easy3d::vec3> positions(num_vertices);
+        std::vector<int> new_index(num_vertices, -1);
+
+        auto normals = mesh->get_vertex_property<easy3d::vec3>("v:normal");
+        const bool has_normals = normals;
+        std::vector<easy3d::vec3> normal_values;
+        if (has_normals)
+            normal_values.resize(num_vertices);
+
+        for (auto v : old_vertices) {
+            positions[v.idx()] = mesh->position(v);
+            if (has_normals)
+                normal_values[v.idx()] = normals[v];
+        }
+
+        // create the mesh again, with the same vertices
+        mesh->clear();
+
+        auto new_normals = mesh->vertex_property<easy3d::vec3>("v:normal");
+        for (auto v : old_vertices) {
+            const easy3d::SurfaceMesh::Vertex nv = mesh->add_vertex(positions[v.idx()]);
+            new_index[v.idx()] = nv.idx();
+            if (has_normals)
+                new_normals[nv] = normal_values[v.idx()];
+        }
+
+        auto group = mesh->face_property<VertexGroup*>(Method::facet_attrib_supporting_vertex_group, nullptr);
+        auto plane = mesh->face_property<Plane3d*>(SUPPORTING_PLANE, nullptr);
+        auto point_num = mesh->face_property<double>(Method::facet_attrib_supporting_point_num, 0.0);
+        auto area = mesh->face_property<double>(Method::facet_attrib_facet_area, 0.0);
+        auto covered_area = mesh->face_property<double>(Method::facet_attrib_covered_area, 0.0);
+
+        bool succeeded = true;
+        for (auto& record : records) {
+            std::vector<easy3d::SurfaceMesh::Vertex> vertices;
+            vertices.reserve(record.vertices.size());
+            for (unsigned int& idx : record.vertices) {
+                idx = static_cast<unsigned int>(new_index[idx]);   // the index in the new mesh
+                vertices.push_back(easy3d::SurfaceMesh::Vertex(idx));
+            }
+
+            if (record.flip != reverse_all)   // '!=' is the exclusive or of two booleans
+                std::reverse(vertices.begin(), vertices.end());
+
+            const easy3d::SurfaceMesh::Face f = mesh->add_face(vertices);
+            if (f.is_valid()) {
+                group[f] = record.group;
+                plane[f] = record.plane;
+                point_num[f] = record.point_num;
+                area[f] = record.area;
+                covered_area[f] = record.covered_area;
+            }
+            else {
+                LOG(ERROR) << "failed creating a face of the model";
+                succeeded = false;
+            }
+        }
+
+        // set the sharp edges again. The vertices may have new indices, so the keys are mapped.
+        std::set<std::pair<unsigned int, unsigned int> > new_sharp_keys;
+        for (const auto& e : sharp_edges) {
+            if (new_index[e.first] >= 0 && new_index[e.second] >= 0) {
+                const unsigned int a = static_cast<unsigned int>(new_index[e.first]);
+                const unsigned int b = static_cast<unsigned int>(new_index[e.second]);
+                new_sharp_keys.insert(std::make_pair(std::min(a, b), std::max(a, b)));
+            }
+        }
+
+        auto new_sharp = mesh->halfedge_property<bool>(SHARP_EDGE, false);
+        for (auto h : mesh->halfedges()) {
+            const unsigned int a = mesh->from_vertex(h).idx();
+            const unsigned int b = mesh->to_vertex(h).idx();
+            new_sharp[h] = new_sharp_keys.count(std::make_pair(std::min(a, b), std::max(a, b))) > 0;
+        }
+
+        return succeeded;
+    }
+
+} // namespace
+
+
+FaceSelection::FaceSelection(easy3d::PointCloud* cloud, easy3d::SurfaceMesh* model)
+	: cloud_(cloud)
 	, model_(model)
 {
 }
@@ -41,51 +202,54 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
                              double model_coverage,
                              double model_complexity)
 {
-    if (pset_ == nullptr || model_ == nullptr)
+    if (cloud_ == nullptr || model_ == nullptr)
 		return false;
 
-	facet_attrib_supporting_vertex_group_.bind_if_defined(model_, Method::facet_attrib_supporting_vertex_group);
-	if (!facet_attrib_supporting_vertex_group_.is_bound()) {
-		Logger::err("-") << "attribute " << Method::facet_attrib_supporting_vertex_group << " doesn't exist" << std::endl;
+	facet_attrib_supporting_vertex_group_ = model_->get_face_property<VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
+	if (!facet_attrib_supporting_vertex_group_) {
+		LOG(ERROR) << "attribute " << Method::facet_attrib_supporting_vertex_group << " doesn't exist";
 		return false;
 	}
-	facet_attrib_supporting_point_num_.bind_if_defined(model_, Method::facet_attrib_supporting_point_num);
-	if (!facet_attrib_supporting_point_num_.is_bound()) {
-		Logger::err("-") << "attribute " << Method::facet_attrib_supporting_point_num << " doesn't exist" << std::endl;
+	facet_attrib_supporting_point_num_ = model_->get_face_property<double>(Method::facet_attrib_supporting_point_num);
+	if (!facet_attrib_supporting_point_num_) {
+		LOG(ERROR) << "attribute " << Method::facet_attrib_supporting_point_num << " doesn't exist";
 		return false;
 	}
-	facet_attrib_facet_area_.bind_if_defined(model_, Method::facet_attrib_facet_area);
-	if (!facet_attrib_facet_area_.is_bound()) {
-		Logger::err("-") << "attribute " << Method::facet_attrib_facet_area << " doesn't exist" << std::endl;
+	facet_attrib_facet_area_ = model_->get_face_property<double>(Method::facet_attrib_facet_area);
+	if (!facet_attrib_facet_area_) {
+		LOG(ERROR) << "attribute " << Method::facet_attrib_facet_area << " doesn't exist";
 		return false;
 	}
-	facet_attrib_covered_area_.bind_if_defined(model_, Method::facet_attrib_covered_area);
-	if (!facet_attrib_covered_area_.is_bound()) {
-		Logger::err("-") << "attribute " << Method::facet_attrib_covered_area << " doesn't exist" << std::endl;
+	facet_attrib_covered_area_ = model_->get_face_property<double>(Method::facet_attrib_covered_area);
+	if (!facet_attrib_covered_area_) {
+		LOG(ERROR) << "attribute " << Method::facet_attrib_covered_area << " doesn't exist";
 		return false;
 	}
 
     auto adjacency = generator->extract_adjacency(model_);
 
-	edge_source_planes_.bind_if_defined(model_, "EdgeSourcePlanes");
-	vertex_source_planes_.bind_if_defined(model_, "VertexSourcePlanes");
-	facet_attrib_supporting_plane_.bind_if_defined(model_, "FacetSupportingPlane");
+	edge_source_planes_ = model_->get_halfedge_property< std::set<Plane3d*> >(EDGE_SOURCE_PLANES);
+	vertex_source_planes_ = model_->get_vertex_property< std::set<Plane3d*> >(VERTEX_SOURCE_PLANES);
+	facet_attrib_supporting_plane_ = model_->get_face_property<Plane3d*>(SUPPORTING_PLANE);
+	if (!facet_attrib_supporting_plane_) {
+		LOG(ERROR) << "attribute " << SUPPORTING_PLANE << " doesn't exist";
+		return false;
+	}
 
 	//////////////////////////////////////////////////////////////////////////
 
-	double total_points = double(pset_->points().size());
+	double total_points = double(cloud_->n_vertices());
 	std::size_t idx = 0;
-	MapFacetAttribute<std::size_t>	facet_indices(model_);
-	FOR_EACH_FACET(Map, model_, it) {
-		Map::Facet* f = it;
+	auto facet_indices = model_->face_property<std::size_t>(FACET_INDEX, 0);
+	for (auto f : model_->faces()) {
 		facet_indices[f] = idx;
 		++idx;
 	}
 
 	//-------------------------------------
 
-	StopWatch w;
-    Logger::out("-") << "face selection..." << std::endl;
+	easy3d::StopWatch w;
+    LOG(INFO) << "face selection...";
 
 	//-------------------------------------
 
@@ -94,13 +258,13 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	// x[num_faces] ... x[num_faces + num_edges] : binary labels of all the intersecting edges (remain or not)
 	// x[num_faces + num_edges] ... x[num_faces + num_edges + num_edges] : binary labels of corner edges (sharp edge of not)
 
-	Logger::out("-") << "formulating binary program...." << std::endl;
+	LOG(INFO) << "formulating binary program....";
 	w.start();
 
-	std::size_t num_faces = model_->size_of_facets();
+	std::size_t num_faces = model_->n_faces();
 	std::size_t num_edges = 0;
 
-	typedef typename HypothesisGenerator::SuperEdge SuperEdge;
+	typedef HypothesisGenerator::SuperEdge SuperEdge;
 	std::map<const SuperEdge*, std::size_t> edge_usage_status;	// keep or remove an intersecting edges
 	for (std::size_t i = 0; i < adjacency.size(); ++i) {
 		const SuperEdge& fan = adjacency[i];
@@ -112,11 +276,11 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	}
 
 	//double coeff_data_fitting = data_fitting / total_points;
-	//double coeff_coverage = model_coverage / model_->bbox().area();
+	//double coeff_coverage = model_coverage / bbox_area(model_);
 	//double coeff_complexity = model_complexity / double(fans.size());
 	// choose a better scale
 	double coeff_data_fitting = data_fitting;
-	double coeff_coverage = total_points * model_coverage / model_->bbox().area();
+	double coeff_coverage = total_points * model_coverage / bbox_area(model_);
 	double coeff_complexity = total_points * model_complexity / double(adjacency.size());
 
 	program_.clear();
@@ -137,8 +301,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	}
 	assert(num_edges == num_sharp_edges);
 
-	FOR_EACH_FACET(Map, model_, it) {
-		Map::Facet* f = it;
+	for (auto f : model_->faces()) {
 		std::size_t var_idx = facet_indices[f];
 
 		// accumulate data fitting term
@@ -151,10 +314,10 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	}
 
 	std::size_t total_variables = num_faces + num_edges + num_sharp_edges;
-	Logger::out("-") << "#total variables: " << total_variables << std::endl;
-	Logger::out(" ") << "    - face is selected: " << num_faces << std::endl;
-	Logger::out(" ") << "    - edge is used: " << num_edges << std::endl;
-	Logger::out(" ") << "    - edge is sharp: " << num_sharp_edges << std::endl;
+	LOG(INFO) << "#total variables: " << total_variables;
+	LOG(INFO) << "    - face is selected: " << num_faces;
+	LOG(INFO) << "    - edge is used: " << num_edges;
+	LOG(INFO) << "    - edge is sharp: " << num_sharp_edges;
 
 #if 1
 	const std::vector<Variable*>& variables = program_.create_n_variables(total_variables);
@@ -180,7 +343,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 		LinearConstraint* c = program_.create_constraint(LinearConstraint::FIXED, 0.0, 0.0);
 		const SuperEdge& fan = adjacency[i];
 		for (std::size_t j = 0; j < fan.size(); ++j) {
-			MapTypes::Facet* f = fan[j]->facet();
+			easy3d::SurfaceMesh::Face f = model_->face(fan[j]);
 			std::size_t var_idx = facet_indices[f];
 			c->add_coefficient(var_idx, 1.0);
 		}
@@ -213,11 +376,11 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 		c->set_bound(LinearConstraint::LOWER, 0.0);
 
 		for (std::size_t j = 0; j < fan.size(); ++j) {
-			MapTypes::Facet* f1 = fan[j]->facet();
+			easy3d::SurfaceMesh::Face f1 = model_->face(fan[j]);
 			Plane3d* plane1 = facet_attrib_supporting_plane_[f1];
 			std::size_t fid1 = facet_indices[f1];
 			for (std::size_t k = j + 1; k < fan.size(); ++k) {
-				MapTypes::Facet* f2 = fan[k]->facet();
+				easy3d::SurfaceMesh::Face f2 = model_->face(fan[k]);
 				Plane3d* plane2 = facet_attrib_supporting_plane_[f2];
 				std::size_t fid2 = facet_indices[f2];
 
@@ -242,7 +405,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
     for (std::size_t i = 0; i < adjacency.size(); ++i) {
         const SuperEdge &fan = adjacency[i];
         if (fan.size() == 1) { // boundary edge
-            MapTypes::Facet* f = fan[0]->facet();
+            easy3d::SurfaceMesh::Face f = model_->face(fan[0]);
             std::size_t var_idx = facet_indices[f];
             LinearConstraint* c = program_.create_constraint(LinearConstraint::FIXED, 0.0, 0.0);
             c->add_coefficient(var_idx, 1.0);
@@ -250,13 +413,16 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
     }
 #endif
 
-	Logger::out("-") << "#total constraints: " << program_.constraints().size() << std::endl;
-	Logger::out("-") << "formulating binary program done. " << w.elapsed() << " sec" << std::endl;
+	LOG(INFO) << "#total constraints: " << program_.constraints().size();
+	LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec";
 
 	//////////////////////////////////////////////////////////////////////////
 
 	// Optimize model
-	Logger::out("-") << "solving the binary program. Please wait..." << std::endl;
+	// the program is built: the solver needs the rest of the time
+	Method::report_progress(0.5f);
+
+	LOG(INFO) << "solving the binary program. Please wait...";
 	w.start();
 
 #if 0
@@ -268,13 +434,12 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	bool succeeded = false;
 	LinearProgramSolver solver;
 	if (solver.solve(&program_, solver_name)) {
-		Logger::out("-") << "solving the binary program done. " << w.elapsed() << " sec" << std::endl;
+		LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec";
 
 		// mark results
 		const std::vector<double>& X = solver.solution();
-		std::vector<Map::Facet*> to_delete;
-		FOR_EACH_FACET(Map, model_, it) {
-			Map::Facet* f = it;
+		std::vector<easy3d::SurfaceMesh::Face> to_delete;
+		for (auto f : model_->faces()) {
 			std::size_t fid = facet_indices[f];
 			//if (static_cast<int>(X[fid]) == 0) { // Liangliang: be careful, floating point!!!
 			//if (static_cast<int>(X[fid]) != 1) { // Liangliang: be careful, floating point!!!
@@ -283,18 +448,15 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 			}
 		}
 
-		MapEditor editor(model_);
-		for (std::size_t i = 0; i < to_delete.size(); ++i) {
-			Map::Facet* f = to_delete[i];
-			editor.erase_facet(f->halfedge());
-		}
+		for (std::size_t i = 0; i < to_delete.size(); ++i)
+			model_->delete_face(to_delete[i]);
 
 		//////////////////////////////////////////////////////////////////////////
 
 		// mark the sharp edges
-		MapHalfedgeAttribute<bool> edge_is_sharp(model_, "SharpEdge");
-		FOR_EACH_EDGE(Map, model_, it)
-			edge_is_sharp[it] = false;
+		auto edge_is_sharp = model_->halfedge_property<bool>(SHARP_EDGE, false);
+		for (auto h : model_->halfedges())
+			edge_is_sharp[h] = false;
 
 		for (std::size_t i = 0; i < adjacency.size(); ++i) {
 			const SuperEdge& fan = adjacency[i];
@@ -304,9 +466,9 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 			std::size_t idx_sharp_var = edge_sharp_status[&fan];
 			if (static_cast<int>(X[idx_sharp_var]) == 1) {
 				for (std::size_t j = 0; j < fan.size(); ++j) {
-					Map::Halfedge* e = fan[j];
-					Map::Facet* f = e->facet();
-					if (f) { // some faces may be deleted
+					easy3d::SurfaceMesh::Halfedge e = fan[j];
+					easy3d::SurfaceMesh::Face f = model_->face(e);
+					if (f.is_valid()) { // some faces may be deleted
 						std::size_t fid = facet_indices[f];
 						// if (static_cast<int>(X[fid]) == 1) { // Liangliang: be careful, floating point!!!
 						if (static_cast<int>(std::round(X[fid])) == 1) {
@@ -321,20 +483,20 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 		succeeded = true;
 	}
 	else {
-        Logger::out("-") << "solving the binary program failed. " << w.elapsed() << " sec." << std::endl;
+        LOG(INFO) << "solving the binary program failed. " << w.elapsed_seconds() << " sec.";
 	}
 
     // to have consistent orientation for the final model
     re_orient(generator, solver_name);
 
-	facet_attrib_supporting_vertex_group_.unbind();
-	facet_attrib_supporting_point_num_.unbind();
-	facet_attrib_facet_area_.unbind();
-	facet_attrib_covered_area_.unbind();
+	facet_attrib_supporting_vertex_group_.reset();
+	facet_attrib_supporting_point_num_.reset();
+	facet_attrib_facet_area_.reset();
+	facet_attrib_covered_area_.reset();
 
-	vertex_source_planes_.unbind();
-	edge_source_planes_.unbind();
-	facet_attrib_supporting_plane_.unbind();
+	vertex_source_planes_.reset();
+	edge_source_planes_.reset();
+	facet_attrib_supporting_plane_.reset();
 
 	return succeeded;
 }
@@ -352,66 +514,65 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
     for (std::size_t i = 0; i<adjacency.size(); ++i) {
         const auto& fan = adjacency[i];
         if (fan.size() != 2) {
-            Logger::err("-") << "number of faces associated with an edge should be 2." << std::endl;
+            LOG(ERROR) << "number of faces associated with an edge should be 2.";
             return;
         }
     }
 #endif
 
     std::size_t idx = 0;
-    MapFacetAttribute<std::size_t>	facet_indices(model_);
-    FOR_EACH_FACET(Map, model_, it) {
-        Map::Facet* f = it;
+    auto facet_indices = model_->face_property<std::size_t>(FACET_INDEX, 0);
+    for (auto f : model_->faces()) {
         facet_indices[f] = idx;
         ++idx;
     }
 
     //-------------------------------------
 
-    StopWatch w;
-    Logger::out("-") << "re-orientation..." << std::endl;
+    easy3d::StopWatch w;
+    LOG(INFO) << "re-orientation...";
 
     //-------------------------------------
 
     // binary variables:
     // x[0] ... x[num_faces - 1] : binary labels of all the input faces
 
-    Logger::out("-") << "formulating binary program...." << std::endl;
+    LOG(INFO) << "formulating binary program....";
     w.start();
 
     program_.clear();
 
-    const std::vector<Variable*>& variables = program_.create_n_variables(model_->size_of_facets());
+    const std::size_t num_faces = model_->n_faces();
+    const std::vector<Variable*>& variables = program_.create_n_variables(num_faces);
     for (std::size_t i = 0; i < variables.size(); ++i) {
         Variable* v = variables[i];
         v->set_variable_type(Variable::BINARY);
     }
 
     LinearObjective* objective = program_.create_objective(LinearObjective::MINIMIZE);
-    FOR_EACH_FACET(Map, model_, it) {
-        Map::Facet* f = it;
+    for (auto f : model_->faces()) {
         std::size_t var_idx = facet_indices[f];
         objective->add_coefficient(var_idx, 1.0);
     }
 
     //////////////////////////////////////////////////////////////////////////
 
-    typedef typename HypothesisGenerator::SuperEdge SuperEdge;
+    typedef HypothesisGenerator::SuperEdge SuperEdge;
 
     // Add constraints:
     for (std::size_t i = 0; i < adjacency.size(); ++i) {
         const SuperEdge& fan = adjacency[i];
         assert(fan.size() == 2);
 
-        MapTypes::Halfedge* h0 = fan[0];
-        MapTypes::Halfedge* h1 = fan[1];
+        easy3d::SurfaceMesh::Halfedge h0 = fan[0];
+        easy3d::SurfaceMesh::Halfedge h1 = fan[1];
 
-        MapTypes::Facet* f0 = h0->facet();
-        MapTypes::Facet* f1 = h1->facet();
+        easy3d::SurfaceMesh::Face f0 = model_->face(h0);
+        easy3d::SurfaceMesh::Face f1 = model_->face(h1);
         std::size_t var_idx0 = facet_indices[f0];
         std::size_t var_idx1 = facet_indices[f1];
 
-        if (dot(Geom::vector(h0), Geom::vector(h1)) > 0) { // one must flip: x_i + x_j = 1
+        if (easy3d::dot(halfedge_vector(model_, h0), halfedge_vector(model_, h1)) > 0) { // one must flip: x_i + x_j = 1
             LinearConstraint* c = program_.create_constraint(LinearConstraint::FIXED, 1.0, 1.0);
             c->add_coefficient(var_idx0, 1.0);
             c->add_coefficient(var_idx1, 1.0);
@@ -423,61 +584,61 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
         }
     }
 
-    Logger::out("-") << "#total variables: " << program_.variables().size() << std::endl;
-    Logger::out("-") << "#total constraints: " << program_.constraints().size() << std::endl;
-    Logger::out("-") << "formulating binary program done. " << w.elapsed() << " sec" << std::endl;
+    LOG(INFO) << "#total variables: " << program_.variables().size();
+    LOG(INFO) << "#total constraints: " << program_.constraints().size();
+    LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec";
 
     //////////////////////////////////////////////////////////////////////////
 
     // Optimize model
-    Logger::out("-") << "solving the binary program. Please wait..." << std::endl;
+    LOG(INFO) << "solving the binary program. Please wait...";
     w.start();
 
     LinearProgramSolver solver;
     if (solver.solve(&program_, solver_name)) {
-        Logger::out("-") << "solving the binary program done. " << w.elapsed() << " sec" << std::endl;
-
-        MapFacetAttribute<bool> visited(model_);
-        FOR_EACH_FACET(Map, model_, it) {
-            Map::Facet* f = it;
-            visited[f] = false;
-        }
+        LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec";
 
         const std::vector<double>& X = solver.solution();
-        MapEditor editor(model_);
-        FOR_EACH_FACET(Map, model_, it) {
-            Map::Facet* f = it;
-            std::size_t fid = facet_indices[f];
-            if (static_cast<int>(std::round(X[fid])) == 1 && !visited[f]) {
-                editor.reorient_facet(f->halfedge());
-                visited[f] = true;
-            }
+
+        // remember the faces (vertices and attributes) before creating the mesh again
+        std::vector<FaceRecord> records;
+        records.reserve(num_faces);
+        for (auto f : model_->faces()) {
+            FaceRecord record;
+            for (auto v : model_->vertices(f))
+                record.vertices.push_back(v.idx());
+            record.group = facet_attrib_supporting_vertex_group_ ? facet_attrib_supporting_vertex_group_[f] : nullptr;
+            record.plane = facet_attrib_supporting_plane_ ? facet_attrib_supporting_plane_[f] : nullptr;
+            record.point_num = facet_attrib_supporting_point_num_ ? facet_attrib_supporting_point_num_[f] : 0.0;
+            record.area = facet_attrib_facet_area_ ? facet_attrib_facet_area_[f] : 0.0;
+            record.covered_area = facet_attrib_covered_area_ ? facet_attrib_covered_area_[f] : 0.0;
+            record.flip = (static_cast<int>(std::round(X[facet_indices[f]])) == 1);
+            records.push_back(record);
         }
-        // Note: A border edge is now parallel to its opposite edge.
-        // We scan all border edges for this property. If it holds, we
-        // reorient the associated hole and search again until no border
-        // edge with that property exists any longer. Then, all holes are
-        // reoriented.
-        FOR_EACH_HALFEDGE(Map, model_, it) {
-            if (it->is_border() && it->vertex() == it->opposite()->vertex()) {
-                editor.reorient_facet(it);
-            }
-        }
-        model_->compute_facet_normals();
+
+        // The faces are created again with their new orientation. The faces of the model must have
+        // a consistent orientation: the faces that share an edge are traced in opposite directions.
+        recreate_faces(model_, records, false);
 
         // try to make sure all normals pointing outward
-        vec3 normal;
+        easy3d::SurfaceMesh::Vertex top_vertex;
         float max_z = -std::numeric_limits<float>::max();
-        FOR_EACH_VERTEX_CONST(Map, model_, it) {
-            if (it->point().z > max_z) {
-                max_z = it->point().z;
-                normal = Geom::vertex_normal(it);
+        for (auto v : model_->vertices()) {
+            const float z = model_->position(v).z;
+            if (z > max_z) {
+                max_z = z;
+                top_vertex = v;
             }
         }
-        if (normal.z < 0) // reorient the entire model
-            editor.inside_out(true);
+        if (top_vertex.is_valid()) {
+            const easy3d::vec3 normal = vertex_normal(model_, top_vertex);
+            if (normal.z < 0)   // reorient the entire model
+                recreate_faces(model_, records, true);
+        }
+
+        model_->update_face_normals();
     }
     else {
-        Logger::out("-") << "solving the binary program failed. " << w.elapsed() << " sec." << std::endl;
+        LOG(INFO) << "solving the binary program failed. " << w.elapsed_seconds() << " sec.";
     }
 }

@@ -17,6 +17,18 @@ namespace Method {
 
 	//________________ names for various quality measures ____________________
 
+	//________________ progress of a long computation ____________________
+
+	// The progress (0..1) of a long computation. The application can set a callback to show it,
+	// for example in a progress bar, and to redraw its window while the computation runs. The
+	// callback may be nullptr.
+	typedef void (*ProgressCallback)(float progress);
+
+	METHOD_API void set_progress_callback(ProgressCallback callback);
+
+	METHOD_API void report_progress(float progress);
+
+
 	extern METHOD_API std::string facet_attrib_supporting_vertex_group;
 	extern METHOD_API std::string facet_attrib_supporting_point_num;
 	extern METHOD_API std::string facet_attrib_facet_area;

@@ -35,6 +35,7 @@
 #include <3rd_party/glfw/include/GLFW/glfw3.h>
 
 #include <method/method_global.h>
+#include <method/vertex_group.h>
 
 #include "weight_panel.h"
 
@@ -73,7 +74,6 @@ void PolyFitViewer::draw_ui() {
     draw_side_panel();
     draw_status_bar();
     draw_hint_text();
-    draw_axes_widget();
 
     if (busy_)
         ImGui::EndDisabled();
@@ -139,7 +139,7 @@ void PolyFitViewer::draw_toolbar() {
     toolbar_separator();
 
     // the steps of the reconstruction
-    const bool has_groups = point_set_ && !point_set_->groups().empty();
+    const bool has_groups = point_cloud_ && !vertex_groups(point_cloud_.get()).empty();
 
     // The steps can take long: they run after the frame is drawn, so that they can show
     // their progress.
@@ -419,32 +419,6 @@ void PolyFitViewer::draw_hint_text() {
         draw_list->AddText(ImVec2(x + 20.0f, y + 80.0f), IM_COL32(0, 0, 0, 255), "- Orbit: left button");
         draw_list->AddText(ImVec2(x + 20.0f, y + 100.0f), IM_COL32(0, 0, 0, 255), "- Pan:   right button");
         draw_list->AddText(ImVec2(x + 20.0f, y + 120.0f), IM_COL32(0, 0, 0, 255), "- Zoom:  wheel");
-    }
-}
-
-
-void PolyFitViewer::draw_axes_widget() {
-    // The directions of the axes of the world, in the lower left corner of the scene.
-    const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const float radius = 26.0f;
-    const ImVec2 center(kPanelWidth + 24.0f + radius,
-                        display.y - kStatusBarHeight - 24.0f - radius);
-
-    const easy3d::mat4& MV = camera()->modelViewMatrix();
-    const easy3d::vec3 axes[3] = {easy3d::vec3(1.0f, 0.0f, 0.0f),
-                                  easy3d::vec3(0.0f, 1.0f, 0.0f),
-                                  easy3d::vec3(0.0f, 0.0f, 1.0f)};
-    const ImU32 colors[3] = {IM_COL32(200, 40, 40, 255), IM_COL32(40, 150, 40, 255),
-                             IM_COL32(40, 80, 200, 255)};
-    const char* labels[3] = {"x", "y", "z"};
-
-    ImDrawList* draw_list = ImGui::GetBackgroundDrawList();
-    for (int i = 0; i < 3; ++i) {
-        // the direction of the axis in the camera, and then on the screen
-        const easy3d::vec4 dir = MV * easy3d::vec4(axes[i], 0.0f);
-        const ImVec2 end(center.x + dir.x * radius, center.y - dir.y * radius);
-        draw_list->AddLine(center, end, colors[i], 2.0f);
-        draw_list->AddText(ImVec2(end.x + 3.0f, end.y - 7.0f), colors[i], labels[i]);
     }
 }
 

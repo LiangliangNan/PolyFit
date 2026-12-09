@@ -16,13 +16,11 @@
 
 
 #include <method/plane_merger.h>
+#include <method/geometry.h>
+#include <method/types.h>
 
-#include <basic/color.h>
-#include <basic/logger.h>
-#include <model/map.h>
-#include <model/map_attributes.h>
-#include <model/map_builder.h>
-#include <model/map_geometry.h>
+#include <easy3d/core/types.h>
+#include <easy3d/util/logging.h>
 
 #include <algorithm>
 #include <cmath>
@@ -34,9 +32,9 @@
 
 namespace {
 
-    typedef Map::Vertex     Vertex;
-    typedef Map::Halfedge   Halfedge;
-    typedef Map::Facet      Facet;
+    typedef easy3d::SurfaceMesh::Vertex     Vertex;
+    typedef easy3d::SurfaceMesh::Halfedge   Halfedge;
+    typedef easy3d::SurfaceMesh::Face       Facet;
 
     typedef std::pair<unsigned int, unsigned int> DirectedEdge;
 
@@ -51,20 +49,20 @@ namespace {
 
     // A planar region: the faces lying on the same plane.
     struct Region {
-        std::vector<Facet*> facets;
+        std::vector<Facet>  facets;
         vec3                normal;     // unit normal of the plane
         Frame               frame;
     };
 
     // A closed loop of the boundary of a planar region.
     struct BoundaryLoop {
-        std::vector<Vertex*> vertices;
-        std::vector<vec2>    points;    // the loop in the 2D system of the plane
-        bool                 is_hole;
+        std::vector<Vertex> vertices;
+        std::vector<vec2>   points;     // the loop in the 2D system of the plane
+        bool                is_hole;
     };
 
     // A polygon of the output model (one closed loop without holes).
-    typedef std::vector<Vertex*> Piece;
+    typedef std::vector<Vertex> Piece;
 
     // A cut from a vertex of the outer loop of a region to a vertex of a hole.
     struct Bridge {
@@ -267,12 +265,12 @@ namespace {
 
 
     // Checks a piece and makes it counter-clockwise (the direction of the plane normal).
-    bool make_piece(const Piece& piece, const Frame& frame, double eps,
-                    std::vector<vec2>& points, Piece& result) {
+    bool make_piece(const Piece& piece, const Frame& frame, const easy3d::SurfaceMesh* mesh,
+                    double eps, std::vector<vec2>& points, Piece& result) {
         if (piece.size() < 3)
             return false;
 
-        std::set<Vertex*> unique(piece.begin(), piece.end());
+        std::set<Vertex> unique(piece.begin(), piece.end());
         if (unique.size() != piece.size())
             return false;   // a vertex appears twice
 
@@ -280,7 +278,7 @@ namespace {
         points.clear();
         points.reserve(poly.size());
         for (std::size_t i = 0; i < poly.size(); ++i)
-            points.push_back(project(frame, poly[i]->point()));
+            points.push_back(project(frame, mesh->position(poly[i])));
 
         if (!is_simple(points, eps))
             return false;
@@ -302,6 +300,7 @@ namespace {
     // the outer loop and the hole. This makes two pieces and removes one hole. The function is
     // called again for the two pieces, until no hole is left.
     bool divide_region(const Frame& frame,
+                       const easy3d::SurfaceMesh* mesh,
                        const BoundaryLoop& outer,
                        const std::vector<BoundaryLoop>& holes,
                        std::vector<Piece>& pieces,
@@ -355,9 +354,9 @@ namespace {
 
                 std::vector<vec2> points_a, points_b;
                 Piece valid_a, valid_b;
-                if (!make_piece(piece_a, frame, eps, points_a, valid_a))
+                if (!make_piece(piece_a, frame, mesh, eps, points_a, valid_a))
                     continue;
-                if (!make_piece(piece_b, frame, eps, points_b, valid_b))
+                if (!make_piece(piece_b, frame, mesh, eps, points_b, valid_b))
                     continue;
 
                 // the other holes must each be inside one of the two pieces
@@ -383,9 +382,9 @@ namespace {
                 loop_b.is_hole = false;
 
                 std::vector<Piece> pieces_a, pieces_b;
-                if (!divide_region(frame, loop_a, holes_a, pieces_a, depth + 1, eps))
+                if (!divide_region(frame, mesh, loop_a, holes_a, pieces_a, depth + 1, eps))
                     continue;
-                if (!divide_region(frame, loop_b, holes_b, pieces_b, depth + 1, eps))
+                if (!divide_region(frame, mesh, loop_b, holes_b, pieces_b, depth + 1, eps))
                     continue;
 
                 for (std::size_t i = 0; i < pieces_a.size(); ++i)
@@ -401,7 +400,7 @@ namespace {
 } // namespace
 
 
-PlaneMerger::PlaneMerger(Map* model)
+PlaneMerger::PlaneMerger(easy3d::SurfaceMesh* model)
     : model_(model)
     , epsilon_(-1.0)
 {
@@ -413,15 +412,20 @@ PlaneMerger::~PlaneMerger() {
 }
 
 
-Map* PlaneMerger::merge() {
-    if (model_ == nullptr || model_->size_of_facets() == 0) {
-        Logger::err("-") << "plane merger: the model has no face" << std::endl;
+easy3d::SurfaceMesh* PlaneMerger::merge() {
+    if (model_ == nullptr || model_->n_faces() == 0) {
+        LOG(ERROR) << "plane merger: the model has no face";
         return nullptr;
     }
 
-    const double scale = 2.0 * model_->bbox().radius();
-    if (scale <= 0.0) {
-        Logger::err("-") << "plane merger: the model has no size" << std::endl;
+    // the size of the model (the bounding box is computed here: the box of a model is only a
+    // cache that the renderer fills)
+    easy3d::Box3 box;
+    for (auto v : model_->vertices())
+        box.add_point(model_->position(v));
+    const double scale = box.diagonal();   // the length of the diagonal of the box
+    if (scale <= 0.0 || !std::isfinite(scale)) {
+        LOG(ERROR) << "plane merger: the model has no size";
         return nullptr;
     }
 
@@ -438,12 +442,12 @@ Map* PlaneMerger::merge() {
     // plane do not always share their vertices). Here the coincident vertices become one
     // vertex, so the faces are connected and the boundary of each plane can be traced.
     std::map<std::tuple<long, long, long>, std::vector<unsigned int> > grid;
-    std::vector<Vertex*>          welded_vertex;   // one representative vertex per position
+    std::vector<Vertex>           welded_vertex;   // one representative vertex per position
     std::vector<vec3>             welded_point;
-    std::map<Vertex*, unsigned int> weld_id;
+    std::map<Vertex, unsigned int> weld_id;
 
-    FOR_EACH_VERTEX(Map, model_, it) {
-        const vec3& p = it->point();
+    for (auto it : model_->vertices()) {
+        const vec3& p = model_->position(it);
         const long cx = long(std::floor(p.x / eps));
         const long cy = long(std::floor(p.y / eps));
         const long cz = long(std::floor(p.z / eps));
@@ -478,17 +482,17 @@ Map* PlaneMerger::merge() {
 
     // the faces as lists of positions
     std::vector<std::vector<unsigned int> > faces;
-    std::vector<Facet*>                     face_of_index;
+    std::vector<Facet>                      face_of_index;
 
-    FOR_EACH_FACET(Map, model_, it) {
+    for (auto it : model_->faces()) {
         std::vector<unsigned int> ids;
-        Halfedge* h = it->halfedge();
+        Halfedge h = model_->halfedge(it);
         do {
-            const unsigned int id = weld_id[h->vertex()];
+            const unsigned int id = weld_id[model_->to_vertex(h)];
             if (ids.empty() || ids.back() != id)
                 ids.push_back(id);
-            h = h->next();
-        } while (h != it->halfedge());
+            h = model_->next_halfedge(h);
+        } while (h != model_->halfedge(it));
 
         while (ids.size() > 1 && ids.front() == ids.back())
             ids.pop_back();
@@ -501,7 +505,7 @@ Map* PlaneMerger::merge() {
     }
 
     if (faces.empty()) {
-        Logger::err("-") << "plane merger: the model has no face" << std::endl;
+        LOG(ERROR) << "plane merger: the model has no face";
         return nullptr;
     }
 
@@ -519,8 +523,8 @@ Map* PlaneMerger::merge() {
         }
     }
     if (num_doubled_edges > 0) {
-        Logger::warn("-") << "plane merger: " << num_doubled_edges
-                          << " edges are used twice in the same direction" << std::endl;
+        LOG(WARNING) << "plane merger: " << num_doubled_edges
+                     << " edges are used twice in the same direction";
     }
 
     //--------------------------------------------------------------------------
@@ -532,16 +536,13 @@ Map* PlaneMerger::merge() {
 
     // The hypothesis generator stores the supporting plane of each face in this attribute.
     // If it does not exist (e.g., a model read from a file), we use the geometry of the faces.
-    MapFacetAttribute<Plane3d*> facet_plane;
-    const bool has_plane_attribute =
-            MapFacetAttribute<Plane3d*>::is_defined(model_, "FacetSupportingPlane");
-    if (has_plane_attribute)
-        facet_plane.bind(model_, "FacetSupportingPlane");
+    auto facet_plane = model_->get_face_property<Plane3d*>("FacetSupportingPlane");
+    const bool has_plane_attribute = static_cast<bool>(facet_plane);
 
     std::map<const void*, std::size_t> plane_to_region;
 
     for (std::size_t i = 0; i < faces.size(); ++i) {
-        Facet* f = face_of_index[i];
+        Facet f = face_of_index[i];
 
         std::size_t idx = std::size_t(-1);
         if (has_plane_attribute && facet_plane[f] != nullptr) {
@@ -556,12 +557,12 @@ Map* PlaneMerger::merge() {
             }
         }
         else { // use the geometry of the face
-            const vec3 n = Geom::facet_normal(f);
-            const double offset = dot(n, f->halfedge()->vertex()->point());
+            const vec3 n = Geom::facet_normal(model_, f);
+            const double offset = dot(n, model_->position(model_->to_vertex(model_->halfedge(f))));
             for (std::size_t k = 0; k < regions.size(); ++k) {
                 if (dot(n, regions[k].normal) > 1.0 - 1e-4) {
                     const double other_offset =
-                            dot(regions[k].normal, regions[k].facets.front()->halfedge()->vertex()->point());
+                            dot(regions[k].normal, model_->position(model_->to_vertex(model_->halfedge(regions[k].facets.front()))));
                     if (std::abs(offset - other_offset) < eps) {
                         idx = k;
                         break;
@@ -580,17 +581,14 @@ Map* PlaneMerger::merge() {
         regions[idx].facets.push_back(f);
     }
 
-    if (has_plane_attribute)
-        facet_plane.unbind();
-
     // the normal of a plane is the average normal of its faces (weighted by the area)
     for (std::size_t i = 0; i < regions.size(); ++i) {
         vec3 n(0.0, 0.0, 0.0);
         for (std::size_t j = 0; j < regions[i].facets.size(); ++j)
-            n += polygon_normal(Geom::facet_polygon(regions[i].facets[j]));
+            n += polygon_normal(Geom::facet_polygon(model_, regions[i].facets[j]));
         regions[i].normal = normalize(n);
         regions[i].frame = make_frame(regions[i].normal,
-                                      regions[i].facets.front()->halfedge()->vertex()->point());
+                                      model_->position(model_->to_vertex(model_->halfedge(regions[i].facets.front()))));
     }
 
     //--------------------------------------------------------------------------
@@ -669,7 +667,7 @@ Map* PlaneMerger::merge() {
             loop.points.reserve(loop.vertices.size());
             for (std::size_t k = 0; k < loop.vertices.size(); ++k)
                 loop.points.push_back(project(regions[region_of_face[fi]].frame,
-                                              loop.vertices[k]->point()));
+                                              model_->position(loop.vertices[k])));
 
             // An outer loop runs counter-clockwise around the plane normal. A hole runs
             // clockwise. A degenerate loop has no direction and is treated as a hole.
@@ -693,12 +691,12 @@ Map* PlaneMerger::merge() {
         for (std::size_t i = 0; i < loops[r].size(); ++i) {
             if (dropped[i])
                 continue;
-            std::vector<Vertex*> a = loops[r][i].vertices;
+            std::vector<Vertex> a = loops[r][i].vertices;
             std::sort(a.begin(), a.end());
             for (std::size_t j = i + 1; j < loops[r].size(); ++j) {
                 if (dropped[j] || loops[r][j].vertices.size() != a.size())
                     continue;
-                std::vector<Vertex*> b = loops[r][j].vertices;
+                std::vector<Vertex> b = loops[r][j].vertices;
                 std::sort(b.begin(), b.end());
                 if (a != b)
                     continue;
@@ -752,7 +750,7 @@ Map* PlaneMerger::merge() {
             std::vector<Piece> pieces;
             if (holes.empty())
                 pieces.push_back(outer.vertices);
-            else if (!divide_region(regions[r].frame, outer, holes, pieces, 0, eps)) {
+            else if (!divide_region(regions[r].frame, model_, outer, holes, pieces, 0, eps)) {
                 region_failed[r] = true;
                 break;
             }
@@ -766,7 +764,7 @@ Map* PlaneMerger::merge() {
                 for (std::size_t k = 0; k < pieces.size(); ++k) {
                     std::vector<vec2> points;
                     for (std::size_t j = 0; j < pieces[k].size(); ++j)
-                        points.push_back(project(regions[r].frame, pieces[k][j]->point()));
+                        points.push_back(project(regions[r].frame, model_->position(pieces[k][j])));
                     actual += std::abs(signed_area(points));
                 }
                 const double reference = std::max(1.0, std::abs(expected));
@@ -787,7 +785,7 @@ Map* PlaneMerger::merge() {
 
     // A vertex is kept if it is a corner of at least one polygon. Boundary vertices of two
     // neighbor regions are thus kept or removed together, so the polygons stay in contact.
-    std::set<Vertex*> corners;
+    std::set<Vertex> corners;
     for (std::size_t r = 0; r < region_pieces.size(); ++r) {
         for (std::size_t i = 0; i < region_pieces[r].size(); ++i) {
             const Piece& piece = region_pieces[r][i];
@@ -795,9 +793,9 @@ Map* PlaneMerger::merge() {
             if (num < 3)
                 continue;
             for (std::size_t j = 0; j < num; ++j) {
-                const vec3& p = piece[j]->point();
-                const vec3& prev = piece[(j + num - 1) % num]->point();
-                const vec3& next = piece[(j + 1) % num]->point();
+                const vec3& p = model_->position(piece[j]);
+                const vec3& prev = model_->position(piece[(j + num - 1) % num]);
+                const vec3& next = model_->position(piece[(j + 1) % num]);
                 if (distance_to_segment(p, prev, next) > eps)
                     corners.insert(piece[j]);
             }
@@ -808,19 +806,17 @@ Map* PlaneMerger::merge() {
     // step 5: create the polygons of the output model
     //--------------------------------------------------------------------------
 
-    MapFacetAttribute<Color> facet_color;
-    const bool has_color = MapFacetAttribute<Color>::is_defined(model_, "color");
-    if (has_color)
-        facet_color.bind(model_, "color");
+    auto facet_color = model_->get_face_property<easy3d::vec3>("color");
+    const bool has_color = static_cast<bool>(facet_color);
 
     std::vector<Piece>   polygon_vertices;
-    std::vector<Color>   polygon_colors;
+    std::vector<easy3d::vec3> polygon_colors;
     std::vector<vec3>    polygon_normals;
     std::size_t num_faces_kept = 0;
 
     for (std::size_t r = 0; r < regions.size(); ++r) {
-        const Color color = has_color ? facet_color[regions[r].facets.front()]
-                                      : Color(1.0f, 1.0f, 1.0f, 1.0f);
+        const easy3d::vec3 color = has_color ? facet_color[regions[r].facets.front()]
+                                             : easy3d::vec3(1.0f, 1.0f, 1.0f);
 
         std::vector<Piece> polygons;
         bool merged = !region_failed[r];
@@ -833,7 +829,7 @@ Map* PlaneMerger::merge() {
                         polygon.push_back(piece[j]);
                 }
 
-                std::set<Vertex*> unique(polygon.begin(), polygon.end());
+                std::set<Vertex> unique(polygon.begin(), polygon.end());
                 if (polygon.size() >= 3 && unique.size() == polygon.size())
                     polygons.push_back(polygon);
                 else
@@ -859,41 +855,36 @@ Map* PlaneMerger::merge() {
             else
                 ++num_outers;
         }
-        Logger::warn("-") << "plane merger: a region is kept as separate faces ("
-                          << regions[r].facets.size() << " faces, "
-                          << num_outers << " outer loops, "
-                          << num_holes << " holes)" << std::endl;
+        LOG(WARNING) << "plane merger: a region is kept as separate faces ("
+                     << regions[r].facets.size() << " faces, "
+                     << num_outers << " outer loops, "
+                     << num_holes << " holes)";
 
         for (std::size_t i = 0; i < regions[r].facets.size(); ++i) {
-            Facet* f = regions[r].facets[i];
+            Facet f = regions[r].facets[i];
             Piece face;
-            Halfedge* h = f->halfedge();
+            Halfedge h = model_->halfedge(f);
             do {
-                face.push_back(welded_vertex[weld_id[h->vertex()]]);
-                h = h->next();
-            } while (h != f->halfedge());
+                face.push_back(welded_vertex[weld_id[model_->to_vertex(h)]]);
+                h = model_->next_halfedge(h);
+            } while (h != model_->halfedge(f));
 
             polygon_vertices.push_back(face);
-            polygon_colors.push_back(has_color ? facet_color[f] : Color(1.0f, 1.0f, 1.0f, 1.0f));
-            polygon_normals.push_back(Geom::facet_normal(f));
+            polygon_colors.push_back(has_color ? facet_color[f] : easy3d::vec3(1.0f, 1.0f, 1.0f));
+            polygon_normals.push_back(Geom::facet_normal(model_, f));
             ++num_faces_kept;
         }
     }
-
-    if (has_color)
-        facet_color.unbind();
 
     //--------------------------------------------------------------------------
     // step 6: build the output model
     //--------------------------------------------------------------------------
 
-    Map* result = new Map;
-    MapBuilder builder(result);
-    builder.set_quiet(true);
+    easy3d::SurfaceMesh* result = new easy3d::SurfaceMesh;
 
     // each position is used at most once (the polygons stay connected)
-    std::map<Vertex*, unsigned int> indices;
-    std::vector<Vertex*> vertices;
+    std::map<Vertex, unsigned int> indices;
+    std::vector<Vertex> vertices;
     for (std::size_t i = 0; i < polygon_vertices.size(); ++i) {
         const Piece& pv = polygon_vertices[i];
         for (std::size_t j = 0; j < pv.size(); ++j) {
@@ -904,27 +895,37 @@ Map* PlaneMerger::merge() {
         }
     }
 
-    MapFacetAttribute<Color> color(result, "color");
+    auto color = result->face_property<easy3d::vec3>("color");
+    auto normals = result->face_property<easy3d::vec3>("f:normal");
 
-    builder.begin_surface();
+    std::vector<Vertex> result_vertices;
+    result_vertices.reserve(vertices.size());
     for (std::size_t i = 0; i < vertices.size(); ++i)
-        builder.add_vertex(vertices[i]->point());
+        result_vertices.push_back(result->add_vertex(model_->position(vertices[i])));
 
+    std::size_t num_faces_skipped = 0;
     for (std::size_t i = 0; i < polygon_vertices.size(); ++i) {
-        builder.begin_facet();
         const Piece& pv = polygon_vertices[i];
+        std::vector<Vertex> face_vertices;
+        face_vertices.reserve(pv.size());
         for (std::size_t j = 0; j < pv.size(); ++j)
-            builder.add_vertex_to_facet(indices[pv[j]]);
-        builder.end_facet();
+            face_vertices.push_back(result_vertices[indices[pv[j]]]);
 
-        Facet* f = builder.current_facet();
-        if (f != nullptr)
+        const Facet f = result->add_face(face_vertices);
+        if (f.is_valid()) {
             color[f] = polygon_colors[i];
+            normals[f] = polygon_normals[i];
+        }
+        else
+            ++num_faces_skipped;    // a polygon that makes the surface non-manifold
     }
-    builder.end_surface();
+    if (num_faces_skipped > 0) {
+        LOG(WARNING) << "plane merger: " << num_faces_skipped
+                     << " polygons could not be added to the merged model";
+    }
 
-    if (result->size_of_facets() == 0) {
-        Logger::err("-") << "plane merger: failed creating the merged model" << std::endl;
+    if (result->n_faces() == 0) {
+        LOG(ERROR) << "plane merger: failed creating the merged model";
         delete result;
         return nullptr;
     }
@@ -935,27 +936,17 @@ Map* PlaneMerger::merge() {
 
     // In the output model one polygon is one plane, so every edge is visible in a file. Marking
     // all of them makes the rendering match the saved model.
-    MapHalfedgeAttribute<bool> sharp(result, "SharpEdge");
-    FOR_EACH_EDGE(Map, result, it) {
-        Halfedge* h = it;
+    auto sharp = result->halfedge_property<bool>("SharpEdge");
+    for (auto h : result->halfedges())
         sharp[h] = true;
-        sharp[h->opposite()] = true;
-    }
 
     // The normal of a polygon is the normal of its plane. Geom::facet_normal() can give the
-    // opposite direction for a non-convex polygon, so the normals are set here.
-    MapFacetNormal normals(result);
-    std::size_t num_polygon = 0;
-    FOR_EACH_FACET(Map, result, it) {
-        if (num_polygon < polygon_normals.size())
-            normals[it] = polygon_normals[num_polygon];
-        ++num_polygon;
-    }
+    // opposite direction for a non-convex polygon, so the normals are set at creation (above).
 
-    Logger::out("-") << "faces on the same plane merged: "
-                     << model_->size_of_facets() << " faces -> "
-                     << result->size_of_facets() << " polygons, "
-                     << num_faces_kept << " faces could not be merged" << std::endl;
+    LOG(INFO) << "faces on the same plane merged: "
+              << model_->n_faces() << " faces -> "
+              << result->n_faces() << " polygons, "
+              << num_faces_kept << " faces could not be merged";
 
     return result;
 }

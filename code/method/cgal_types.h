@@ -3,9 +3,11 @@
 
 
 #include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
+
+#include <cmath>
 #include <CGAL/Polygon_2.h>
 #include <CGAL/intersections.h>
-#include <math/math_types.h>
+#include <method/types.h>
 
 
 
@@ -36,8 +38,32 @@ inline vec2		to_my_vector(const Vector2& v)	{ return vec2(v.x(), v.y()); }
 inline vec3		to_my_point(const Point3& p)	{ return vec3(p.x(), p.y(), p.z()); }
 inline vec3		to_my_vector(const Vector3& v)	{ return vec3(v.x(), v.y(), v.z()); }
 
+// A point on 'plane'. easy3d::GenericPlane::point() compares the signed coefficients to choose the
+// one to divide by, so for a plane such as -z + 5 = 0 it divides by a zero coefficient and gives
+// an infinite or a not-a-number point. This version divides by the coefficient with the largest
+// absolute value, which is the coefficient of the normal.
+inline vec3 plane_point(const Plane3d& plane) {
+	const float coeff[3] = {plane.a(), plane.b(), plane.c()};
+	int idx = 0;
+	for (int i = 1; i < 3; ++i) {
+		if (std::abs(coeff[i]) > std::abs(coeff[idx]))
+			idx = i;
+	}
+
+	vec3 p(0.0f, 0.0f, 0.0f);
+	const float value = -plane.d() / coeff[idx];
+	if (idx == 0)
+		p.x = value;
+	else if (idx == 1)
+		p.y = value;
+	else
+		p.z = value;
+	return p;
+}
+
+
 inline Plane3	to_cgal_plane(const Plane3d& plane) {
-	return Plane3(to_cgal_point(plane.point()), to_cgal_vector(plane.normal()));
+	return Plane3(to_cgal_point(plane_point(plane)), to_cgal_vector(plane.normal()));
 }
 
 // the coordinate system is defined by (orig, base1, base2)

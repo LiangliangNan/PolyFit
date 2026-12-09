@@ -93,6 +93,8 @@ namespace easy3d {
         , gpu_timer_(nullptr)
         , show_corner_axes_(true)
         , axes_(nullptr)
+        , axes_offset_x_(0)
+        , axes_offset_y_(0)
         , show_pivot_point_(false)
         , model_idx_(-1)
 	{
@@ -955,8 +957,11 @@ namespace easy3d {
             }
         }
         else if (ext == "xyz") {
-            PointCloud* cloud = PointCloudIO::load(file_name);
-            if (cloud) {
+            // the loader returns a shared pointer, but the viewer owns the models as raw pointers:
+            // the cloud is copied, and the loaded one is released here
+            auto loaded = PointCloudIO::load(file_name);
+            if (loaded) {
+                PointCloud* cloud = new PointCloud(*loaded);
                 create_drawables(cloud);
                 model = cloud;
                 std::cout << "cloud loaded. num vertices: " << cloud->n_vertices() << std::endl;
@@ -1313,8 +1318,8 @@ namespace easy3d {
         glGetIntegerv(GL_SCISSOR_BOX, scissor);
 
         static int corner_frame_size = static_cast<int>(100 * dpi_scaling());
-        glViewport(0, 0, corner_frame_size, corner_frame_size);
-        glScissor(0, 0, corner_frame_size, corner_frame_size);
+        glViewport(axes_offset_x_, axes_offset_y_, corner_frame_size, corner_frame_size);
+        glScissor(axes_offset_x_, axes_offset_y_, corner_frame_size, corner_frame_size);
 
         // To make the axis appear over other objects: reserve a tiny bit of the
         // front depth range. NOTE: do remember to restore it later.

@@ -9,20 +9,31 @@ set(method_HEADERS
         alpha_shape.h
         cgal_types.h
         face_selection.h
+        geometry.h
         hypothesis_generator.h
+        kdtree_search.h
         method_common.h
         method_global.h
         plane_merger.h
         reconstruction.h
+        types.h
+        vertex_group.h
+        kdtree/kdTree.h
+        kdtree/PriorityQueue.h
+        kdtree/QueryGrid.h
+        kdtree/vector2D.h
+        kdtree/vector3D.h
         )
 
 set(method_SOURCES
         alpha_shape_mesh.cpp
         face_selection.cpp
         hypothesis_generator.cpp
+        kdtree_search.cpp
         method_global.cpp
         plane_merger.cpp
         reconstruction.cpp
+        kdtree/kdTree.cpp
         )
 
 
@@ -57,7 +68,8 @@ if (MSVC)
             )
 endif ()
 
-target_link_libraries(${PROJECT_NAME} basic math model)
+# The base class Model (of PointCloud and SurfaceMesh) is implemented in easy3d_viewer.
+target_link_libraries(${PROJECT_NAME} easy3d_core easy3d_util easy3d_viewer solver)
 
 # RPATH settings for macOS and Linux
 if (APPLE)

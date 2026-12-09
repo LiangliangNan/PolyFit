@@ -19,10 +19,11 @@
 #define _POLYFIT_RECONSTRUCTION_H_
 
 #include <method/method_common.h>
-#include <math/linear_program_solver.h>
 
-class Map;
-class PointSet;
+#include <solver/linear_program_solver.h>
+
+#include <easy3d/core/point_cloud.h>
+#include <easy3d/core/surface_mesh.h>
 
 /**
  * @brief Reconstruct a general polygonal mesh from a point cloud using PolyFit.
@@ -33,18 +34,18 @@ class PointSet;
  *              Liangliang Nan and Peter Wonka.
  *              PolyFit: Polygonal Surface Reconstruction from Point Clouds.
  *              ICCV 2017.https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * @param point_cloud input point cloud
+ * @param point_cloud input point cloud. Its vertex groups (see method/vertex_group.h) are the planar segments.
  * @param solver solver name. Currently, only the Gurobi (requires a license) and SCIP solvers are provided.
  * @param data_fitting weight for data fitting term
  * @param model_coverage weight for model coverage term
  * @param model_complexity weight for model complexity term
  */
-METHOD_API Map* reconstruct(
-        PointSet *point_cloud,                  // input point cloud
-        LinearProgramSolver::SolverName solver, // solver name
-        float data_fitting = 0.43,              // weight for data fitting term
-        float model_coverage = 0.27,            // weight for model coverage term
-        float model_complexity = 0.3            // weight for model complexity term
+METHOD_API easy3d::SurfaceMesh* reconstruct(
+        easy3d::PointCloud *point_cloud,         // input point cloud
+        LinearProgramSolver::SolverName solver,  // solver name
+        float data_fitting = 0.43f,              // weight for data fitting term
+        float model_coverage = 0.27f,            // weight for model coverage term
+        float model_complexity = 0.3f            // weight for model complexity term
 );
 
 

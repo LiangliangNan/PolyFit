@@ -19,13 +19,13 @@
 #include <method/face_selection.h>
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
+#include <method/vertex_group.h>
 
-#include <basic/logger.h>
-#include <model/point_set.h>
+#include <iostream>
 
 
-Map* reconstruct(
-        PointSet *point_cloud,                  // input point cloud
+easy3d::SurfaceMesh* reconstruct(
+        easy3d::PointCloud *point_cloud,        // input point cloud
         LinearProgramSolver::SolverName solver, // solver name
         float data_fitting,                     // weight for data fitting term
         float model_coverage,                   // weight for model coverage term
@@ -33,7 +33,7 @@ Map* reconstruct(
 )
 {
     // step 1: refine planes
-    const std::vector<VertexGroup::Ptr>& groups = point_cloud->groups();
+    const std::vector<VertexGroup*>& groups = vertex_groups(point_cloud);
     if (groups.empty()) {
         std::cerr << "planar segments do not exist" << std::endl;
         return nullptr;
@@ -42,7 +42,7 @@ Map* reconstruct(
     hypothesis.refine_planes();
 
     // step 2: generate face hypothesis
-    Map* mesh = hypothesis.generate();
+    easy3d::SurfaceMesh* mesh = hypothesis.generate();
     if (!mesh) {
         std::cerr << "failed generating candidate faces. Please check if the input point cloud has good planar segments" << std::endl;
         return nullptr;
@@ -53,11 +53,10 @@ Map* reconstruct(
     FaceSelection selector(point_cloud, mesh);
     selector.optimize(&hypothesis, solver, data_fitting, model_coverage, model_complexity);
 
-    if (mesh->size_of_facets() == 0) {
+    if (mesh->n_faces() == 0) {
         std::cerr << "optimization failed: result has no face" << std::endl;
         return nullptr;
     }
     // now we don't need the point cloud anymore, and it can be deleted
     return mesh;
 }
-

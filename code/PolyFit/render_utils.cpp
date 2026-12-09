@@ -25,23 +25,13 @@
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/opengl.h>
 
-#include <basic/color.h>
-#include <model/map.h>
-#include <model/map_attributes.h>
-#include <model/point_set.h>
-#include <model/vertex_group.h>
+#include <method/geometry.h>
+#include <method/types.h>
+#include <method/vertex_group.h>
 
 namespace render_utils {
 
     namespace {
-
-        easy3d::vec3 to_easy3d(const Color& c) {
-            return easy3d::vec3(c.r(), c.g(), c.b());
-        }
-
-        easy3d::vec3 to_easy3d(const vec3& p) {
-            return easy3d::vec3(p.x, p.y, p.z);
-        }
 
         double cross2(const vec2& a, const vec2& b) {
             return a.x * b.y - a.y * b.x;
@@ -151,66 +141,53 @@ namespace render_utils {
             return n;
         }
 
-        std::vector<vec3> facet_points(const Map::Facet* f) {
-            std::vector<vec3> points;
-            const Map::Halfedge* h = f->halfedge();
-            do {
-                points.push_back(h->vertex()->point());
-                h = h->next();
-            } while (h != f->halfedge());
-            return points;
-        }
-
     } // namespace
 
 
-    easy3d::PointCloud* create_point_cloud(PointSet* pset, bool per_point_color, const easy3d::vec3& default_color) {
-        if (!pset)
+    easy3d::PointCloud* create_point_cloud(easy3d::PointCloud* cloud, bool per_point_color, const easy3d::vec3& default_color) {
+        if (!cloud)
             return nullptr;
 
-        easy3d::PointCloud* cloud = new easy3d::PointCloud();
-        cloud->set_name("point cloud");
-        const std::vector<vec3>& points = pset->points();
+        easy3d::PointCloud* model = new easy3d::PointCloud();
+        model->set_name("point cloud");
+        const std::vector<easy3d::vec3>& points = cloud->points();
         for (const auto& p : points)
-            cloud->add_vertex(to_easy3d(p));
+            model->add_vertex(p);
 
         // all the points
-        easy3d::PointsDrawable* point_set = cloud->add_points_drawable("point_set");
-        point_set->update_vertex_buffer(cloud->points());
+        easy3d::PointsDrawable* point_set = model->add_points_drawable("point_set");
+        point_set->update_vertex_buffer(model->points());
         point_set->set_default_color(default_color);
-        if (per_point_color && pset->has_colors()) {
-            std::vector<easy3d::vec3> colors;
-            colors.reserve(points.size());
-            for (const auto& c : pset->colors())
-                colors.push_back(to_easy3d(c));
-            point_set->update_color_buffer(colors);
+        auto colors = cloud->get_vertex_property<easy3d::vec3>("v:color");
+        if (per_point_color && colors) {
+            point_set->update_color_buffer(colors.vector());
             point_set->set_per_vertex_color(true);
         }
 
         // the points of the vertex groups, with the color of their group
         std::vector<easy3d::vec3> group_points, group_colors;
-        for (auto g : pset->groups()) {
-            const easy3d::vec3 color = to_easy3d(g->color());
+        for (auto g : vertex_groups(cloud)) {
+            const easy3d::vec3 color = g->color();
             for (unsigned int idx : *g) {
                 if (idx >= points.size())
                     continue;
-                group_points.push_back(to_easy3d(points[idx]));
+                group_points.push_back(points[idx]);
                 group_colors.push_back(color);
             }
         }
         if (!group_points.empty()) {
-            easy3d::PointsDrawable* segments = cloud->add_points_drawable("segments");
+            easy3d::PointsDrawable* segments = model->add_points_drawable("segments");
             segments->update_vertex_buffer(group_points);
             segments->update_color_buffer(group_colors);
             segments->set_per_vertex_color(true);
             segments->set_default_color(default_color);
         }
 
-        return cloud;
+        return model;
     }
 
 
-    easy3d::SurfaceMesh* create_surface_mesh(Map* mesh, bool per_face_color,
+    easy3d::SurfaceMesh* create_surface_mesh(const easy3d::SurfaceMesh* mesh, bool per_face_color,
                                              const easy3d::vec3& surface_color,
                                              const easy3d::vec3& sharp_edge_color) {
         if (!mesh)
@@ -220,18 +197,19 @@ namespace render_utils {
         model->set_name("mesh");
 
         // the vertices are only used for the bounding box of the model
-        for (auto v = mesh->vertices_begin(); v != mesh->vertices_end(); ++v)
-            model->add_vertex(to_easy3d(v->point()));
+        for (auto v : mesh->vertices())
+            model->add_vertex(mesh->position(v));
 
-        // NOTE: bind_if_defined() does not create the attribute, so a mesh without
-        //       facet colors is drawn with the surface color.
-        MapFacetAttribute<Color> facet_color(mesh);
-        const bool has_facet_color = per_face_color && facet_color.bind_if_defined(mesh, "color");
+        // A mesh without face colors is drawn with the surface color.
+        auto facet_color = mesh->get_face_property<easy3d::vec3>("f:color");
+        if (!facet_color)
+            facet_color = mesh->get_face_property<easy3d::vec3>("color");
+        const bool has_facet_color = per_face_color && facet_color;
 
         // the surface: triangles with a normal and a color for each vertex
         std::vector<easy3d::vec3> vertices, normals, colors;
-        FOR_EACH_FACET(Map, mesh, it) {
-            const std::vector<vec3> points = facet_points(&(*it));
+        for (auto f : mesh->faces()) {
+            const std::vector<vec3> points = Geom::facet_polygon(mesh, f);
             if (points.size() < 3)
                 continue;
 
@@ -239,12 +217,12 @@ namespace render_utils {
             std::vector<int> triangles;
             triangulate(points, n, triangles);
 
-            const easy3d::vec3 color = has_facet_color ? to_easy3d(facet_color[it]) : surface_color;
-            const easy3d::vec3 normal = to_easy3d(n);
+            const easy3d::vec3 color = has_facet_color ? facet_color[f] : surface_color;
+            const easy3d::vec3 normal = n;
 
             for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
                 for (int k = 0; k < 3; ++k) {
-                    vertices.push_back(to_easy3d(points[triangles[i + k]]));
+                    vertices.push_back(points[triangles[i + k]]);
                     normals.push_back(normal);
                     colors.push_back(color);
                 }
@@ -262,14 +240,19 @@ namespace render_utils {
         }
 
         // the sharp edges and the border edges
-        MapHalfedgeAttribute<bool> edge_is_sharp(mesh);
-        const bool has_sharp_edges = edge_is_sharp.bind_if_defined(mesh, "SharpEdge");
+        auto edge_is_sharp = mesh->get_halfedge_property<bool>("e:SharpEdge");
+        if (!edge_is_sharp)
+            edge_is_sharp = mesh->get_halfedge_property<bool>("SharpEdge");
 
         std::vector<easy3d::vec3> edge_points;
-        FOR_EACH_EDGE_CONST(Map, mesh, it) {
-            if ((has_sharp_edges && edge_is_sharp[it]) || it->is_border_edge()) {
-                edge_points.push_back(to_easy3d(it->vertex()->point()));
-                edge_points.push_back(to_easy3d(it->opposite()->vertex()->point()));
+        for (auto e : mesh->edges()) {
+            const easy3d::SurfaceMesh::Halfedge h0 = mesh->halfedge(e, 0);
+            const easy3d::SurfaceMesh::Halfedge h1 = mesh->halfedge(e, 1);
+            const bool sharp = edge_is_sharp && (edge_is_sharp[h0] || edge_is_sharp[h1]);
+            const bool border = mesh->is_boundary(h0) || mesh->is_boundary(h1);
+            if (sharp || border) {
+                edge_points.push_back(mesh->position(mesh->from_vertex(h0)));
+                edge_points.push_back(mesh->position(mesh->to_vertex(h0)));
             }
         }
         if (!edge_points.empty()) {

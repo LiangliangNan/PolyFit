@@ -36,8 +36,8 @@ explicit specifier.
 #include <CGAL/Delaunay_triangulation_2.h>
 #include <CGAL/Triangulation_hierarchy_2.h>
 
-#include <model/point_set.h>
-#include <model/vertex_group.h>
+#include <easy3d/core/point_cloud.h>
+#include <method/vertex_group.h>
 
 #include <string>
 

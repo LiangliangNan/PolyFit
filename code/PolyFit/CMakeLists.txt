@@ -47,7 +47,7 @@ endif()
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "PolyFit")
 target_include_directories(${PROJECT_NAME} PRIVATE ${POLYFIT_INCLUDE_DIR})
 
-target_link_libraries(${PROJECT_NAME} basic math model method easy3d_viewer 3rd_imgui 3rd_glew 3rd_glfw)
+target_link_libraries(${PROJECT_NAME} solver method easy3d_fileio easy3d_viewer 3rd_imgui 3rd_glew 3rd_glfw)
 
 # The shaders and the icons are loaded at run time from the folder 'resources' next to
 # the executable.

@@ -207,6 +207,13 @@ namespace easy3d {
 
         void draw_corner_axes();
 
+        // The offset of the corner axes, in pixels. The axes are drawn at the lower left corner
+        // of the window; the offset moves them right (x) and up (y), e.g. beside a panel that
+        // covers the left part of the window and above a status bar.
+        void set_axes_offset(int x, int y) { axes_offset_x_ = x; axes_offset_y_ = y; }
+        int axes_offset_x() const { return axes_offset_x_; }
+        int axes_offset_y() const { return axes_offset_y_; }
+
         void setup_callbacks();
 
 		/* Event handlers. Client code should not touch these */
@@ -250,6 +257,8 @@ namespace easy3d {
 		// corner axes
 		bool	show_corner_axes_;
         TrianglesDrawable* axes_;
+        int     axes_offset_x_;
+        int     axes_offset_y_;
 
         bool	show_pivot_point_;
         vec2    pivot_point_;

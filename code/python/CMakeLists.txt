@@ -4,7 +4,7 @@ project(PyPolyFit)
 set(CMAKE_CXX_STANDARD 11)  # If you use pybind11::overload_cast<...>, then it requires compiling in C++14 mode
 
 pybind11_add_module(${PROJECT_NAME} MODULE bindings/polyfit.cpp)
-target_link_libraries(${PROJECT_NAME} PRIVATE method)
+target_link_libraries(${PROJECT_NAME} PRIVATE easy3d_core easy3d_util easy3d_fileio solver method)
 target_include_directories(${PROJECT_NAME} PRIVATE ${POLYFIT_INCLUDE_DIR})
 target_compile_definitions(${PROJECT_NAME} PRIVATE PYBIND11_SIMPLE_GIL_SAFE_ABI) # to use the Python Stable ABI
 

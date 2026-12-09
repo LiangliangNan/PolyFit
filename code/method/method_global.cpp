@@ -9,6 +9,19 @@ namespace Method {
 
 	double snap_sqr_distance_threshold = 1e-14;
 
+	//________________ progress of a long computation ____________________
+
+	static ProgressCallback progress_callback = nullptr;
+
+	void set_progress_callback(ProgressCallback callback) {
+		progress_callback = callback;
+	}
+
+	void report_progress(float progress) {
+		if (progress_callback)
+			progress_callback(progress);
+	}
+
 	//________________ names for various quality measures ____________________
 
 	std::string facet_attrib_supporting_vertex_group = "facet_supporting_vertex_group";

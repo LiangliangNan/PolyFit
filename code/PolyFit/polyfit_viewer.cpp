@@ -17,8 +17,13 @@
 #include "polyfit_viewer.h"
 
 #include <algorithm>
-#include <cctype>
+#include <cmath>
 #include <fstream>
+#include <iostream>
+#include <map>
+#include <random>
+#include <sstream>
+#include <stack>
 
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
@@ -26,28 +31,26 @@
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
+#include <easy3d/fileio/point_cloud_io.h>
+#include <easy3d/fileio/surface_mesh_io.h>
+#include <easy3d/util/color.h>
+#include <easy3d/util/dialogs.h>
+#include <easy3d/util/file_system.h>
+#include <easy3d/util/stop_watch.h>
 #include <easy3d/viewer/camera.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/opengl.h>
 #include <easy3d/viewer/setting.h>
 #include <easy3d/viewer/shader_manager.h>
 #include <easy3d/viewer/shader_program.h>
-#include <easy3d/util/dialogs.h>
-#include <easy3d/util/file_system.h>
 
 #include <3rd_party/glfw/include/GLFW/glfw3.h>
 
-#include <basic/basic_types.h>
-#include <basic/file_utils.h>
-#include <basic/stop_watch.h>
 #include <method/face_selection.h>
+#include <method/geometry.h>
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
-#include <model/map_attributes.h>
-#include <model/map_enumerator.h>
-#include <model/map_geometry.h>
-#include <model/map_io.h>
-#include <model/point_set_io.h>
+#include <method/vertex_group.h>
 
 #include "render_utils.h"
 
@@ -55,10 +58,7 @@
 namespace {
 
     std::string lowercase_extension(const std::string& file_name) {
-        std::string ext = FileUtils::extension(file_name);
-        std::transform(ext.begin(), ext.end(), ext.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return ext;
+        return easy3d::file_system::extension(file_name, true);
     }
 
     std::string base_name(const std::string& file_name) {
@@ -79,11 +79,115 @@ namespace {
         return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureKeyboard;
     }
 
+    // a text of a value, as a stream would write it
+    template <typename T>
+    std::string text(const T& value) {
+        std::ostringstream stream;
+        stream << value;
+        return stream.str();
+    }
+
+    template <typename T>
+    T truncate_digits(const T& value, int num_digits) {
+        const T factor = static_cast<T>(std::pow(10.0, num_digits));
+        const long long digits = static_cast<long long>((value < 0) ? (value * factor - 0.5) : (value * factor + 0.5));
+        return static_cast<T>(digits) / factor;
+    }
+
+    easy3d::vec3 random_color() {
+        static std::mt19937 generator(std::random_device{}());
+        std::uniform_real_distribution<float> distribution(0.3f, 1.0f);
+        return easy3d::vec3(distribution(generator), distribution(generator), distribution(generator));
+    }
+
+    // The number of the planar regions of a model: the faces of a region lie on one plane and
+    // are connected to each other.
+    int count_planar_components(const easy3d::SurfaceMesh* mesh) {
+        if (!mesh)
+            return 0;
+
+        std::vector<int> component(mesh->faces_size(), -1);
+        int current = 0;
+        for (auto f : mesh->faces()) {
+            if (component[f.idx()] != -1)
+                continue;
+
+            std::stack<easy3d::SurfaceMesh::Face> stack;
+            stack.push(f);
+            while (!stack.empty()) {
+                const easy3d::SurfaceMesh::Face top = stack.top();
+                stack.pop();
+                if (component[top.idx()] != -1)
+                    continue;
+                component[top.idx()] = current;
+
+                const easy3d::vec3 n_top = Geom::facet_normal(mesh, top);
+                for (auto h : mesh->halfedges(top)) {
+                    const easy3d::SurfaceMesh::Face neighbour = mesh->face(mesh->opposite_halfedge(h));
+                    if (!neighbour.is_valid() || component[neighbour.idx()] != -1)
+                        continue;
+                    const easy3d::vec3 n_neighbour = Geom::facet_normal(mesh, neighbour);
+                    const float error = std::abs(easy3d::dot(n_top, n_neighbour)) - 1.0f;
+                    if (std::abs(error) < 1e-5f)
+                        stack.push(neighbour);
+                }
+            }
+            ++current;
+        }
+        return current;
+    }
+
+    // The algorithms write their messages to the standard error. This buffer collects them,
+    // so that the log panel shows them, as the original application did.
+    class LogCapture : public std::streambuf {
+    public:
+        explicit LogCapture(std::string& text, bool& scroll) : text_(text), scroll_(scroll) {}
+
+    protected:
+        int_type overflow(int_type c) override {
+            if (c == traits_type::eof())
+                return traits_type::not_eof(c);
+            const char ch = static_cast<char>(c);
+            if (ch == '\n')
+                flush_line();
+            else
+                line_ += ch;
+            return c;
+        }
+
+        int sync() override {
+            flush_line();
+            return 0;
+        }
+
+    private:
+        void flush_line() {
+            if (line_.empty())
+                return;
+            text_ += line_ + "\n";
+            line_.clear();
+
+            // keep the log short
+            const std::size_t max_length = 20000;
+            if (text_.size() > max_length)
+                text_ = text_.substr(text_.size() - max_length);
+            scroll_ = true;
+        }
+
+        std::string& text_;
+        bool& scroll_;
+        std::string line_;
+    };
+
 } // namespace
 
 
+PolyFitViewer* PolyFitViewer::progress_viewer_ = nullptr;
+
+
 PolyFitViewer::PolyFitViewer()
-    : easy3d::Viewer("PolyFit", 4, 3, 2)
+    : hypothesis_mesh_(nullptr)
+    , optimized_mesh_(nullptr)
     , hypothesis_(nullptr)
     , point_cloud_model_(nullptr)
     , hypothesis_model_(nullptr)
@@ -111,10 +215,21 @@ PolyFitViewer::PolyFitViewer()
     , show_mouse_hint_(false)
     , busy_(false)
     , last_pump_(0.0)
+    , log_capture_(nullptr)
+    , old_cerr_buffer_(nullptr)
     , imgui_initialized_(false)
 {
     set_title("PolyFit");
     set_background_color(easy3d::vec4(1.0f, 1.0f, 1.0f, 1.0f));
+
+    // The side panel covers the left part of the window and the status bar its bottom: the
+    // corner axes of the viewer are drawn to the right of the panel and above the status bar.
+    const float dpi = dpi_scaling();
+    set_axes_offset(static_cast<int>(kPanelWidth * dpi), static_cast<int>(kStatusBarHeight * dpi));
+
+    // The method reports the progress of a long computation to this viewer.
+    progress_viewer_ = this;
+    Method::set_progress_callback(&PolyFitViewer::progress_changed);
 
     camera()->setType(easy3d::Camera::PERSPECTIVE);
     camera()->setViewDirection(easy3d::vec3(0.0f, 1.0f, 0.0f));
@@ -126,8 +241,20 @@ PolyFitViewer::PolyFitViewer()
 
     hint_text_ = "To start, click 'Open' to load a point cloud.";
 
-    // the viewer shows the log messages of the algorithms
-    Logger::instance()->register_client(this);
+    // The algorithms report their messages on the standard error. The log panel shows them.
+    log_capture_ = new LogCapture(log_text_, log_scroll_to_bottom_);
+    old_cerr_buffer_ = std::cerr.rdbuf(log_capture_);
+}
+
+
+PolyFitViewer::~PolyFitViewer() {
+    // the standard error is the standard error again, in case cleanup() was not called
+    if (log_capture_) {
+        std::cerr.rdbuf(old_cerr_buffer_);
+        delete log_capture_;
+        log_capture_ = nullptr;
+        old_cerr_buffer_ = nullptr;
+    }
 }
 
 
@@ -175,8 +302,6 @@ void PolyFitViewer::init() {
     imgui_initialized_ = true;
 
     load_icons();
-
-    Progress::instance()->set_client(this);
 }
 
 
@@ -193,9 +318,6 @@ void PolyFitViewer::cleanup() {
 
     release_icons();
 
-    Logger::instance()->unregister_client(this);
-    Progress::instance()->set_client(nullptr);
-
     clear_data();
 
     Viewer::cleanup();
@@ -204,6 +326,14 @@ void PolyFitViewer::cleanup() {
     point_cloud_model_ = nullptr;
     hypothesis_model_ = nullptr;
     result_model_ = nullptr;
+
+    // the standard error is the standard error again
+    if (log_capture_) {
+        std::cerr.rdbuf(old_cerr_buffer_);
+        delete log_capture_;
+        log_capture_ = nullptr;
+        old_cerr_buffer_ = nullptr;
+    }
 }
 
 
@@ -221,9 +351,23 @@ void PolyFitViewer::clear_data() {
         result_model_ = nullptr;
     }
 
-    point_set_.forget();
-    hypothesis_mesh_.forget();
-    optimized_mesh_.forget();
+    if (point_cloud_) {
+        // the vertex groups belong to the point cloud
+        std::vector<VertexGroup*>& groups = vertex_groups(point_cloud_.get());
+        for (auto g : groups)
+            delete g;
+        groups.clear();
+        point_cloud_.reset();
+    }
+
+    if (hypothesis_mesh_) {
+        delete hypothesis_mesh_;
+        hypothesis_mesh_ = nullptr;
+    }
+    if (optimized_mesh_) {
+        delete optimized_mesh_;
+        optimized_mesh_ = nullptr;
+    }
 
     if (hypothesis_) {
         delete hypothesis_;
@@ -380,6 +524,8 @@ void PolyFitViewer::post_draw() {
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
+
+
     // A long action starts here, after the user interface is drawn: it can then draw new
     // frames while it works.
     if (pending_action_ && !busy_) {
@@ -393,6 +539,7 @@ void PolyFitViewer::post_draw() {
 
         action();
         busy_ = false;
+        progress_ = 0.0f;
         update();
     }
 }
@@ -429,10 +576,10 @@ void PolyFitViewer::update_point_cloud_model() {
         point_cloud_model_ = nullptr;
     }
 
-    if (!point_set_)
+    if (!point_cloud_)
         return;
 
-    point_cloud_model_ = render_utils::create_point_cloud(point_set_, render_.per_point_color, render_.point_color);
+    point_cloud_model_ = render_utils::create_point_cloud(point_cloud_.get(), render_.per_point_color, render_.point_color);
     if (!point_cloud_model_)
         return;
 
@@ -467,7 +614,7 @@ void PolyFitViewer::update_mesh_models() {
     }
 
     // the candidates and the result are drawn in the same way
-    auto add_mesh = [this](Map* mesh, bool visible) -> easy3d::SurfaceMesh* {
+    auto add_mesh = [this](easy3d::SurfaceMesh* mesh, bool visible) -> easy3d::SurfaceMesh* {
         easy3d::SurfaceMesh* model = render_utils::create_surface_mesh(mesh, render_.per_face_color,
                                                                       render_.surface_color,
                                                                       render_.sharp_edge_color);
@@ -491,15 +638,11 @@ void PolyFitViewer::update_mesh_models() {
 
 
 void PolyFitViewer::update_status() {
-    num_points_ = point_set_ ? static_cast<int>(point_set_->num_points()) : 0;
-    num_candidate_faces_ = hypothesis_mesh_ ? hypothesis_mesh_->size_of_facets() : 0;
+    num_points_ = point_cloud_ ? static_cast<int>(point_cloud_->n_vertices()) : 0;
+    num_candidate_faces_ = hypothesis_mesh_ ? static_cast<int>(hypothesis_mesh_->n_faces()) : 0;
 
-    num_final_faces_ = 0;
-    if (optimized_mesh_) {
-        // the number of planar faces, not the number of the original face candidates
-        MapFacetAttribute<int> attrib(optimized_mesh_);
-        num_final_faces_ = MapEnumerator::enumerate_planar_components(optimized_mesh_, attrib);
-    }
+    // the number of planar faces, not the number of the original face candidates
+    num_final_faces_ = optimized_mesh_ ? count_planar_components(optimized_mesh_) : 0;
 }
 
 
@@ -521,32 +664,13 @@ void PolyFitViewer::add_log(const std::string& msg) {
 }
 
 
-void PolyFitViewer::out_message(const std::string& msg) {
-    add_log(msg);
-}
+void PolyFitViewer::progress_changed(float progress) {
+    if (!progress_viewer_)
+        return;
 
-
-void PolyFitViewer::warn_message(const std::string& msg) {
-    add_log(msg);
-}
-
-
-void PolyFitViewer::err_message(const std::string& msg) {
-    add_log(msg);
-}
-
-
-void PolyFitViewer::status_message(const std::string& msg, int timeout) {
-    set_status(msg, timeout > 0 ? timeout / 1000.0 : 2.0);
-}
-
-
-void PolyFitViewer::notify_progress(std::size_t value) {
-    // The algorithms report a percent value (0 .. 100).
-    progress_ = std::min(1.0f, static_cast<float>(value) / 100.0f);
-
-    if (busy_)
-        pump_frame();
+    progress_viewer_->progress_ = progress;
+    // draw a frame while the application is busy, at most one every 50 ms
+    progress_viewer_->pump_frame();
 }
 
 
@@ -598,7 +722,7 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
     const std::string ext = lowercase_extension(file_name);
 
     if (ext == "obj") {
-        Map* mesh = MapIO::read(file_name);
+        easy3d::SurfaceMesh* mesh = easy3d::SurfaceMeshIO::load(file_name);
         if (!mesh) {
             set_status("Open failed");
             return false;
@@ -617,17 +741,15 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
         return true;
     }
 
-    PointSet* pset = PointSetIO::read(file_name);
-    if (!pset) {
+    std::shared_ptr<easy3d::PointCloud> cloud = easy3d::PointCloudIO::load(file_name);
+    if (!cloud) {
         set_status("Open failed");
         return false;
     }
 
     clear_data();
-    point_set_ = pset;
-    // a random color for each vertex group (in case the file has no color information)
-    for (auto g : point_set_->groups())
-        g->set_color(random_color());
+    point_cloud_ = cloud;
+    HypothesisGenerator::build_vertex_groups(point_cloud_.get());
 
     // the default names of the files to save
     const std::string base = base_name(file_name);
@@ -664,9 +786,9 @@ void PolyFitViewer::save_candidate_faces() {
 }
 
 
-void PolyFitViewer::save_mesh(Map* mesh, std::string& file_name, const char* what) {
+void PolyFitViewer::save_mesh(easy3d::SurfaceMesh* mesh, std::string& file_name, const char* what) {
     if (!mesh) {
-        Logger::warn("-") << what << " does not exist" << std::endl;
+        add_log(std::string("- ") + what + " does not exist\n");
         return;
     }
 
@@ -674,7 +796,7 @@ void PolyFitViewer::save_mesh(Map* mesh, std::string& file_name, const char* wha
     if (chosen.empty())
         return;
 
-    if (MapIO::save(chosen, mesh)) {
+    if (easy3d::SurfaceMeshIO::save(chosen, mesh)) {
         file_name = chosen;
         set_status("File saved");
     }
@@ -715,12 +837,12 @@ void PolyFitViewer::fit_screen() {
 
 
 void PolyFitViewer::refine_planes() {
-    if (!point_set_) {
-        Logger::warn("-") << "point set does not exist" << std::endl;
+    if (!point_cloud_) {
+        add_log("- point cloud does not exist\n");
         return;
     }
-    if (point_set_->groups().empty()) {
-        Logger::warn("-") << "planar segments do not exist" << std::endl;
+    if (vertex_groups(point_cloud_.get()).empty()) {
+        add_log("- planar segments do not exist\n");
         return;
     }
 
@@ -728,7 +850,7 @@ void PolyFitViewer::refine_planes() {
         delete hypothesis_;
         hypothesis_ = nullptr;
     }
-    hypothesis_ = new HypothesisGenerator(point_set_);
+    hypothesis_ = new HypothesisGenerator(point_cloud_.get());
     hypothesis_->refine_planes();
 
     // the refined planes are the points of the segments
@@ -745,29 +867,31 @@ void PolyFitViewer::refine_planes() {
 
 
 void PolyFitViewer::generate_hypothesis() {
-    if (!point_set_) {
-        Logger::warn("-") << "point set does not exist" << std::endl;
+    if (!point_cloud_) {
+        add_log("- point cloud does not exist\n");
         return;
     }
     if (!hypothesis_) {
-        Logger::warn("-") << "please refine the planes first" << std::endl;
+        add_log("- please refine the planes first\n");
         return;
     }
-    if (point_set_->groups().empty()) {
-        Logger::warn("-") << "planar segments do not exist" << std::endl;
+    if (vertex_groups(point_cloud_.get()).empty()) {
+        add_log("- planar segments do not exist\n");
         return;
     }
 
-    Logger::out("-") << "generating plane hypothesis..." << std::endl;
+    add_log("- generating plane hypothesis...\n");
 
-    StopWatch w;
+    easy3d::StopWatch w;
     hypothesis_mesh_ = hypothesis_->generate();
     if (hypothesis_mesh_) {
-        Logger::out("-") << "done. " << w.elapsed() << " sec." << std::endl;
+        add_log("- done. " + text(w.elapsed_seconds()) + " sec.\n");
 
-        MapFacetAttribute<Color> color(hypothesis_mesh_, "color");
-        FOR_EACH_FACET(Map, hypothesis_mesh_, it)
-            color[it] = random_color();
+        auto color = hypothesis_mesh_->get_face_property<easy3d::vec3>("f:color");
+        if (!color)
+            color = hypothesis_mesh_->face_property<easy3d::vec3>("color");
+        for (auto f : hypothesis_mesh_->faces())
+            color[f] = random_color();
 
         render_.show_point_set = false;
         render_.show_segments = false;
@@ -782,8 +906,7 @@ void PolyFitViewer::generate_hypothesis() {
         update_status();
     }
     else {
-        Logger::err("-") << "Failed generating candidate faces. Check if the input point cloud "
-                            "has good planar segments." << std::endl;
+        add_log("- Failed generating candidate faces. Check if the input point cloud has good planar segments.\n");
         hint_text_ = "Failed generating candidate faces :-(";
         hint_text_2nd_ = "Check if the input point cloud has good planar segments.";
     }
@@ -791,12 +914,12 @@ void PolyFitViewer::generate_hypothesis() {
 
 
 void PolyFitViewer::compute_confidences() {
-    if (!point_set_) {
-        Logger::warn("-") << "point set does not exist" << std::endl;
+    if (!point_cloud_) {
+        add_log("- point cloud does not exist\n");
         return;
     }
     if (!hypothesis_mesh_ || !hypothesis_) {
-        Logger::warn("-") << "face hypothesis do not exist" << std::endl;
+        add_log("- face hypothesis do not exist\n");
         return;
     }
 
@@ -816,28 +939,32 @@ void PolyFitViewer::compute_confidences() {
 
 
 void PolyFitViewer::optimize() {
-    if (!point_set_) {
-        Logger::warn("-") << "point set does not exist" << std::endl;
+    if (!point_cloud_) {
+        add_log("- point cloud does not exist\n");
         return;
     }
     if (!hypothesis_mesh_ || !hypothesis_) {
-        Logger::warn("-") << "face hypothesis do not exist" << std::endl;
+        add_log("- face hypothesis do not exist\n");
         return;
     }
     if (!optimization_ready_) {
-        Logger::warn("-") << "please generate quality measures first" << std::endl;
+        add_log("- please generate quality measures first\n");
         return;
     }
 
-    Map* mesh = Geom::duplicate(hypothesis_mesh_);
+    easy3d::SurfaceMesh* mesh = new easy3d::SurfaceMesh(*hypothesis_mesh_);
 
-    FaceSelection selector(point_set_, mesh);
+    FaceSelection selector(point_cloud_.get(), mesh);
     const bool succeeded = selector.optimize(hypothesis_,
                                              active_solver(),
                                              Method::weight_data_fitting,
                                              Method::weight_model_coverage,
                                              Method::weight_model_complexity);
     if (succeeded) {
+        if (optimized_mesh_) {
+            delete optimized_mesh_;
+            optimized_mesh_ = nullptr;
+        }
         optimized_mesh_ = mesh;
         hint_text_ = "Done! You may tune the parameters to reproduce the result.";
         hint_text_2nd_ = "To see where the faces originate, check 'Per-face Color' in the rendering panel.";

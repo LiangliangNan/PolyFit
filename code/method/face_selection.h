@@ -18,34 +18,29 @@
 #define _FACE_SELECTION_H_
 
 #include <method/method_common.h>
-#include <math/math_types.h>
-#include <math/linear_program.h>
-#include <math/linear_program_solver.h>
-#include <model/map_attributes.h>
+#include <method/types.h>
+#include <method/vertex_group.h>
 
+#include <solver/linear_program.h>
+#include <solver/linear_program_solver.h>
 
-#include <vector>
-#include <string>
+#include <easy3d/core/point_cloud.h>
+#include <easy3d/core/surface_mesh.h>
+
 #include <map>
+#include <set>
+#include <string>
+#include <vector>
 
 
-class Map;
-class PointSet;
-class VertexGroup;
 class HypothesisGenerator;
-
-namespace MapTypes {
-	class Vertex;
-	class Facet;
-	class Halfedge;
-}
 
 
 // to determine if a face should be selected or not
 class METHOD_API FaceSelection
 {
 public:
-	FaceSelection(PointSet* pset, Map* model);
+	FaceSelection(easy3d::PointCloud* cloud, easy3d::SurfaceMesh* model);
 	~FaceSelection() {}
 
     // returns true on success, false on failure
@@ -61,19 +56,19 @@ protected:
     void re_orient(HypothesisGenerator* generator, LinearProgramSolver::SolverName solver_name);
 
 private:
-	PointSet* pset_;
-	Map*      model_;
+	easy3d::PointCloud*  cloud_;
+	easy3d::SurfaceMesh* model_;
 
 	LinearProgram	program_;
 
-	MapFacetAttribute<VertexGroup*> facet_attrib_supporting_vertex_group_;
-	MapFacetAttribute<double>		facet_attrib_supporting_point_num_;
-	MapFacetAttribute<double>		facet_attrib_facet_area_;
-	MapFacetAttribute<double>		facet_attrib_covered_area_;
+	easy3d::SurfaceMesh::FaceProperty<VertexGroup*>	facet_attrib_supporting_vertex_group_;
+	easy3d::SurfaceMesh::FaceProperty<double>		facet_attrib_supporting_point_num_;
+	easy3d::SurfaceMesh::FaceProperty<double>		facet_attrib_facet_area_;
+	easy3d::SurfaceMesh::FaceProperty<double>		facet_attrib_covered_area_;
 
-	MapFacetAttribute<Plane3d*>					facet_attrib_supporting_plane_;
-	MapVertexAttribute< std::set<Plane3d*> >	vertex_source_planes_;
-	MapHalfedgeAttribute< std::set<Plane3d*> >	edge_source_planes_;
+	easy3d::SurfaceMesh::FaceProperty<Plane3d*>					facet_attrib_supporting_plane_;
+	easy3d::SurfaceMesh::VertexProperty< std::set<Plane3d*> >	vertex_source_planes_;
+	easy3d::SurfaceMesh::HalfedgeProperty< std::set<Plane3d*> >	edge_source_planes_;
 };
 
 #endif
