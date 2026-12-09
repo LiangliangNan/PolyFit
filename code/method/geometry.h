@@ -21,6 +21,7 @@
 #include <easy3d/core/surface_mesh.h>
 #include <easy3d/core/types.h>
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -142,6 +143,110 @@ namespace Geom {
 
     inline float distance2(const easy3d::vec3& a, const easy3d::vec3& b) {
         return easy3d::dot(a - b, a - b);
+    }
+
+
+    // A point on a plane. The point() of easy3d::GenericPlane compares the signed coefficients to
+    // choose the coefficient to divide by, so for a plane such as -z + 5 = 0 it divides by a zero
+    // coefficient and gives an infinite or a not-a-number point. This version divides by the
+    // coefficient of the normal with the largest absolute value.
+    inline easy3d::vec3 plane_point(const easy3d::Plane3& plane) {
+        const float coeff[3] = {plane.a(), plane.b(), plane.c()};
+        int idx = 0;
+        for (int i = 1; i < 3; ++i) {
+            if (std::abs(coeff[i]) > std::abs(coeff[idx]))
+                idx = i;
+        }
+
+        easy3d::vec3 p(0.0f, 0.0f, 0.0f);
+        const float value = -plane.d() / coeff[idx];
+        if (idx == 0)
+            p.x = value;
+        else if (idx == 1)
+            p.y = value;
+        else
+            p.z = value;
+        return p;
+    }
+
+
+    // The single point shared by three planes. Returns false if there is no such point: two planes
+    // are parallel, or the three planes share a line (or a plane).
+    inline bool plane_plane_plane_intersection(const easy3d::Plane3& plane1,
+                                               const easy3d::Plane3& plane2,
+                                               const easy3d::Plane3& plane3,
+                                               easy3d::vec3& p) {
+        const double n1[3] = {plane1.a(), plane1.b(), plane1.c()};
+        const double n2[3] = {plane2.a(), plane2.b(), plane2.c()};
+        const double n3[3] = {plane3.a(), plane3.b(), plane3.c()};
+        const double d1 = plane1.d();
+        const double d2 = plane2.d();
+        const double d3 = plane3.d();
+
+        // the cross products of the normals
+        const double c23[3] = {n2[1] * n3[2] - n2[2] * n3[1], n2[2] * n3[0] - n2[0] * n3[2], n2[0] * n3[1] - n2[1] * n3[0]};
+        const double c31[3] = {n3[1] * n1[2] - n3[2] * n1[1], n3[2] * n1[0] - n3[0] * n1[2], n3[0] * n1[1] - n3[1] * n1[0]};
+        const double c12[3] = {n1[1] * n2[2] - n1[2] * n2[1], n1[2] * n2[0] - n1[0] * n2[2], n1[0] * n2[1] - n1[1] * n2[0]};
+
+        // The determinant of the normals tells if the normals are independent. The test is
+        // relative to the lengths of the normals, so the scale of the coefficients does not
+        // change the answer.
+        const double det = n1[0] * c23[0] + n1[1] * c23[1] + n1[2] * c23[2];
+        const double lengths =
+            std::sqrt(n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]) *
+            std::sqrt(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]) *
+            std::sqrt(n3[0] * n3[0] + n3[1] * n3[1] + n3[2] * n3[2]);
+        if (lengths == 0.0 || std::abs(det) <= 1e-12 * lengths)
+            return false;
+
+        // Cramer's rule: n * x = -d, so x = -(d1 * (n2 x n3) + d2 * (n3 x n1) + d3 * (n1 x n2)) / det
+        const double x = -(d1 * c23[0] + d2 * c31[0] + d3 * c12[0]) / det;
+        const double y = -(d1 * c23[1] + d2 * c31[1] + d3 * c12[1]) / det;
+        const double z = -(d1 * c23[2] + d2 * c31[2] + d3 * c12[2]) / det;
+        p = easy3d::vec3(x, y, z);
+        return true;
+    }
+
+
+    // The indices of the points on the convex hull, in counter-clockwise order, starting at the
+    // point with the smallest x (and then the smallest y). Points that are not corners of the hull
+    // and points inside the hull are not in the result.
+    inline std::vector<int> convex_hull_2d(const std::vector<easy3d::vec2>& points) {
+        std::vector<int> hull;
+        const std::size_t n = points.size();
+        if (n < 3)
+            return hull;
+
+        std::vector<int> order(n);
+        for (std::size_t i = 0; i < n; ++i)
+            order[i] = static_cast<int>(i);
+        std::sort(order.begin(), order.end(), [&points](int i, int j) {
+            return (points[i].x < points[j].x) || (points[i].x == points[j].x && points[i].y < points[j].y);
+        });
+
+        // positive for a left turn at 'b'
+        auto cross = [&points](int a, int b, int c) {
+            const easy3d::vec2& pa = points[a];
+            const easy3d::vec2& pb = points[b];
+            const easy3d::vec2& pc = points[c];
+            return (static_cast<double>(pb.x) - pa.x) * (static_cast<double>(pc.y) - pa.y) -
+                   (static_cast<double>(pb.y) - pa.y) * (static_cast<double>(pc.x) - pa.x);
+        };
+
+        // Andrew's monotone chain: the lower hull from the leftmost point to the rightmost one, and
+        // then the upper hull back
+        for (int pass = 0; pass < 2; ++pass) {
+            const std::size_t start = hull.size();
+            for (std::size_t k = 0; k < n; ++k) {
+                const int i = (pass == 0) ? order[k] : order[n - 1 - k];
+                while (hull.size() >= start + 2 && cross(hull[hull.size() - 2], hull[hull.size() - 1], i) <= 0.0)
+                    hull.pop_back();
+                hull.push_back(i);
+            }
+            // the last point of a chain is the first point of the other chain
+            hull.pop_back();
+        }
+        return hull;
     }
 
 } // namespace Geom

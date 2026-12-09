@@ -80,36 +80,3 @@ For PolyFit, it is:
 	install_name_tool -change @rpath/QtCore.framework/Versions/5/QtCore 	@executable_path/../Frameworks/QtCore.framework/Versions/5/QtCore 	PolyFit.app/Contents/Plugins/platforms/libqcocoa.dylib
 	install_name_tool -change @rpath/QtWidgets.framework/Versions/5/QtWidgets 	@executable_path/../Frameworks/QtWidgets.framework/Versions/5/QtWidgets 	PolyFit.app/Contents/Plugins/platforms/libqcocoa.dylib
 	install_name_tool -change @rpath/QtPrintSupport.framework/Versions/5/QtPrintSupport 	@executable_path/../Frameworks/QtPrintSupport.framework/Versions/5/QtPrintSupport 	PolyFit.app/Contents/Plugins/platforms/libqcocoa.dylib
-
-
-7. CGAL dylib. 
-	cp -R /opt/local/lib/libCGAL.13.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib/libgmp.10.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib/libmpfr.6.dylib PolyFit.app/Contents/Frameworks/
-	install_name_tool -change /opt/local/lib/libgmp.10.dylib  "@executable_path/../Frameworks/libgmp.10.dylib" 		PolyFit.app/Contents/Frameworks/libmpfr.6.dylib
-	install_name_tool -change /opt/local/lib/libCGAL.13.dylib  "@executable_path/../Frameworks/libCGAL.13.dylib" 		PolyFit.app/Contents/Frameworks/libmethod.1.dylib	
-	install_name_tool -change /opt/local/lib/libgmp.10.dylib  "@executable_path/../Frameworks/libgmp.10.dylib" 		PolyFit.app/Contents/Frameworks/libmethod.1.dylib
-	install_name_tool -change /opt/local/lib/libmpfr.6.dylib  "@executable_path/../Frameworks/libmpfr.6.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
-	install_name_tool -change /opt/local/lib/libgmp.10.dylib  "@executable_path/../Frameworks/libgmp.10.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
-
-
-8. Boost dylib.
-	cp -R /opt/local/lib/libboost_thread-mt.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib/libboost_system-mt.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib/libboost_chrono-mt.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib/libboost_date_time-mt.dylib PolyFit.app/Contents/Frameworks/
-	cp -R /opt/local/lib/libboost_atomic-mt.dylib PolyFit.app/Contents/Frameworks/
-	install_name_tool -change /opt/local/lib/libboost_thread-mt.dylib  "@executable_path/../Frameworks/libboost_thread-mt.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
-	install_name_tool -change /opt/local/lib/libboost_system-mt.dylib  "@executable_path/../Frameworks/libboost_system-mt.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
-	install_name_tool -change /opt/local/lib/libboost_chrono-mt.dylib  "@executable_path/../Frameworks/libboost_chrono-mt.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
-	install_name_tool -change /opt/local/lib/libboost_date_time-mt.dylib  "@executable_path/../Frameworks/libboost_date_time-mt.dylib" 	PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
-	install_name_tool -change /opt/local/lib/libboost_atomic-mt.dylib  "@executable_path/../Frameworks/libboost_atomic-mt.dylib" 		PolyFit.app/Contents/Frameworks/libCGAL.13.dylib
-	install_name_tool -change /opt/local/lib/libboost_system-mt.dylib  "@executable_path/../Frameworks/libboost_system-mt.dylib" 		PolyFit.app/Contents/Frameworks/libboost_thread-mt.dylib
-	install_name_tool -change /opt/local/lib/libboost_system-mt.dylib  "@executable_path/../Frameworks/libboost_system-mt.dylib" 		PolyFit.app/Contents/Frameworks/libboost_chrono-mt.dylib
-
-
-
-
-
-
-

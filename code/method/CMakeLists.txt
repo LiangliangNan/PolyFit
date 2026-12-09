@@ -3,11 +3,7 @@ project(${PROJECT_NAME})
 
 
 set(method_HEADERS
-        alpha_shape_CGAL4.10_and_earlier.h
-        alpha_shape_CGAL4.11_and_later.h
         alpha_shape_mesh.h
-        alpha_shape.h
-        cgal_types.h
         face_selection.h
         geometry.h
         hypothesis_generator.h
@@ -42,20 +38,6 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
         FOLDER "PolyFit")
 
 target_include_directories(${PROJECT_NAME} PUBLIC ${POLYFIT_INCLUDE_DIR})
-find_package(CGAL REQUIRED)
-if (CGAL_FOUND)
-    message(STATUS "Found CGAL ${CGAL_VERSION}")
-    target_link_libraries(${PROJECT_NAME} ${CGAL_LIBRARIES} ${CGAL_3RD_PARTY_LIBRARIES})
-else ()
-    message(FATAL_ERROR "CGAL is required.")
-endif ()
-
-find_package(GMP REQUIRED)
-if (GMP_FOUND)
-    message(STATUS "GMP_INCLUDE_DIR: ${GMP_INCLUDE_DIR}")
-    message(STATUS "GMP_LIBRARIES: ${GMP_LIBRARIES}")
-    target_link_libraries(${PROJECT_NAME} ${GMP_LIBRARIES})
-endif ()
 
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE METHOD_EXPORTS)
@@ -69,7 +51,8 @@ if (MSVC)
 endif ()
 
 # The base class Model (of PointCloud and SurfaceMesh) is implemented in easy3d_viewer.
-target_link_libraries(${PROJECT_NAME} easy3d_core easy3d_util easy3d_viewer solver)
+# The alpha shape of a face uses the 2D Delaunay triangulation of easy3d_algo.
+target_link_libraries(${PROJECT_NAME} easy3d_core easy3d_util easy3d_viewer easy3d_algo solver)
 
 # RPATH settings for macOS and Linux
 if (APPLE)

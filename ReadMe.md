@@ -30,7 +30,7 @@ You can also build PolyFit from the source code (Python users see [here](./code/
 * Dependencies
   - No GUI toolkit is needed: the [GUI demo](./code/PolyFit) is built on [Easy3D](https://github.com/LiangliangNan/Easy3D) 
     and [ImGui](https://github.com/ocornut/imgui), which are part of the source code (see `code/3rd_party`).
-  - [CGAL](http://www.cgal.org/index.html) (v6.0, v5.5, v5.0, v4.11.1, and v4.10 were tested).
+  - A C++ compiler and CMake. All other libraries are part of the source code (see `code/3rd_party`).
    
 * Build PolyFit
 

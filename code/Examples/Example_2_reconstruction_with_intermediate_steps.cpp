@@ -71,11 +71,8 @@ int main(int argc, char **argv)
     std::cout << "optimization..." << std::endl;
     FaceSelection selector(point_cloud.get(), mesh);
 
-#ifdef HAS_GUROBI
-    selector.optimize(&hypothesis, LinearProgramSolver::GUROBI, 0.43, 0.27, 0.3);           // <--- tune if necessary
-#else
+    // SCIP is used: Gurobi needs a license.
     selector.optimize(&hypothesis, LinearProgramSolver::SCIP, 0.43, 0.27, 0.3);             // <--- tune if necessary
-#endif
 
     if (mesh->n_faces() == 0) {
         std::cerr << "optimization failed: model has no face" << std::endl;

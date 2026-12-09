@@ -85,6 +85,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/easy3d.cmake)
 
 add_subdirectory(3rd_party/scip)
 add_subdirectory(3rd_party/soplex)
+add_subdirectory(3rd_party/triangle)
 add_subdirectory(3rd_party/pybind11)
 
 ### PolyFit libraries

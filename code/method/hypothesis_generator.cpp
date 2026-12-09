@@ -14,14 +14,7 @@
  * ---------------------------------------------------------------------------
  */
 
-// The CGAL headers come first: the headers of easy3d define macros (e.g., 'half_pi') that
-// would break the Boost headers used by CGAL when they are included after them.
-#include <method/cgal_types.h>
-#include <CGAL/convex_hull_2.h>
-#include <CGAL/Projection_traits_xy_3.h>
-
 #include <method/hypothesis_generator.h>
-#include <method/alpha_shape.h>
 #include <method/method_global.h>
 #include <method/alpha_shape_mesh.h>
 #include <method/geometry.h>
@@ -408,25 +401,18 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 		}
 
 		if (points.size() >= 3) {
-			std::list<Point3> pts;
-			for (std::size_t k = 0; k < points.size(); ++k) {
-				const vec3& p = points[k];
-				vec2 q = plane->to_2d(p);
-				pts.push_back(Point3(q.x, q.y, double(k))); // trick: put the point index as the 'z' component
-			}
+			std::vector<vec2> pts;
+			for (std::size_t k = 0; k < points.size(); ++k)
+				pts.push_back(plane->to_2d(points[k]));
 
-			typedef CGAL::Projection_traits_xy_3<K>  Projection;
-
-			std::list<Point3> hull;
-			CGAL::convex_hull_2(pts.begin(), pts.end(), std::back_inserter(hull), Projection());
+			const std::vector<int> hull = Geom::convex_hull_2d(pts);
 
 			std::vector<vec3> ch;
 			std::vector< std::set<Plane3d*> > ch_source_planes;
 
-			for (std::list<Point3>::iterator it = hull.begin(); it != hull.end(); ++it) {
-				int k = int(it->z());
-				ch.push_back(points[k]);
-				ch_source_planes.push_back(point_source_planes[k]);
+			for (std::size_t k = 0; k < hull.size(); ++k) {
+				ch.push_back(points[hull[k]]);
+				ch_source_planes.push_back(point_source_planes[hull[k]]);
 			}
 
 			if (ch.size() >= 3) {
@@ -847,23 +833,12 @@ bool HypothesisGenerator::intersection_plane_triplet(const Plane3d* plane1, cons
 		return false;
 	}
 
-	CGAL::Object obj = CGAL::intersection(to_cgal_plane(*plane1), to_cgal_plane(*plane2), to_cgal_plane(*plane3));
-
-	// pt is the intersection point of the 3 planes
-	if (const Point3* pt = CGAL::object_cast<Point3>(&obj)) {
-		p = to_my_point(*pt);
-		return true;
-	}
-	else if (CGAL::object_cast<Plane3>(&obj) != nullptr) {
-		LOG(WARNING) << "3 faces lie on the same supporting plane";
-		return false;
-	}
-	else if (CGAL::object_cast<Line3>(&obj) != nullptr) {
-		LOG(WARNING) << "3 faces intersect at the same line";
+	if (!Geom::plane_plane_plane_intersection(*plane1, *plane2, *plane3, p)) {
+		LOG(WARNING) << "the 3 planes do not have exactly one common point";
 		return false;
 	}
 
-	return false;
+	return true;
 }
 
 
@@ -1178,7 +1153,7 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 
 float HypothesisGenerator::facet_points_projected_in(const easy3d::PointCloud* cloud, VertexGroup* g, easy3d::SurfaceMesh::Face f, float max_dist, std::vector<unsigned int>& points) {
 	const Plane3d& plane = g->plane();
-	const vec3 orig = plane_point(plane);
+	const vec3 orig = Geom::plane_point(plane);
 	const vec3& base1 = plane.base1();
 	const vec3& base2 = plane.base2();
 

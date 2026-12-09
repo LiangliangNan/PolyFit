@@ -73,14 +73,24 @@ inline std::vector<VertexGroup*>& vertex_groups(easy3d::PointCloud* cloud) {
 // Fits the plane of a group to its points: the center of the points and the axis of the
 // smallest variance.
 inline void fit_plane(const easy3d::PointCloud* cloud, VertexGroup* g) {
-    easy3d::PrincipalAxes<3, float> pca;
+    // The computation is in double precision, as in the original implementation. The normal of a
+    // thin segment comes from the smallest eigen value of the covariance matrix, so it is very
+    // sensitive to the precision of the sums. The refinement of the planes compares the normals
+    // and the distances of points that are far from the planes, where a small error of the normal
+    // changes the decision.
+    easy3d::PrincipalAxes<3, double> pca;
     pca.begin();
     const std::vector<easy3d::vec3>& points = cloud->points();
-    for (std::size_t j = 0; j < g->size(); ++j)
-        pca.add_point(points[g->at(j)]);
+    for (std::size_t j = 0; j < g->size(); ++j) {
+        const easy3d::vec3& p = points[g->at(j)];
+        pca.add_point(easy3d::Vec<3, double>(p.x, p.y, p.z));
+    }
     pca.end();
 
-    g->set_plane(easy3d::Plane3(pca.center(), pca.axis(2)));  // the axes are normalized
+    const easy3d::Vec<3, double> center = pca.center();
+    const easy3d::Vec<3, double> axis = pca.axis(2);  // the axes are normalized
+    g->set_plane(easy3d::Plane3(easy3d::vec3(center.x, center.y, center.z),
+                               easy3d::vec3(axis.x, axis.y, axis.z)));
 }
 
 

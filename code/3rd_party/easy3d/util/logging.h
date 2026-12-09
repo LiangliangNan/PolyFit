@@ -73,6 +73,10 @@ namespace easy3d {
 // Writes the message only if the condition is true.
 #define LOG_IF(condition, severity) if (condition) LOG(severity)
 
+// A check on a condition, reported through the log. easy3d logs it also in release builds, so a
+// failed check does not stop the application.
+#define DCHECK(condition) LOG_IF(!(condition), ERROR)
+
 // Writes the message only the first n times this line is reached.
 #define LOG_N_TIMES(n, severity) \
     if ([]() { static int times = 0; return ++times <= (n); }()) LOG(severity)

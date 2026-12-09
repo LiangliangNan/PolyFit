@@ -3,7 +3,8 @@
 # sources and the include directory of the 'code' folder (the headers are included as
 # <easy3d/...> and <3rd_party/...>).
 #
-# The 'algo' module is not built: it needs a kd-tree library that is not part of this copy.
+# Of the 'algo' module, only the 2D Delaunay triangulation is built: the other algorithms
+# need libraries that are not part of this copy.
 
 set(EASY3D_DIR ${POLYFIT_3RD_PARTY_DIR}/easy3d)
 
@@ -77,6 +78,17 @@ else ()
     list(APPEND EASY3D_UTIL_SOURCES ${EASY3D_DIR}/util/dialogs/dialogs_linux.cpp)
 endif ()
 
+# ------------------------------------------------------------------------------
+# algo: the 2D Delaunay triangulation, which uses 'triangle'
+
+add_library(easy3d_algo STATIC
+    ${EASY3D_DIR}/algo/delaunay.cpp
+    ${EASY3D_DIR}/algo/delaunay_2d.cpp
+    )
+set_target_properties(easy3d_algo PROPERTIES FOLDER "3rd_party/easy3d")
+target_include_directories(easy3d_algo PUBLIC ${POLYFIT_CODE_DIR} ${POLYFIT_3RD_PARTY_DIR})
+target_link_libraries(easy3d_algo PUBLIC easy3d_core easy3d_util 3rd_triangle)
+
 find_package(Threads REQUIRED)
 
 # ------------------------------------------------------------------------------
@@ -115,7 +127,7 @@ target_include_directories(easy3d_viewer PUBLIC ${POLYFIT_CODE_DIR} ${POLYFIT_3R
 target_link_libraries(easy3d_viewer PUBLIC 3rd_glew 3rd_glfw easy3d_core easy3d_util easy3d_fileio)
 
 if (MSVC)
-    foreach (target easy3d_core easy3d_util easy3d_fileio easy3d_viewer)
+    foreach (target easy3d_core easy3d_util easy3d_fileio easy3d_viewer easy3d_algo)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_SECURE_NO_DEPRECATE)
     endforeach ()
 endif ()
