@@ -109,7 +109,7 @@ target_link_libraries(easy3d_fileio PUBLIC easy3d_core easy3d_util 3rd_rply)
 add_library(easy3d_viewer STATIC ${EASY3D_VIEWER_SOURCES})
 set_target_properties(easy3d_viewer PROPERTIES FOLDER "3rd_party/easy3d")
 target_include_directories(easy3d_viewer PUBLIC ${POLYFIT_CODE_DIR} ${POLYFIT_3RD_PARTY_DIR})
-target_link_libraries(easy3d_viewer PUBLIC 3rd_glew glfw easy3d_core easy3d_util easy3d_fileio)
+target_link_libraries(easy3d_viewer PUBLIC 3rd_glew 3rd_glfw easy3d_core easy3d_util easy3d_fileio)
 
 if (MSVC)
     foreach (target easy3d_core easy3d_util easy3d_fileio easy3d_viewer)

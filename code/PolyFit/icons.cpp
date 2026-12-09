@@ -19,7 +19,7 @@
 // stb_image: a single header image loader (public domain, https://github.com/nothings/stb).
 // It is used only here, to read the PNG files of the tool bar icons.
 #define STB_IMAGE_IMPLEMENTATION
-#include "stb_image.h"
+#include <3rd_party/stb/stb_image.h>
 
 #include <imgui.h>
 
@@ -54,17 +54,13 @@ namespace icons {
         stbi_image_free(pixels);
 
         icon.texture = texture;
-        icon.width = width;
-        icon.height = height;
         return icon;
     }
 
 
     void release(Icon& icon) {
-        if (icon.texture) {
-            GLuint texture = icon.texture;
-            glDeleteTextures(1, &texture);
-        }
+        if (icon.texture)
+            glDeleteTextures(1, &icon.texture);
         icon = Icon();
     }
 

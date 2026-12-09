@@ -177,16 +177,16 @@ namespace render_utils {
             cloud->add_vertex(to_easy3d(p));
 
         // all the points
-        easy3d::PointsDrawable* all = cloud->add_points_drawable("point_set");
-        all->update_vertex_buffer(cloud->points());
-        all->set_default_color(default_color);
+        easy3d::PointsDrawable* point_set = cloud->add_points_drawable("point_set");
+        point_set->update_vertex_buffer(cloud->points());
+        point_set->set_default_color(default_color);
         if (per_point_color && pset->has_colors()) {
             std::vector<easy3d::vec3> colors;
             colors.reserve(points.size());
             for (const auto& c : pset->colors())
                 colors.push_back(to_easy3d(c));
-            all->update_color_buffer(colors);
-            all->set_per_vertex_color(true);
+            point_set->update_color_buffer(colors);
+            point_set->set_per_vertex_color(true);
         }
 
         // the points of the vertex groups, with the color of their group
@@ -285,14 +285,14 @@ namespace render_utils {
     }
 
 
-    bool save_framebuffer(const std::string& file_name, int width, int height) {
+    bool save_framebuffer(const std::string& file_name, int x, int y, int width, int height) {
         if (width <= 0 || height <= 0)
             return false;
 
         std::vector<unsigned char> pixels(static_cast<std::size_t>(width) * height * 3);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glReadBuffer(GL_BACK);
-        glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+        glReadPixels(x, y, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
 
         std::FILE* file = std::fopen(file_name.c_str(), "wb");
         if (!file) {
@@ -324,12 +324,12 @@ namespace render_utils {
         std::fwrite(header, 1, 54, file);
 
         std::vector<unsigned char> row(row_size, 0);
-        for (int y = 0; y < height; ++y) {
-            const unsigned char* src = pixels.data() + static_cast<std::size_t>(y) * width * 3;
-            for (int x = 0; x < width; ++x) {
-                row[x * 3 + 0] = src[x * 3 + 2];    // blue
-                row[x * 3 + 1] = src[x * 3 + 1];    // green
-                row[x * 3 + 2] = src[x * 3 + 0];    // red
+        for (int line = 0; line < height; ++line) {
+            const unsigned char* src = pixels.data() + static_cast<std::size_t>(line) * width * 3;
+            for (int column = 0; column < width; ++column) {
+                row[column * 3 + 0] = src[column * 3 + 2];    // blue
+                row[column * 3 + 1] = src[column * 3 + 1];    // green
+                row[column * 3 + 2] = src[column * 3 + 0];    // red
             }
             std::fwrite(row.data(), 1, row_size, file);
         }

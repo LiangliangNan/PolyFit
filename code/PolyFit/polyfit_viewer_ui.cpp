@@ -15,22 +15,22 @@
  */
 
 // The user interface of PolyFit. It has the same parts as the original Qt
-// application: a tool bar, a side panel with the weights, the show/hide switches,
+// application: a tool bar, a side panel with the weights, the scene controls,
 // the rendering settings and the log, and a status bar.
 
 #include "polyfit_viewer.h"
 
+#include <algorithm>
 #include <cstdio>
-#include <string>
 #include <vector>
 
 #include <imgui.h>
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
+#include <easy3d/viewer/camera.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/model.h>
-#include <easy3d/viewer/opengl.h>
 
 #include <3rd_party/glfw/include/GLFW/glfw3.h>
 
@@ -40,10 +40,6 @@
 
 
 namespace {
-
-    const float kPanelWidth = 310.0f;
-    const float kToolbarHeight = 64.0f;
-    const float kStatusBarHeight = 26.0f;
 
     const ImGuiWindowFlags kFixedWindowFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -69,10 +65,18 @@ namespace {
 
 
 void PolyFitViewer::draw_ui() {
+    // No input while a computation runs.
+    if (busy_)
+        ImGui::BeginDisabled();
+
     draw_toolbar();
     draw_side_panel();
     draw_status_bar();
     draw_hint_text();
+    draw_axes_widget();
+
+    if (busy_)
+        ImGui::EndDisabled();
 
     if (show_about_)
         draw_about_window();
@@ -135,23 +139,24 @@ void PolyFitViewer::draw_toolbar() {
     toolbar_separator();
 
     // the steps of the reconstruction
-    const bool has_point_set = point_set_ != nullptr;
-    const bool has_groups = has_point_set && !point_set_->groups().empty();
+    const bool has_groups = point_set_ && !point_set_->groups().empty();
 
+    // The steps can take long: they run after the frame is drawn, so that they can show
+    // their progress.
     if (icons::button("##refine", icon_refine_, "Refine", has_groups))
-        refine_planes();
+        pending_action_ = [this] { refine_planes(); };
 
     ImGui::SameLine();
     if (icons::button("##hypothesis", icon_hypothesis_, "Hypothesis", hypothesis_ != nullptr))
-        generate_hypothesis();
+        pending_action_ = [this] { generate_hypothesis(); };
 
     ImGui::SameLine();
     if (icons::button("##confidences", icon_confidences_, "Confidences", hypothesis_mesh_ != nullptr))
-        compute_confidences();
+        pending_action_ = [this] { compute_confidences(); };
 
     ImGui::SameLine();
     if (icons::button("##optimization", icon_optimization_, "Optimization", optimization_ready_))
-        optimize();
+        pending_action_ = [this] { optimize(); };
 
     toolbar_separator();
 
@@ -170,7 +175,21 @@ void PolyFitViewer::draw_side_panel() {
     ImGui::SetNextWindowSize(ImVec2(kPanelWidth, display.y - kToolbarHeight - kStatusBarHeight));
     ImGui::Begin("##side_panel", nullptr, kFixedWindowFlags);
 
-    // ---- the weights ----
+    draw_weights_panel();
+
+    ImGui::Separator();
+
+    // ---- the scene and its rendering ----
+    draw_render_panel();
+
+    // ---- the log ----
+    draw_log_panel();
+
+    ImGui::End();
+}
+
+
+void PolyFitViewer::draw_weights_panel() {
     ImGui::TextWrapped("Click inside the triangle to tune the weights.");
     ImGui::TextWrapped("Check 'Manual' to specify weights manually.");
 
@@ -195,106 +214,118 @@ void PolyFitViewer::draw_side_panel() {
         Method::weight_model_coverage = weight_coverage_;
         Method::weight_model_complexity = weight_complexity_;
     }
-
-    ImGui::Separator();
-
-    // ---- show / hide ----
-    ImGui::Text("Show/Hide");
-    if (ImGui::Checkbox("Show Input", &render_.show_input) && point_cloud_model_)
-        point_cloud_model_->set_visible(render_.show_input);
-    if (ImGui::Checkbox("Show Candidates", &render_.show_candidates) && hypothesis_model_)
-        hypothesis_model_->set_visible(render_.show_candidates);
-    if (ImGui::Checkbox("Show Result", &render_.show_result) && result_model_)
-        result_model_->set_visible(render_.show_result);
-
-    // ---- the rendering settings ----
-    draw_render_panel();
-
-    // ---- the log ----
-    draw_log_panel();
-
-    ImGui::End();
 }
 
 
 void PolyFitViewer::draw_render_panel() {
-    ImGui::Separator();
-
     bool rebuild_points = false;
     bool rebuild_meshes = false;
+    bool changed = false;
 
-    ImGui::Text("Point Cloud");
+    // ---- the input point cloud ----
+    // The point set and the segments are the same points in two styles. Only one of
+    // them is drawn, so the switches are exclusive.
+    ImGui::SeparatorText("Input points");
 
-    if (ImGui::Checkbox("Point Set", &render_.show_point_set) && point_cloud_model_) {
-        if (auto d = point_cloud_model_->points_drawable("point_set"))
-            d->set_visible(render_.show_point_set);
+    const bool point_set_mode = render_.show_point_set;
+    const bool segments_mode = render_.show_segments;
+
+    if (ImGui::RadioButton("Point set", point_set_mode)) {
+        render_.show_point_set = true;
+        render_.show_segments = false;
+        update_point_drawables();
+        changed = true;
     }
     ImGui::SameLine();
+    if (ImGui::RadioButton("Segments", segments_mode)) {
+        render_.show_point_set = false;
+        render_.show_segments = true;
+        update_point_drawables();
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("None", !point_set_mode && !segments_mode)) {
+        render_.show_point_set = false;
+        render_.show_segments = false;
+        update_point_drawables();
+        changed = true;
+    }
+
+    // The color and the per-point colors are only used by the point set. The segments
+    // have the color of their group.
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Color");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!point_set_mode);
     if (color_button("##point_color", render_.point_color))
         rebuild_points = true;
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("The segments have the color of their group.");
+
     ImGui::SameLine();
-    ImGui::PushItemWidth(70.0f);
-    const bool point_size_changed = ImGui::SliderFloat("##point_size", &render_.point_size, 0.1f, 50.0f, "%.1f");
-    ImGui::PopItemWidth();
-    if (point_size_changed && point_cloud_model_) {
-        if (auto d = point_cloud_model_->points_drawable("point_set"))
-            d->set_point_size(render_.point_size);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Size");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80.0f);
+    if (ImGui::SliderFloat("##point_size", &render_.point_size, 0.5f, 20.0f, "%.1f")) {
+        update_point_drawables();
+        changed = true;
     }
 
-    if (ImGui::Checkbox("Segments", &render_.show_segments) && point_cloud_model_) {
-        if (auto d = point_cloud_model_->points_drawable("segments"))
-            d->set_visible(render_.show_segments);
-    }
-    ImGui::SameLine();
-    ImGui::PushItemWidth(70.0f);
-    const bool segment_size_changed = ImGui::SliderFloat("##segment_size", &render_.segment_point_size, 0.1f, 50.0f, "%.1f");
-    ImGui::PopItemWidth();
-    if (segment_size_changed && point_cloud_model_) {
-        if (auto d = point_cloud_model_->points_drawable("segments"))
-            d->set_point_size(render_.segment_point_size);
-    }
-
-    if (ImGui::Checkbox("Per-point Color", &render_.per_point_color))
+    ImGui::BeginDisabled(!point_set_mode);
+    if (ImGui::Checkbox("Per-point color", &render_.per_point_color))
         rebuild_points = true;
+    ImGui::EndDisabled();
 
-    ImGui::Separator();
-    ImGui::Text("Mesh");
+    // ---- the meshes ----
+    ImGui::SeparatorText("Meshes");
+
+    if (ImGui::Checkbox("Candidates", &render_.show_candidates)) {
+        if (hypothesis_model_)
+            hypothesis_model_->set_visible(render_.show_candidates);
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Result", &render_.show_result)) {
+        if (result_model_)
+            result_model_->set_visible(render_.show_result);
+        changed = true;
+    }
 
     if (ImGui::Checkbox("Surface", &render_.show_surface)) {
         for (auto m : models_) {
             for (auto d : m->triangles_drawables())
                 d->set_visible(render_.show_surface);
         }
+        changed = true;
     }
     ImGui::SameLine();
     if (color_button("##surface_color", render_.surface_color))
         rebuild_meshes = true;
 
-    if (ImGui::Checkbox("Per-face Color", &render_.per_face_color))
+    if (ImGui::Checkbox("Per-face color", &render_.per_face_color))
         rebuild_meshes = true;
 
-    if (ImGui::Checkbox("Sharp Edges", &render_.show_sharp_edges)) {
+    if (ImGui::Checkbox("Sharp edges", &render_.show_sharp_edges)) {
         for (auto m : models_) {
             for (auto d : m->lines_drawables())
                 d->set_visible(render_.show_sharp_edges);
         }
+        changed = true;
     }
     ImGui::SameLine();
     if (color_button("##edge_color", render_.sharp_edge_color))
         rebuild_meshes = true;
-    ImGui::SameLine();
-    ImGui::PushItemWidth(70.0f);
-    const bool edge_width_changed = ImGui::SliderFloat("##edge_width", &render_.sharp_edge_width, 0.1f, 10.0f, "%.1f");
-    ImGui::PopItemWidth();
-    if (edge_width_changed) {
-        // the line width is an OpenGL state, so it is applied while drawing
-        glLineWidth(render_.sharp_edge_width);
-    }
 
     if (rebuild_points)
         update_point_cloud_model();
     if (rebuild_meshes)
         update_mesh_models();
+
+    // The viewer waits for events: it must be asked to draw the scene again.
+    if (changed || rebuild_points || rebuild_meshes)
+        update();
 }
 
 
@@ -302,7 +333,9 @@ void PolyFitViewer::draw_log_panel() {
     ImGui::Separator();
     ImGui::Text("Log");
 
-    ImGui::BeginChild("##log", ImVec2(0.0f, 110.0f), true);
+    // the log takes the space that is left in the panel
+    const float log_height = std::max(60.0f, ImGui::GetContentRegionAvail().y);
+    ImGui::BeginChild("##log", ImVec2(0.0f, log_height), true);
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(log_text_.c_str());
     ImGui::PopTextWrapPos();
@@ -325,17 +358,42 @@ void PolyFitViewer::draw_status_bar() {
     // the status message disappears after a few seconds
     if (status_time_ > 0.0 && glfwGetTime() > status_time_)
         status_message_.clear();
-    ImGui::TextUnformatted(status_message_.c_str());
 
-    ImGui::SameLine(display.x - 700.0f);
-    ImGui::Text("#points: %d", num_points_);
-    ImGui::SameLine(display.x - 560.0f);
-    ImGui::Text("#faces(candidates): %d", num_candidate_faces_);
-    ImGui::SameLine(display.x - 370.0f);
-    ImGui::Text("#faces(final): %d", num_final_faces_);
+    // The counts and the progress bar are placed from the right end of the status bar.
+    char points[32], candidates[48], finals[32];
+    std::snprintf(points, sizeof(points), "#points: %d", num_points_);
+    std::snprintf(candidates, sizeof(candidates), "#faces(candidates): %d", num_candidate_faces_);
+    std::snprintf(finals, sizeof(finals), "#faces(final): %d", num_final_faces_);
 
-    ImGui::SameLine(display.x - 200.0f);
-    ImGui::ProgressBar(progress_, ImVec2(180.0f, 16.0f), "");
+    const float bar_width = 300.0f;
+    const float bar_x = display.x - 8.0f - bar_width;
+    const float finals_x = bar_x - 16.0f - ImGui::CalcTextSize(finals).x;
+    const float candidates_x = finals_x - 16.0f - ImGui::CalcTextSize(candidates).x;
+    const float points_x = candidates_x - 16.0f - ImGui::CalcTextSize(points).x;
+
+    // the message does not cover the counts
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    ImGui::PushClipRect(start, ImVec2(points_x - 10.0f, start.y + ImGui::GetTextLineHeight() + 4.0f), true);
+    if (busy_)
+        ImGui::TextUnformatted("Computing, please wait...");
+    else
+        ImGui::TextUnformatted(status_message_.c_str());
+    ImGui::PopClipRect();
+
+    ImGui::SameLine(points_x);
+    ImGui::TextUnformatted(points);
+    ImGui::SameLine(candidates_x);
+    ImGui::TextUnformatted(candidates);
+    ImGui::SameLine(finals_x);
+    ImGui::TextUnformatted(finals);
+
+    // Like in the original application, the percent value is hidden while nothing is
+    // computed.
+    char percent[16] = "";
+    if (progress_ > 0.0f)
+        std::snprintf(percent, sizeof(percent), "%.0f%%", progress_ * 100.0f);
+    ImGui::SameLine(bar_x);
+    ImGui::ProgressBar(progress_, ImVec2(bar_width, 16.0f), progress_ > 0.0f ? percent : "");
 
     ImGui::End();
     ImGui::PopStyleVar();
@@ -346,32 +404,48 @@ void PolyFitViewer::draw_hint_text() {
     if (hint_text_.empty() && hint_text_2nd_.empty() && !show_mouse_hint_)
         return;
 
-    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    // The hints are drawn over the scene, without a window. The draw list works in screen
+    // coordinates, so the text starts below the tool bar.
+    ImDrawList* draw_list = ImGui::GetBackgroundDrawList();
     const float x = kPanelWidth + 30.0f;
-
-    // a transparent window over the 3D view, for the text hints
-    ImGui::SetNextWindowPos(ImVec2(kPanelWidth, kToolbarHeight));
-    ImGui::SetNextWindowSize(ImVec2(display.x - kPanelWidth, display.y - kToolbarHeight - kStatusBarHeight));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-    ImGui::Begin("##hints", nullptr, kFixedWindowFlags | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
-
-    // the draw list works in screen coordinates, so the text starts below the tool bar
     const float y = kToolbarHeight + 12.0f;
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
     if (!hint_text_.empty())
         draw_list->AddText(ImVec2(x, y), IM_COL32(0, 0, 180, 255), hint_text_.c_str());
     if (!hint_text_2nd_.empty())
-        draw_list->AddText(ImVec2(x, y + 30.0f), IM_COL32(0, 0, 180, 255), hint_text_2nd_.c_str());
+        draw_list->AddText(ImVec2(x, y + 20.0f), IM_COL32(0, 0, 180, 255), hint_text_2nd_.c_str());
 
     if (show_mouse_hint_) {
         draw_list->AddText(ImVec2(x, y + 60.0f), IM_COL32(0, 0, 0, 255), "Mouse Operations:");
-        draw_list->AddText(ImVec2(x + 20.0f, y + 90.0f), IM_COL32(0, 0, 0, 255), "- Orbit: left button");
-        draw_list->AddText(ImVec2(x + 20.0f, y + 120.0f), IM_COL32(0, 0, 0, 255), "- Pan:   right button");
-        draw_list->AddText(ImVec2(x + 20.0f, y + 150.0f), IM_COL32(0, 0, 0, 255), "- Zoom:  wheel");
+        draw_list->AddText(ImVec2(x + 20.0f, y + 80.0f), IM_COL32(0, 0, 0, 255), "- Orbit: left button");
+        draw_list->AddText(ImVec2(x + 20.0f, y + 100.0f), IM_COL32(0, 0, 0, 255), "- Pan:   right button");
+        draw_list->AddText(ImVec2(x + 20.0f, y + 120.0f), IM_COL32(0, 0, 0, 255), "- Zoom:  wheel");
     }
+}
 
-    ImGui::End();
-    ImGui::PopStyleColor();
+
+void PolyFitViewer::draw_axes_widget() {
+    // The directions of the axes of the world, in the lower left corner of the scene.
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float radius = 26.0f;
+    const ImVec2 center(kPanelWidth + 24.0f + radius,
+                        display.y - kStatusBarHeight - 24.0f - radius);
+
+    const easy3d::mat4& MV = camera()->modelViewMatrix();
+    const easy3d::vec3 axes[3] = {easy3d::vec3(1.0f, 0.0f, 0.0f),
+                                  easy3d::vec3(0.0f, 1.0f, 0.0f),
+                                  easy3d::vec3(0.0f, 0.0f, 1.0f)};
+    const ImU32 colors[3] = {IM_COL32(200, 40, 40, 255), IM_COL32(40, 150, 40, 255),
+                             IM_COL32(40, 80, 200, 255)};
+    const char* labels[3] = {"x", "y", "z"};
+
+    ImDrawList* draw_list = ImGui::GetBackgroundDrawList();
+    for (int i = 0; i < 3; ++i) {
+        // the direction of the axis in the camera, and then on the screen
+        const easy3d::vec4 dir = MV * easy3d::vec4(axes[i], 0.0f);
+        const ImVec2 end(center.x + dir.x * radius, center.y - dir.y * radius);
+        draw_list->AddLine(center, end, colors[i], 2.0f);
+        draw_list->AddText(ImVec2(end.x + 3.0f, end.y - 7.0f), colors[i], labels[i]);
+    }
 }
 
 

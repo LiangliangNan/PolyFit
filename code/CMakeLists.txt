@@ -67,6 +67,7 @@ endif ()
 ################################################################################
 
 ### third party libraries
+# Each module puts its targets in the folder "3rd_party" of the IDE, see its CMakeLists.txt.
 add_subdirectory(3rd_party/glew)
 
 # GLFW: the window and OpenGL context of the viewer

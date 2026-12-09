@@ -67,8 +67,6 @@ int main(int argc, char** argv) {
         PolyFitViewer viewer;
         if (argc > 1)
             viewer.open_file(argv[1]);
-        if (argc > 2)   // save one frame into an image and quit
-            viewer.set_snapshot_and_quit(argv[2]);
         viewer.run();
     }
     catch (const std::exception& e) {

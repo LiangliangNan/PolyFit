@@ -47,8 +47,10 @@ namespace render_utils {
                                              const easy3d::vec3& surface_color,
                                              const easy3d::vec3& sharp_edge_color);
 
-    // Writes the color buffer of the current OpenGL framebuffer into a BMP image.
-    bool save_framebuffer(const std::string& file_name, int width, int height);
+    // Writes a part of the color buffer of the current OpenGL framebuffer into a BMP image.
+    // The position (x, y) is the lower left corner, counted from the lower left corner of
+    // the framebuffer.
+    bool save_framebuffer(const std::string& file_name, int x, int y, int width, int height);
 
 } // namespace render_utils
 

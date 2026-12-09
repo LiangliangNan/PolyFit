@@ -18,9 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cmath>
 #include <fstream>
-#include <iostream>
 
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
@@ -30,7 +28,6 @@
 #include <easy3d/core/surface_mesh.h>
 #include <easy3d/viewer/camera.h>
 #include <easy3d/viewer/drawable.h>
-#include <easy3d/viewer/manipulated_camera_frame.h>
 #include <easy3d/viewer/opengl.h>
 #include <easy3d/viewer/setting.h>
 #include <easy3d/viewer/shader_manager.h>
@@ -51,9 +48,7 @@
 #include <model/map_geometry.h>
 #include <model/map_io.h>
 #include <model/point_set_io.h>
-#include <model/vertex_group.h>
 
-#include "macos_dialog_helper.h"
 #include "render_utils.h"
 
 
@@ -114,8 +109,8 @@ PolyFitViewer::PolyFitViewer()
     , log_scroll_to_bottom_(false)
     , progress_(0.0f)
     , show_mouse_hint_(false)
-    , quit_after_snapshot_(false)
-    , first_frame_(true)
+    , busy_(false)
+    , last_pump_(0.0)
     , imgui_initialized_(false)
 {
     set_title("PolyFit");
@@ -133,10 +128,6 @@ PolyFitViewer::PolyFitViewer()
 
     // the viewer shows the log messages of the algorithms
     Logger::instance()->register_client(this);
-}
-
-
-PolyFitViewer::~PolyFitViewer() {
 }
 
 
@@ -176,6 +167,8 @@ void PolyFitViewer::init() {
     style.GrabRounding = 3.0f;
     style.FramePadding = ImVec2(6.0f, 4.0f);
     style.ItemSpacing = ImVec2(8.0f, 6.0f);
+    // The windows are opaque: they must hide what is behind them.
+    style.Colors[ImGuiCol_WindowBg].w = 1.0f;
 
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     ImGui_ImplOpenGL3_Init("#version 150");
@@ -245,21 +238,38 @@ void PolyFitViewer::clear_data() {
 
 
 void PolyFitViewer::draw() {
+    // The tool bar, the side panel and the status bar cover a part of the window. The scene
+    // is drawn only in the area that is left.
+    int win_w = 0, win_h = 0;
+    glfwGetWindowSize(window_, &win_w, &win_h);
+    int fb_w = 0, fb_h = 0;
+    glfwGetFramebufferSize(window_, &fb_w, &fb_h);
+    const float scale_x = win_w > 0 ? static_cast<float>(fb_w) / static_cast<float>(win_w) : 1.0f;
+    const float scale_y = win_h > 0 ? static_cast<float>(fb_h) / static_cast<float>(win_h) : 1.0f;
+
+    const int x = static_cast<int>(kPanelWidth * scale_x);
+    const int y = static_cast<int>(kStatusBarHeight * scale_y);
+    const int w = std::max(1, fb_w - x);
+    const int h = std::max(1, fb_h - y - static_cast<int>(kToolbarHeight * scale_y));
+
+    // the camera needs the aspect ratio of the scene area, not of the whole window
+    camera()->setScreenWidthAndHeight(std::max(1, win_w - static_cast<int>(kPanelWidth)),
+                                      std::max(1, win_h - static_cast<int>(kStatusBarHeight + kToolbarHeight)));
+
+    glViewport(x, y, w, h);
     draw_scene();
 
-    // the snapshot is taken here: the user interface is not drawn yet
+    // The snapshot is written here, before the user interface is drawn.
     if (!snapshot_file_.empty()) {
-        int w = 0, h = 0;
-        glfwGetFramebufferSize(window_, &w, &h);
-        if (render_utils::save_framebuffer(snapshot_file_, w, h))
-            set_status("Snapshot saved", 2.0);
+        if (render_utils::save_framebuffer(snapshot_file_, x, y, w, h))
+            set_status("Snapshot saved");
         else
-            set_status("Saving the snapshot failed", 2.0);
+            set_status("Saving the snapshot failed");
         snapshot_file_.clear();
-
-        if (quit_after_snapshot_)
-            glfwSetWindowShouldClose(window_, true);
     }
+
+    // back to the whole window, for the clearing of the next frame and the user interface
+    glViewport(0, 0, fb_w, fb_h);
 }
 
 
@@ -355,7 +365,7 @@ void PolyFitViewer::draw_scene() {
 
 
 void PolyFitViewer::post_draw() {
-    // the corner axes of Easy3D
+    // the corner axes and the pivot point of Easy3D
     Viewer::post_draw();
 
     if (!imgui_initialized_)
@@ -370,9 +380,20 @@ void PolyFitViewer::post_draw() {
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
-    if (first_frame_) {
-        first_frame_ = false;
-        glfwFocusWindow(window_);
+    // A long action starts here, after the user interface is drawn: it can then draw new
+    // frames while it works.
+    if (pending_action_ && !busy_) {
+        auto action = pending_action_;
+        pending_action_ = nullptr;
+        busy_ = true;
+
+        // draw one frame at once: it shows that the application is busy
+        last_pump_ = 0.0;
+        pump_frame();
+
+        action();
+        busy_ = false;
+        update();
     }
 }
 
@@ -416,16 +437,21 @@ void PolyFitViewer::update_point_cloud_model() {
         return;
 
     add_model(point_cloud_model_);
-    point_cloud_model_->set_visible(render_.show_input);
-    for (auto d : point_cloud_model_->points_drawables()) {
-        if (d->name() == "point_set") {
-            d->set_visible(render_.show_point_set);
-            d->set_point_size(render_.point_size);
-        }
-        else if (d->name() == "segments") {
-            d->set_visible(render_.show_segments);
-            d->set_point_size(render_.segment_point_size);
-        }
+    update_point_drawables();
+}
+
+
+void PolyFitViewer::update_point_drawables() {
+    if (!point_cloud_model_)
+        return;
+
+    if (auto d = point_cloud_model_->points_drawable("point_set")) {
+        d->set_visible(render_.show_point_set);
+        d->set_point_size(render_.point_size);
+    }
+    if (auto d = point_cloud_model_->points_drawable("segments")) {
+        d->set_visible(render_.show_segments);
+        d->set_point_size(render_.point_size);
     }
 }
 
@@ -440,31 +466,27 @@ void PolyFitViewer::update_mesh_models() {
         result_model_ = nullptr;
     }
 
-    if (hypothesis_mesh_) {
-        hypothesis_model_ = render_utils::create_surface_mesh(hypothesis_mesh_, render_.per_face_color,
-                                                             render_.surface_color, render_.sharp_edge_color);
-        if (hypothesis_model_) {
-            add_model(hypothesis_model_);
-            hypothesis_model_->set_visible(render_.show_candidates);
-            for (auto d : hypothesis_model_->triangles_drawables())
-                d->set_visible(render_.show_surface);
-            for (auto d : hypothesis_model_->lines_drawables())
-                d->set_visible(render_.show_sharp_edges);
-        }
-    }
+    // the candidates and the result are drawn in the same way
+    auto add_mesh = [this](Map* mesh, bool visible) -> easy3d::SurfaceMesh* {
+        easy3d::SurfaceMesh* model = render_utils::create_surface_mesh(mesh, render_.per_face_color,
+                                                                      render_.surface_color,
+                                                                      render_.sharp_edge_color);
+        if (!model)
+            return nullptr;
 
-    if (optimized_mesh_) {
-        result_model_ = render_utils::create_surface_mesh(optimized_mesh_, render_.per_face_color,
-                                                          render_.surface_color, render_.sharp_edge_color);
-        if (result_model_) {
-            add_model(result_model_);
-            result_model_->set_visible(render_.show_result);
-            for (auto d : result_model_->triangles_drawables())
-                d->set_visible(render_.show_surface);
-            for (auto d : result_model_->lines_drawables())
-                d->set_visible(render_.show_sharp_edges);
-        }
-    }
+        add_model(model);
+        model->set_visible(visible);
+        for (auto d : model->triangles_drawables())
+            d->set_visible(render_.show_surface);
+        for (auto d : model->lines_drawables())
+            d->set_visible(render_.show_sharp_edges);
+        return model;
+    };
+
+    if (hypothesis_mesh_)
+        hypothesis_model_ = add_mesh(hypothesis_mesh_, render_.show_candidates);
+    if (optimized_mesh_)
+        result_model_ = add_mesh(optimized_mesh_, render_.show_result);
 }
 
 
@@ -520,10 +542,27 @@ void PolyFitViewer::status_message(const std::string& msg, int timeout) {
 
 
 void PolyFitViewer::notify_progress(std::size_t value) {
-    progress_ = static_cast<float>(value) / 100.0f;
-    if (progress_ < 0.0f) progress_ = 0.0f;
-    if (progress_ > 1.0f) progress_ = 1.0f;
-    update();
+    // The algorithms report a percent value (0 .. 100).
+    progress_ = std::min(1.0f, static_cast<float>(value) / 100.0f);
+
+    if (busy_)
+        pump_frame();
+}
+
+
+void PolyFitViewer::pump_frame() {
+    // One frame takes time, so draw at most one frame every 50 ms.
+    const double now = glfwGetTime();
+    if (now - last_pump_ < 0.05)
+        return;
+    last_pump_ = now;
+
+    // the frame of the viewer loop, drawn while the action is not finished
+    glfwPollEvents();
+    pre_draw();
+    draw();
+    post_draw();
+    glfwSwapBuffers(window_);
 }
 
 
@@ -548,9 +587,6 @@ LinearProgramSolver::SolverName PolyFitViewer::active_solver() const {
 
 
 void PolyFitViewer::open_file_dialog() {
-    // A native dialog closes at once when the application is in the background.
-    activate_application();
-
     const std::vector<std::string> filetypes = {"*.vg", "*.bvg", "*.obj"};
     const std::string file_name = easy3d::dialog::open("Please choose the file to open", "", filetypes);
     if (!file_name.empty())
@@ -564,7 +600,7 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
     if (ext == "obj") {
         Map* mesh = MapIO::read(file_name);
         if (!mesh) {
-            set_status("Open failed", 2.0);
+            set_status("Open failed");
             return false;
         }
 
@@ -577,20 +613,18 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
         fit_screen();
 
         set_title("PolyFit - " + simple_name(file_name));
-        set_status("File loaded", 2.0);
+        set_status("File loaded");
         return true;
     }
 
     PointSet* pset = PointSetIO::read(file_name);
     if (!pset) {
-        set_status("Open failed", 2.0);
+        set_status("Open failed");
         return false;
     }
 
     clear_data();
     point_set_ = pset;
-    point_cloud_file_ = file_name;
-
     // a random color for each vertex group (in case the file has no color information)
     for (auto g : point_set_->groups())
         g->set_color(random_color());
@@ -600,7 +634,9 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
     hypothesis_mesh_file_ = base + "-hypo.obj";
     optimized_mesh_file_ = base + "-result.obj";
 
-    render_.show_input = true;
+    // the input is not refined yet: only the point set is meaningful
+    render_.show_point_set = true;
+    render_.show_segments = false;
     render_.show_candidates = true;
     render_.show_result = true;
 
@@ -613,50 +649,37 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
     show_mouse_hint_ = true;
 
     set_title("PolyFit - " + simple_name(file_name));
-    set_status("File loaded", 2.0);
+    set_status("File loaded");
     return true;
 }
 
 
 void PolyFitViewer::save_reconstruction() {
-    if (!optimized_mesh_) {
-        Logger::warn("-") << "the reconstruction result does not exist" << std::endl;
-        return;
-    }
-
-    activate_application();
-
-    const std::string file_name = easy3d::dialog::save("Please choose a file name", optimized_mesh_file_, {"*.obj"});
-    if (file_name.empty())
-        return;
-
-    if (MapIO::save(file_name, optimized_mesh_)) {
-        optimized_mesh_file_ = file_name;
-        set_status("File saved", 2.0);
-    }
-    else
-        set_status("Saving failed", 2.0);
+    save_mesh(optimized_mesh_, optimized_mesh_file_, "the reconstruction result");
 }
 
 
 void PolyFitViewer::save_candidate_faces() {
-    if (!hypothesis_mesh_) {
-        Logger::warn("-") << "the candidate faces do not exist" << std::endl;
+    save_mesh(hypothesis_mesh_, hypothesis_mesh_file_, "the candidate faces");
+}
+
+
+void PolyFitViewer::save_mesh(Map* mesh, std::string& file_name, const char* what) {
+    if (!mesh) {
+        Logger::warn("-") << what << " does not exist" << std::endl;
         return;
     }
 
-    activate_application();
-
-    const std::string file_name = easy3d::dialog::save("Please choose a file name", hypothesis_mesh_file_, {"*.obj"});
-    if (file_name.empty())
+    const std::string chosen = easy3d::dialog::save("Please choose a file name", file_name, {"*.obj"});
+    if (chosen.empty())
         return;
 
-    if (MapIO::save(file_name, hypothesis_mesh_)) {
-        hypothesis_mesh_file_ = file_name;
-        set_status("File saved", 2.0);
+    if (MapIO::save(chosen, mesh)) {
+        file_name = chosen;
+        set_status("File saved");
     }
     else
-        set_status("Saving failed", 2.0);
+        set_status("Saving failed");
 }
 
 
@@ -664,20 +687,12 @@ void PolyFitViewer::snapshot_screen() {
     std::string default_name = optimized_mesh_file_.empty() ? "snapshot" : base_name(optimized_mesh_file_);
     default_name += ".bmp";
 
-    activate_application();
-
     const std::string file_name = easy3d::dialog::save("Please choose a file name", default_name, {"*.bmp"});
     if (file_name.empty())
         return;
 
     snapshot_file_ = file_name;
     update();
-}
-
-
-void PolyFitViewer::set_snapshot_and_quit(const std::string& file_name) {
-    snapshot_file_ = file_name;
-    quit_after_snapshot_ = true;
 }
 
 
@@ -716,7 +731,9 @@ void PolyFitViewer::refine_planes() {
     hypothesis_ = new HypothesisGenerator(point_set_);
     hypothesis_->refine_planes();
 
-    render_.show_input = true;
+    // the refined planes are the points of the segments
+    render_.show_point_set = false;
+    render_.show_segments = true;
     render_.per_face_color = true;  // the default rendering for the candidates
 
     hint_text_ = "Next: click 'Hypothesis' to generate candidate faces.";
@@ -752,7 +769,8 @@ void PolyFitViewer::generate_hypothesis() {
         FOR_EACH_FACET(Map, hypothesis_mesh_, it)
             color[it] = random_color();
 
-        render_.show_input = false;
+        render_.show_point_set = false;
+        render_.show_segments = false;
         render_.show_candidates = true;
         render_.per_face_color = true;
 
@@ -830,7 +848,8 @@ void PolyFitViewer::optimize() {
         hint_text_2nd_.clear();
     }
 
-    render_.show_input = false;
+    render_.show_point_set = false;
+    render_.show_segments = false;
     render_.show_candidates = false;
     render_.show_result = true;
     render_.per_face_color = false;     // the default rendering for the result
@@ -851,28 +870,28 @@ bool PolyFitViewer::drop_event(const std::vector<std::string>& filenames) {
 bool PolyFitViewer::mouse_press_event(int x, int y, int button, int modifiers) {
     if (imgui_wants_mouse())
         return false;
-    return Viewer::mouse_press_event(x, y, button, modifiers);
+    return Viewer::mouse_press_event(scene_x(x), scene_y(y), button, modifiers);
 }
 
 
 bool PolyFitViewer::mouse_release_event(int x, int y, int button, int modifiers) {
     if (imgui_wants_mouse())
         return false;
-    return Viewer::mouse_release_event(x, y, button, modifiers);
+    return Viewer::mouse_release_event(scene_x(x), scene_y(y), button, modifiers);
 }
 
 
 bool PolyFitViewer::mouse_drag_event(int x, int y, int dx, int dy, int button, int modifiers) {
     if (imgui_wants_mouse())
         return false;
-    return Viewer::mouse_drag_event(x, y, dx, dy, button, modifiers);
+    return Viewer::mouse_drag_event(scene_x(x), scene_y(y), dx, dy, button, modifiers);
 }
 
 
 bool PolyFitViewer::mouse_scroll_event(int x, int y, int dx, int dy) {
     if (imgui_wants_mouse())
         return false;
-    return Viewer::mouse_scroll_event(x, y, dx, dy);
+    return Viewer::mouse_scroll_event(scene_x(x), scene_y(y), dx, dy);
 }
 
 

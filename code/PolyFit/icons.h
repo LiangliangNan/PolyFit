@@ -22,8 +22,6 @@
 // An icon of the tool bar: an OpenGL texture loaded from a PNG file.
 struct Icon {
     unsigned int texture = 0;
-    int width = 0;
-    int height = 0;
 
     bool valid() const { return texture != 0; }
 };

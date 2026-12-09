@@ -3,27 +3,19 @@ project(${PROJECT_NAME})
 
 set(${PROJECT_NAME}_HEADERS
     icons.h
-    macos_dialog_helper.h
     polyfit_viewer.h
     render_utils.h
-    stb_image.h
     weight_panel.h
     )
 
 set(${PROJECT_NAME}_SOURCES
     icons.cpp
-    macos_dialog_helper.cpp
     main.cpp
     polyfit_viewer.cpp
     polyfit_viewer_ui.cpp
     render_utils.cpp
     weight_panel.cpp
     )
-
-# The activation of the application is written in Objective-C++ on macOS.
-if (APPLE)
-    set_source_files_properties(macos_dialog_helper.cpp PROPERTIES COMPILE_FLAGS "-x objective-c++")
-endif ()
 
 if (APPLE)
     # set also the icon
@@ -55,7 +47,7 @@ endif()
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "PolyFit")
 target_include_directories(${PROJECT_NAME} PRIVATE ${POLYFIT_INCLUDE_DIR})
 
-target_link_libraries(${PROJECT_NAME} basic math model method easy3d_viewer 3rd_imgui 3rd_glew glfw)
+target_link_libraries(${PROJECT_NAME} basic math model method easy3d_viewer 3rd_imgui 3rd_glew 3rd_glfw)
 
 # The shaders and the icons are loaded at run time from the folder 'resources' next to
 # the executable.

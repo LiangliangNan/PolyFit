@@ -31,7 +31,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 
 # the GLFW backend needs the GLFW headers; the OpenGL3 backend loads the OpenGL
 # functions with its own loader (imgui_impl_opengl3_loader.h)
-target_link_libraries(${PROJECT_NAME} PUBLIC glfw)
+target_link_libraries(${PROJECT_NAME} PUBLIC 3rd_glfw)
 
 
 if (MSVC)
