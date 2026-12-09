@@ -129,7 +129,14 @@ void FileLogger::set_file_name(std::string& value){
 		log_file_ = nil ;
 	}
 	if(log_file_name_.length() != 0) {
-		log_file_ = new std::ofstream(log_file_name_.c_str(), std::ios::app) ;	
+		std::ofstream* file = new std::ofstream(log_file_name_.c_str(), std::ios::app) ;
+		if (file->is_open()) {
+			log_file_ = file ;
+		}
+		else {
+			std::cerr << "Warning: cannot open the log file: " << log_file_name_ << std::endl ;
+			delete file ;
+		}
 	}
 }
 

@@ -35,34 +35,34 @@ FaceSelection::FaceSelection(PointSet* pset, Map* model)
 }
 
 
-void FaceSelection::optimize(HypothesisGenerator* generator,
+bool FaceSelection::optimize(HypothesisGenerator* generator,
                              LinearProgramSolver::SolverName solver_name,
                              double data_fitting,
                              double model_coverage,
                              double model_complexity)
- {
+{
     if (pset_ == nullptr || model_ == nullptr)
-		return;
+		return false;
 
 	facet_attrib_supporting_vertex_group_.bind_if_defined(model_, Method::facet_attrib_supporting_vertex_group);
 	if (!facet_attrib_supporting_vertex_group_.is_bound()) {
 		Logger::err("-") << "attribute " << Method::facet_attrib_supporting_vertex_group << " doesn't exist" << std::endl;
-		return;
+		return false;
 	}
 	facet_attrib_supporting_point_num_.bind_if_defined(model_, Method::facet_attrib_supporting_point_num);
 	if (!facet_attrib_supporting_point_num_.is_bound()) {
 		Logger::err("-") << "attribute " << Method::facet_attrib_supporting_point_num << " doesn't exist" << std::endl;
-		return;
+		return false;
 	}
 	facet_attrib_facet_area_.bind_if_defined(model_, Method::facet_attrib_facet_area);
 	if (!facet_attrib_facet_area_.is_bound()) {
 		Logger::err("-") << "attribute " << Method::facet_attrib_facet_area << " doesn't exist" << std::endl;
-		return;
+		return false;
 	}
 	facet_attrib_covered_area_.bind_if_defined(model_, Method::facet_attrib_covered_area);
 	if (!facet_attrib_covered_area_.is_bound()) {
 		Logger::err("-") << "attribute " << Method::facet_attrib_covered_area << " doesn't exist" << std::endl;
-		return;
+		return false;
 	}
 
     auto adjacency = generator->extract_adjacency(model_);
@@ -265,6 +265,7 @@ void FaceSelection::optimize(HypothesisGenerator* generator,
     program_.save("D:/tmp/bunny.lp");
 #endif
 
+	bool succeeded = false;
 	LinearProgramSolver solver;
 	if (solver.solve(&program_, solver_name)) {
 		Logger::out("-") << "solving the binary program done. " << w.elapsed() << " sec" << std::endl;
@@ -316,6 +317,8 @@ void FaceSelection::optimize(HypothesisGenerator* generator,
 				}
 			}
 		}
+
+		succeeded = true;
 	}
 	else {
         Logger::out("-") << "solving the binary program failed. " << w.elapsed() << " sec." << std::endl;
@@ -332,6 +335,8 @@ void FaceSelection::optimize(HypothesisGenerator* generator,
 	vertex_source_planes_.unbind();
 	edge_source_planes_.unbind();
 	facet_attrib_supporting_plane_.unbind();
+
+	return succeeded;
 }
 
 

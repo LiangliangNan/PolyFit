@@ -48,7 +48,8 @@ public:
 	FaceSelection(PointSet* pset, Map* model);
 	~FaceSelection() {}
 
-    void optimize(HypothesisGenerator *generator,
+    // returns true on success, false on failure
+    bool optimize(HypothesisGenerator *generator,
                   LinearProgramSolver::SolverName solver_name,  // solver name
                   double data_fitting,       // weight for data fitting term
                   double model_coverage,     // weight for model coverage term

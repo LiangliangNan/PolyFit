@@ -16,6 +16,7 @@
 
 #include "main_window.h"
 
+#include <QCoreApplication>
 #include <QMessageBox>
 #include <QFileDialog>
 #include <QStatusBar>
@@ -52,7 +53,10 @@ MainWindow::MainWindow(QWidget *parent)
 	Logger::initialize();
 	Logger::instance()->register_client(this);
 	Logger::instance()->set_value(Logger::LOG_REGISTER_FEATURES, "*"); // log everything
-	Logger::instance()->set_value(Logger::LOG_FILE_NAME, "PolyFit.log");
+	// the log file is next to the executable (in the app bundle on macOS), so it does
+	// not depend on the folder the app is started from
+	const QString log_file = QCoreApplication::applicationDirPath() + "/PolyFit.log";
+	Logger::instance()->set_value(Logger::LOG_FILE_NAME, log_file.toStdString());
 	//Logger::instance()->set_value("log_features",
 	//	"EigenSolver;MapBuilder;MapParameterizer\
 	//	LinearSolver");

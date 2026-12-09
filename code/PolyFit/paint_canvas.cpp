@@ -607,33 +607,36 @@ void PaintCanvas::optimization() {
 	Map* mesh = Geom::duplicate(hypothesis_mesh_);
 
 	FaceSelection selector(point_set_, mesh);
-    selector.optimize(hypothesis_,
+    bool succeeded = selector.optimize(hypothesis_,
                       main_window_->active_solver(),
                       Method::weight_data_fitting,
                       Method::weight_model_coverage,
                       Method::weight_model_complexity);
-
+	if (succeeded) {
 #if 0
-    // merge the faces lying on the same plane, so that the saved/exported model shows only
-    // the edges between different planes (the same as the rendering)
-    PlaneMerger merger(mesh);
-    Map* merged_mesh = merger.merge();
-    if (merged_mesh) {
-        delete mesh;
-        mesh = merged_mesh;
-    }
+		// merge the faces lying on the same plane, so that the saved/exported model shows only
+		// the edges between different planes (the same as the rendering)
+		PlaneMerger merger(mesh);
+		Map* merged_mesh = merger.merge();
+		if (merged_mesh) {
+			delete mesh;
+			mesh = merged_mesh;
+		}
 #endif
 
-    optimized_mesh_ = mesh;
+		optimized_mesh_ = mesh;
 
-	main_window_->checkBoxShowInput->setChecked(false);
-	main_window_->checkBoxShowCandidates->setChecked(false);
-	main_window_->checkBoxShowResult->setChecked(true);
-	main_window_->actionOptimization->setDisabled(false);
-	main_window_->defaultRenderingForResult();
+		main_window_->checkBoxShowInput->setChecked(false);
+		main_window_->checkBoxShowCandidates->setChecked(false);
+		main_window_->checkBoxShowResult->setChecked(true);
+		main_window_->actionOptimization->setDisabled(false);
+		main_window_->defaultRenderingForResult();
 
-	hint_text_ = "Done! You may tune the parameters to reproduce the result.";
-	hint_text2nd_ = "To see where the faces originate, check \'Per-face Color\' in the rendering panel.";
+		hint_text_ = "Done! You may tune the parameters to reproduce the result.";
+		hint_text2nd_ = "To see where the faces originate, check \'Per-face Color\' in the rendering panel.";
 
-	update_all();
+		update_all();
+	}
+	else
+		hint_text_ = "Optimization failed. Check the details in 'PolyFit.log'.";
 }
