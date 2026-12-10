@@ -42,7 +42,7 @@ if not point_cloud:
 # Perform the reconstruction
 mesh = polyfit.reconstruct(
     point_cloud,  # input point cloud
-    polyfit.SCIP, # solver name (GUROBI requires a license, which is free for research and education)
+    polyfit.DEFAULT, # solver name: Gurobi when its license is valid, and SCIP otherwise
     0.43,  # Weight of data fitting           <--- tune if needed.
     0.27,  # Weight of model coverage         <--- tune if needed.
     0.3,   # Weight of model complexity       <--- tune if needed.

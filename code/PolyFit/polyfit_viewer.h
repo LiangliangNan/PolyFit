@@ -213,6 +213,16 @@ private:
     /** @brief Returns the solver that the user chose in the toolbar. */
     LinearProgramSolver::SolverName active_solver() const;
 
+    /**
+     * @brief The solvers that the user can choose, in the order of the combo box of the toolbar.
+     * @details Gurobi is in the list only when this machine can use it. The first item is the
+     *      solver of the start.
+     */
+    static std::vector<LinearProgramSolver::SolverName> solver_choices();
+
+    /** @brief Returns the name of a solver, as the combo box shows it. */
+    static const char* solver_name(LinearProgramSolver::SolverName solver);
+
     // the rendering settings of the original application
     struct RenderSettings {
         RenderSettings()

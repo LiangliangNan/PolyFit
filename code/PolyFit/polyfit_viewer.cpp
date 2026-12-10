@@ -80,13 +80,9 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
     , default_fitting_(0.0f)
     , default_coverage_(0.0f)
     , default_complexity_(0.0f)
-#ifdef HAS_GUROBI
-    // Gurobi is faster, so it comes first in the list of the solvers: it is the solver of the
-    // start when the licence of this machine is valid, and SCIP (the second item) otherwise.
-    , solver_index_(LinearProgramSolver::is_available(LinearProgramSolver::GUROBI) ? 0 : 1)
-#else
+    // the first item of the combo box is the solver of the start: Gurobi when this machine can
+    // use it, and SCIP otherwise
     , solver_index_(0)
-#endif
     , show_about_(false)
     , num_points_(0)
     , num_candidate_faces_(0)
@@ -592,11 +588,24 @@ void PolyFitViewer::reset_weights() {
 
 
 LinearProgramSolver::SolverName PolyFitViewer::active_solver() const {
-#ifdef HAS_GUROBI
-    if (solver_index_ == 0)
-        return LinearProgramSolver::GUROBI;
-#endif
-    return LinearProgramSolver::SCIP;
+    // the combo box keeps the index between 0 and the number of items minus one
+    return solver_choices()[static_cast<std::size_t>(solver_index_)];
+}
+
+
+std::vector<LinearProgramSolver::SolverName> PolyFitViewer::solver_choices() {
+    std::vector<LinearProgramSolver::SolverName> choices;
+    // Gurobi is faster, so it comes first. A solver that cannot solve a program (no license, or a
+    // build without it) must not be in the list.
+    if (LinearProgramSolver::is_available(LinearProgramSolver::GUROBI))
+        choices.push_back(LinearProgramSolver::GUROBI);
+    choices.push_back(LinearProgramSolver::SCIP);
+    return choices;
+}
+
+
+const char* PolyFitViewer::solver_name(LinearProgramSolver::SolverName solver) {
+    return solver == LinearProgramSolver::GUROBI ? "GUROBI" : "SCIP";
 }
 
 

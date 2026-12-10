@@ -120,10 +120,12 @@ Two solvers are provided in PolyFit: SCIP (with its source code in `code/3rd_par
 Gurobi is faster and more reliable, and it is found automatically when it is installed.
 When Gurobi is installed and its license of the machine is valid, the application starts with Gurobi.
 Without Gurobi, or without a valid license, it starts with SCIP, and the log says why Gurobi cannot be used.
+In the code, `LinearProgramSolver::DEFAULT` asks for that choice: Gurobi when it is available, and SCIP otherwise.
 To use Gurobi, install it and obtain a license (free for academic use) from
 [here](https://www.gurobi.com/downloads/end-user-license-agreement-academic/). You may also need to modify the path(s)
 to Gurobi in [FindGUROBI.cmake](./code/cmake/FindGUROBI.cmake), so that CMake can find Gurobi. When the build finds
-Gurobi, the GUI adds it to the solver menu. The examples and the tests name their solver in the code.
+Gurobi and its license is valid, the GUI adds it to the solver menu. The examples and the tests name their
+solver in the code.
 The GLPK and lp_solve solvers (only available in previous PolyFit distributions) can only manage to solve small problems. 
 They are too slow (and thus may not guarantee to succeed). For example, for the data "Fig1", Gurobi takes only 0.02 seconds, while lp_solve takes 15 minutes. 
 

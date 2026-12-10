@@ -14,6 +14,7 @@
 
 
 #include <solver/linear_program_solver.h>
+#include <easy3d/util/logging.h>
 
 #include <iostream>
 #include <cmath>
@@ -61,29 +62,28 @@ void LinearProgramSolver::upload_solution(const LinearProgram* program) {
 
 
 bool LinearProgramSolver::is_available(SolverName solver) {
+	if (solver == DEFAULT || solver == SCIP)
+		return true;		// SCIP is part of the source code, so it always works
 #ifdef HAS_GUROBI
 	if (solver == GUROBI)
 		return _gurobi_license_is_valid();
-#else
-	(void)solver;
 #endif
-	return true;		// SCIP is part of the source code
+	return false;		// this build has no Gurobi
 }
 
 
 bool LinearProgramSolver::solve(const LinearProgram* program, SolverName solver) {
-	switch (solver) {
 #ifdef HAS_GUROBI
-	case GUROBI:
-        return _solve_GUROBI(program);
-#endif
-//	case GLPK:
-//        return _solve_GLPK(program);
-//	case LPSOLVE:
-//        return _solve_LPSOLVE(program);
-	case SCIP:
-        return _solve_SCIP(program);
+	// Both GUROBI and DEFAULT ask for Gurobi. It needs a valid license: without one, SCIP does the work.
+	if (solver == DEFAULT || solver == GUROBI) {
+		if (_gurobi_license_is_valid())
+			return _solve_GUROBI(program);
+		LOG(WARNING) << "Gurobi installed but license is missing or expired. Using SCIP instead." << std::endl;
 	}
-    return false;
+#else
+	if (solver == GUROBI)
+		LOG(WARNING) << "this build has no Gurobi. Using SCIP instead." << std::endl;
+#endif
+	return _solve_SCIP(program);
 }
 

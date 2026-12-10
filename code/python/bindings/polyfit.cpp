@@ -125,10 +125,9 @@ void bind_hypothesis_generator(py::module &m) {
 void bind_face_selection(py::module &m) {
     // Bind the SolverName enum
     py::enum_<LinearProgramSolver::SolverName>(m, "SolverName")
-            .value("SCIP", LinearProgramSolver::SCIP)
-#ifdef HAS_GUROBI
+            .value("DEFAULT", LinearProgramSolver::DEFAULT)
             .value("GUROBI", LinearProgramSolver::GUROBI)
-#endif
+            .value("SCIP", LinearProgramSolver::SCIP)
             .export_values();
 
     // Bind the FaceSelection class
@@ -136,7 +135,7 @@ void bind_face_selection(py::module &m) {
             .def(py::init<easy3d::PointCloud*, easy3d::SurfaceMesh*>(), py::arg("point_cloud"), py::arg("mesh"))
             .def("optimize", &FaceSelection::optimize,
                  py::arg("generator"),
-                 py::arg("solver_name") = LinearProgramSolver::SCIP,
+                 py::arg("solver_name") = LinearProgramSolver::DEFAULT,
                  py::arg("data_fitting") = 0.43,
                  py::arg("model_coverage") = 0.27,
                  py::arg("model_complexity") = 0.3,
@@ -161,7 +160,7 @@ void bind_polygonalizer(py::module &m) {
 void bind_reconstruction(py::module &m) {
     m.def("reconstruct", &reconstruct,
           py::arg("point_cloud"),
-          py::arg("solver") = LinearProgramSolver::SolverName::SCIP,
+          py::arg("solver") = LinearProgramSolver::SolverName::DEFAULT,
           py::arg("data_fitting") = 0.43f,
           py::arg("model_coverage") = 0.27f,
           py::arg("model_complexity") = 0.3f,
@@ -171,7 +170,7 @@ void bind_reconstruction(py::module &m) {
 
             Parameters:
                 point_cloud (PointCloud): Input point cloud.
-                solver (SolverName): Solver name (e.g., SCIP or GUROBI).
+                solver (SolverName): Solver name (e.g., DEFAULT, SCIP or GUROBI).
                 data_fitting (float): Weight for data fitting term (default: 0.43).
                 model_coverage (float): Weight for model coverage term (default: 0.27).
                 model_complexity (float): Weight for model complexity term (default: 0.3).

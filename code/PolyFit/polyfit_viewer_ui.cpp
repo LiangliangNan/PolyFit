@@ -113,12 +113,11 @@ void PolyFitViewer::draw_toolbar() {
 
     toolbar_separator();
 
-    // the solver: the combo with its label below, as the buttons
+    // the solver: the combo with its label below, as the buttons. Gurobi is in the list only when
+    // this machine can use it: it is installed and its license is valid.
     std::vector<const char*> solvers;
-#ifdef HAS_GUROBI
-    solvers.push_back("GUROBI");
-#endif
-    solvers.push_back("SCIP");
+    for (auto solver : solver_choices())
+        solvers.push_back(solver_name(solver));
 
     ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, top + 8.0f));
     ImGui::PushItemWidth(90.0f);

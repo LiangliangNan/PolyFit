@@ -109,10 +109,10 @@ def main():
         weights = weights_from_name(name)
         if weights:
             print(f"weights of the file name: {weights[0]}, {weights[1]}, {weights[2]}")
-            mesh = polyfit.reconstruct(point_cloud, polyfit.SCIP, *weights)
+            mesh = polyfit.reconstruct(point_cloud, polyfit.DEFAULT, *weights)
         else:
             print("default weights of reconstruct()")
-            mesh = polyfit.reconstruct(point_cloud, polyfit.SCIP)
+            mesh = polyfit.reconstruct(point_cloud, polyfit.DEFAULT)
 
         if not mesh:
             print(f"reconstruction failed for file: {input_file}", file=sys.stderr)

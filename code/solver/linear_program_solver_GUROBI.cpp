@@ -50,13 +50,8 @@ bool LinearProgramSolver::_solve_GUROBI(const LinearProgram* program) {
 		if (!check_program(program))
 			return false;
 
-		GRBEnv* env = gurobi_env();
-		if (!env) {
-			LOG(WARNING) << "Gurobi installed but license is missing or expired. Please choose another solver, e.g., SCIP." << std::endl;
-			return false;
-		}
-
-		GRBModel model(*env);
+		// solve() calls this function only when the license is valid, so the environment exists.
+		GRBModel model(*gurobi_env());
 
 		// create variables
 		const std::vector<Variable*>& variables = program->variables();

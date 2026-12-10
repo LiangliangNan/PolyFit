@@ -127,12 +127,12 @@ int main(int argc, char **argv)
         if (named_weights) {
             std::cout << "weights of the file name: " << data_fitting << ", " << model_coverage << ", "
                       << model_complexity << std::endl;
-            mesh = reconstruct(point_cloud.get(), LinearProgramSolver::SCIP,
+            mesh = reconstruct(point_cloud.get(), LinearProgramSolver::DEFAULT,
                                data_fitting, model_coverage, model_complexity);
         }
         else {
             std::cout << "default weights of reconstruct()" << std::endl;
-            mesh = reconstruct(point_cloud.get(), LinearProgramSolver::SCIP);
+            mesh = reconstruct(point_cloud.get(), LinearProgramSolver::DEFAULT);
         }
         // the point cloud is not needed anymore, and it can be released
         point_cloud.reset();
