@@ -128,11 +128,14 @@ int main(int argc, char **argv)
             std::cout << "weights of the file name: " << data_fitting << ", " << model_coverage << ", "
                       << model_complexity << std::endl;
             mesh = reconstruct(point_cloud.get(), LinearProgramSolver::DEFAULT,
-                               data_fitting, model_coverage, model_complexity);
+                               data_fitting, model_coverage, model_complexity,
+                               false);  // no merging: the Polygonalizer is called below
         }
         else {
             std::cout << "default weights of reconstruct()" << std::endl;
-            mesh = reconstruct(point_cloud.get(), LinearProgramSolver::DEFAULT);
+            mesh = reconstruct(point_cloud.get(), LinearProgramSolver::DEFAULT,
+                               0.43f, 0.27f, 0.3f,
+                               false);  // no merging: the Polygonalizer is called below
         }
         // the point cloud is not needed anymore, and it can be released
         point_cloud.reset();
