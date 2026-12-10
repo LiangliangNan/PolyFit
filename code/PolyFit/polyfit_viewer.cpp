@@ -81,7 +81,9 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
     , default_coverage_(0.0f)
     , default_complexity_(0.0f)
 #ifdef HAS_GUROBI
-    , solver_index_(1)      // SCIP is the default: Gurobi needs a license
+    // Gurobi is faster, so it comes first in the list of the solvers: it is the solver of the
+    // start when the licence of this machine is valid, and SCIP (the second item) otherwise.
+    , solver_index_(LinearProgramSolver::is_available(LinearProgramSolver::GUROBI) ? 0 : 1)
 #else
     , solver_index_(0)
 #endif

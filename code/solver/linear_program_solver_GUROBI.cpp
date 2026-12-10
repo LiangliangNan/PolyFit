@@ -22,19 +22,41 @@
 #include <gurobi_c++.h>
 
 
+// The Gurobi environment, created once and shared by the check and the runs. Gurobi reads the
+// licence when it creates the environment: a valid licence gives an environment, and a missing or
+// an expired licence gives null.
+static GRBEnv* gurobi_env() {
+	static GRBEnv* env = []() -> GRBEnv* {
+		try {
+			GRBEnv* e = new GRBEnv();
+			e->set(GRB_IntParam_LogToConsole, 0);   // Gurobi writes its version and licence otherwise
+			return e;
+		}
+		catch (...) {
+			return nullptr;
+		}
+	}();
+	return env;
+}
+
+
+bool LinearProgramSolver::_gurobi_license_is_valid() {
+	return gurobi_env() != nullptr;
+}
+
+
 bool LinearProgramSolver::_solve_GUROBI(const LinearProgram* program) {
 	try {
 		if (!check_program(program))
 			return false;
 
-		// I am using an academic license of Gurobi. Each time when a Gurobi environment is created, it pops up a
-		// notice "Academic license - for non-commercial use only".
-		// It is not possible to suppress this notice completely, but we can get the Gurobi environment only once and
-		// reuse it later on.
-		static GRBEnv env = GRBEnv();
-		env.set(GRB_IntParam_LogToConsole, 0);
+		GRBEnv* env = gurobi_env();
+		if (!env) {
+			LOG(WARNING) << "Gurobi installed but license is missing or expired. Please choose another solver, e.g., SCIP." << std::endl;
+			return false;
+		}
 
-		GRBModel model = GRBModel(env);
+		GRBModel model(*env);
 
 		// create variables
 		const std::vector<Variable*>& variables = program->variables();

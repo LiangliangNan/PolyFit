@@ -25,6 +25,9 @@ tags are in brackets. This file lists the major changes only: the full history i
     plane with a normal close to an axis, this point was far from the model. The points of the
     plane then lost their precision, the plane could get no face, and the model had a hole. The
     origin point now uses the largest coefficient by size.
+  - Gurobi is the solver of the start when the build finds it and its license of the machine is
+    valid; otherwise the application starts with SCIP. LinearProgramSolver::is_available() tells if
+    a solver can solve a program on this machine.
   - The cut order of the planes no longer depends on memory addresses, so a reconstruction gives
     the same result at each run. The constraints of the optimization keep a fixed order too: they
     follow the identifiers of the planes, not the addresses of the intersection points.

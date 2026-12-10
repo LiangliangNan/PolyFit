@@ -60,6 +60,17 @@ void LinearProgramSolver::upload_solution(const LinearProgram* program) {
 }
 
 
+bool LinearProgramSolver::is_available(SolverName solver) {
+#ifdef HAS_GUROBI
+	if (solver == GUROBI)
+		return _gurobi_license_is_valid();
+#else
+	(void)solver;
+#endif
+	return true;		// SCIP is part of the source code
+}
+
+
 bool LinearProgramSolver::solve(const LinearProgram* program, SolverName solver) {
 	switch (solver) {
 #ifdef HAS_GUROBI

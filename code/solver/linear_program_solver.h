@@ -32,12 +32,13 @@ class SOLVER_API LinearProgramSolver
 public:
 	/** @brief The solvers that the class can use. */
 	enum SolverName {
+		DEFAULT,	//
 #ifdef HAS_GUROBI	// Gurobi is commercial and requires a licence
 		GUROBI,
 #endif
 		SCIP,		// the recommended default value
-//		GLPK,
-//		LPSOLVE,
+//		GLPK,		// removed in this version (too slow)
+//		LPSOLVE,	// removed in this version (too slow)
 	};
 
 public:
@@ -54,6 +55,16 @@ public:
 	// A copy would share the values of the result: one instance is one solver run.
 	LinearProgramSolver(const LinearProgramSolver&) = delete;
 	LinearProgramSolver& operator=(const LinearProgramSolver&) = delete;
+
+	/**
+	 * @brief Tells if a solver can be used on this machine.
+	 * @details SCIP is part of the source code, so it is always available. Gurobi needs a licence:
+	 *      creating its environment reads the licence. The environment is created once and is
+	 *      shared with the runs, so a program can choose its default solver at the start.
+	 * @param solver The solver.
+	 * @return True if the solver can solve a program on this machine.
+	 */
+	static bool is_available(SolverName solver);
 
 	/**
 	 * @brief Solves the problem.
@@ -85,6 +96,11 @@ public:
 private:
 	bool check_program(const LinearProgram* program) const;
 	void upload_solution(const LinearProgram* program);
+
+#ifdef HAS_GUROBI
+	/** @brief Tells if the licence of the Gurobi installed on this machine is valid. */
+	static bool _gurobi_license_is_valid();
+#endif
 
 private:
 #ifdef HAS_GUROBI
