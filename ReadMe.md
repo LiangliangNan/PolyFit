@@ -25,7 +25,7 @@ ICCV 2017.
 Prebuilt executable files and Python bindings (for **macOS**, **Linux**, and **Windows**) are available [here](https://github.com/LiangliangNan/PolyFit/releases). 
 The CI (see [.github/workflows/cmake-build.yml](./.github/workflows/cmake-build.yml)) also builds and packages the application 
 on the three platforms at every push; the packages are in the artifacts of the workflow run.
-The changes of this version and of the earlier ones are listed in [docs/changes.log](./docs/changes.log).
+The changes of this version and of the earlier ones are listed in [docs/changes.txt](./docs/changes.txt).
   
 You can also build PolyFit from the source code (Python users see [here](./code/python/README.md)):
    

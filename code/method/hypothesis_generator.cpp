@@ -453,7 +453,8 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 
 			}
 			else {
-				LOG(ERROR) << "fatal error. Check if this is a degenerate case";
+				LOG(ERROR) << "fatal error. Check if this is a degenerate case: " << points.size()
+				           << " intersection point(s), the convex hull has " << ch.size() << " point(s)";
 				std::cout << "output CH points: " << ch.size() << std::endl;
 				for (std::size_t k = 0; k < ch.size(); ++k) {
 					const easy3d::vec3& p = ch[k];

@@ -26,6 +26,7 @@
 #include <method/face_selection.h>
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
+#include <method/polygonalizer.h>
 #include <method/reconstruction.h>
 
 #include <algorithm>
@@ -144,6 +145,18 @@ void bind_face_selection(py::module &m) {
 }
 
 
+// Define Python bindings for the Polygonalizer class
+void bind_polygonalizer(py::module &m) {
+    py::class_<Polygonalizer>(m, "Polygonalizer")
+            .def(py::init<easy3d::SurfaceMesh*>(), py::arg("model"),
+                 "Creates the polygonalizer for a reconstructed model")
+            .def("set_collinearity_tolerance", &Polygonalizer::set_collinearity_tolerance, py::arg("eps"),
+                 "Set the distance under which a vertex is on a straight boundary")
+            .def("merge", &Polygonalizer::merge, py::return_value_policy::take_ownership,
+                 "Merge the faces that lie on the same plane; returns the merged model");
+}
+
+
 // Define Python bindings for the reconstruct function
 void bind_reconstruction(py::module &m) {
     m.def("reconstruct", &reconstruct,
@@ -180,6 +193,7 @@ PYBIND11_MODULE(PyPolyFit_NAME, m) {
     bind_surface_mesh(m);
     bind_hypothesis_generator(m);
     bind_face_selection(m);
+    bind_polygonalizer(m);
     bind_reconstruction(m);
 
     // Bind I/O functions

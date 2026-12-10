@@ -29,7 +29,6 @@
 #include <iostream>
 #include <string>
 #include <vector>
-#include <easy3d/util/dialogs.h>
 
 
 /**
@@ -66,21 +65,21 @@ bool weights_from_name(const std::string &file_name,
 /**
  * @brief Reconstruct every point cloud (*.vg or *.bvg) of a folder with the one-shot simplification of PolyFit.
  * @details For each input file, this program loads the point cloud, calls reconstruct(), and writes
- *      the result next to the input file with the suffix "_testcpp.obj" (e.g., toy_data.bvg gives
- *      toy_data_testcpp.obj). It then merges the faces of the same plane with Polygonalizer and
- *      writes the merged model with the suffix "_testcpp_merged.obj".
+ *      the result next to the input file with the suffix "_cpp.obj" (e.g., toy_data.bvg gives
+ *      toy_data_cpp.obj). It then merges the faces of the same plane with Polygonalizer and
+ *      writes the merged model with the suffix "_cpp_polygonalized.obj".
  *      If the name of the input file gives the weights (e.g.,
  *      "Fig5Bottom_Fitting0.4-Coverage0.5-Complexity0.1.vg"), these weights are used. Otherwise the
  *      default weights of reconstruct() are used.
  * @param argc The number of the arguments of the program.
- * @param argv argv[1] is the folder of the input files. The default is
- *      "/Users/lnan/Downloads/PolyFit_data".
+ * @param argv argv[1] is the folder of the input files. The default is the "data" folder of the
+ *      repository, so the program also runs on another machine.
  * @return EXIT_SUCCESS if every input file is reconstructed and saved, EXIT_FAILURE otherwise.
  */
 int main(int argc, char **argv)
 {
     // the folder with the input point clouds (one *.vg or *.bvg file for each model)
-    const std::string data_dir = (argc > 1) ? argv[1] : std::string("/Users/lnan/Downloads/PolyFit_data");
+    const std::string data_dir = (argc > 1) ? argv[1] : std::string(POLYFIT_ROOT_DIR) + "/data";
     if (!easy3d::file_system::is_directory(data_dir)) {
         std::cerr << "the folder does not exist: " << data_dir << std::endl;
         return EXIT_FAILURE;
@@ -143,8 +142,8 @@ int main(int argc, char **argv)
         }
         std::cout << "reconstructed mesh has " << mesh->n_faces() << " faces" << std::endl;
 
-        // save the model next to the input file: <name>_testcpp.obj
-        const std::string result_file = easy3d::file_system::name_less_extension(input_file) + "_testcpp.obj";
+        // save the model next to the input file: <name>_cpp.obj
+        const std::string result_file = easy3d::file_system::name_less_extension(input_file) + "_cpp.obj";
         if (easy3d::SurfaceMeshIO::save(result_file, mesh))
             std::cout << "reconstructed model saved to file: " << result_file << std::endl;
         else {
@@ -157,8 +156,8 @@ int main(int argc, char **argv)
         auto merged = polygonalizer.merge();
         if (merged) {
             std::cout << "merged mesh has " << merged->n_faces() << " faces" << std::endl;
-            // save the merged model next to the input file: <name>_testcpp_merged.obj
-            const std::string merged_file = easy3d::file_system::name_less_extension(input_file) + "_testcpp_merged.obj";
+            // save the merged model next to the input file: <name>_cpp_polygonalized.obj
+            const std::string merged_file = easy3d::file_system::name_less_extension(input_file) + "_cpp_polygonalized.obj";
             if (easy3d::SurfaceMeshIO::save(merged_file, merged))
                 std::cout << "merged model saved to file: " << merged_file << std::endl;
             else {
