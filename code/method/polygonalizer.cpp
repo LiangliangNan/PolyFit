@@ -729,7 +729,7 @@ easy3d::SurfaceMesh* Polygonalizer::merge() {
                 outer_loops.push_back(&loops[r][i]);
         }
 
-        if (outer_loops.empty() || regions[r].facets.empty()) {
+        if (outer_loops.empty()) {
             region_failed[r] = true;
             continue;
         }
@@ -773,6 +773,17 @@ easy3d::SurfaceMesh* Polygonalizer::merge() {
 
             for (std::size_t k = 0; k < pieces.size(); ++k)
                 region_pieces[r].push_back(pieces[k]);
+        }
+
+        // A loop that lies inside no outer loop is a patch of its own: its faces lie on the other
+        // side of the plane. The patch keeps the direction of its loop, so its polygon has the side
+        // of those faces. Leaving it out makes a hole in the merged model.
+        for (std::size_t i = 0; i < hole_loops.size() && !region_failed[r]; ++i) {
+            bool inside = false;
+            for (std::size_t k = 0; k < outer_loops.size() && !inside; ++k)
+                inside = point_in_polygon(hole_loops[i]->points[0], outer_loops[k]->points);
+            if (!inside)
+                region_pieces[r].push_back(hole_loops[i]->vertices);
         }
     }
 
@@ -838,7 +849,10 @@ easy3d::SurfaceMesh* Polygonalizer::merge() {
             for (std::size_t i = 0; i < polygons.size(); ++i) {
                 polygon_vertices.push_back(polygons[i]);
                 polygon_colors.push_back(color);
-                polygon_normals.push_back(regions[r].normal);
+                std::vector<easy3d::vec3> points;
+                for (std::size_t j = 0; j < polygons[i].size(); ++j)
+                    points.push_back(model_->position(polygons[i][j]));
+                polygon_normals.push_back(normalize(polygon_normal(points)));
             }
             continue;
         }

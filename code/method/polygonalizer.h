@@ -35,6 +35,9 @@
  *      are kept.
  *      A loop of the boundary with a negligible area (a sliver) is ignored, so it does not
  *      add a cut and a tiny polygon.
+ *      A loop that lies inside no other loop is a patch of the plane on its other side: the
+ *      faces of such a patch lie on the other side of the plane. The patch becomes a polygon
+ *      of its own, traced in the direction of its loop, because its faces belong to the model.
  *      The class uses the positions of the vertices, not their identity: a model read from a
  *      file often contains the same position more than once, and such vertices must be one
  *      vertex to trace the boundary of a plane.
