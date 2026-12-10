@@ -81,10 +81,14 @@ public:
 protected:
 	/**
 	 * @brief Orients the selected faces consistently outwards.
-	 * @details The adjacency is the one extracted after the face optimization step. A face is
-	 *      reversed when its normal points into the model.
+	 * @details A binary program reverses the faces that walk along an edge in the same direction
+	 *      as the face next to them (it needs one variable per face). Each face is then also tried
+	 *      with the opposite side as a whole, and the side that gives a positive signed volume is
+	 *      kept, because that is the side on which the normals point outwards. A model with a
+	 *      boundary is left as it is, because the volume of such a model says nothing about the
+	 *      side.
 	 * @param generator The generator that produced the candidate faces.
-	 * @param solver_name The solver that decides the orientation of each face.
+	 * @param solver_name The solver for the binary program.
 	 */
 	void re_orient(HypothesisGenerator* generator, LinearProgramSolver::SolverName solver_name);
 

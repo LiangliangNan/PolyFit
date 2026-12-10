@@ -58,14 +58,28 @@ namespace {
     }
 
 
-    // The normal of a vertex: the sum of the normals of its faces.
-    easy3d::vec3 vertex_normal(const easy3d::SurfaceMesh* mesh, easy3d::SurfaceMesh::Vertex v) {
-        easy3d::vec3 result(0.0f, 0.0f, 0.0f);
-        for (auto h : mesh->halfedges(v)) {
-            if (!mesh->is_boundary(h))
-                result += easy3d::geom::facet_normal(mesh, mesh->face(h));
+    // The part of the signed volume of a closed model that one face gives. The sum of the parts of
+    // all the faces is the volume of the model, and it is positive when the normals point outwards.
+    // The face is split into a fan of triangles from its center, so the value does not depend on the
+    // corner where the face starts, and a face that is traced in the opposite direction gives the
+    // same value with the other sign.
+    double face_volume(const easy3d::SurfaceMesh* mesh, easy3d::SurfaceMesh::Face f) {
+        std::vector<easy3d::vec3> points;
+        for (auto v : mesh->vertices(f))
+            points.push_back(mesh->position(v));
+        if (points.size() < 3)
+            return 0.0;
+        easy3d::vec3 center(0.0f, 0.0f, 0.0f);
+        for (const auto& p : points)
+            center += p;
+        center /= static_cast<float>(points.size());
+        double volume = 0.0;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const easy3d::vec3& p0 = points[i];
+            const easy3d::vec3& p1 = points[(i + 1) % points.size()];
+            volume += static_cast<double>(easy3d::dot(center, easy3d::cross(p0, p1)));
         }
-        return easy3d::normalize(result);
+        return volume / 6.0;
     }
 
 
@@ -88,7 +102,7 @@ namespace {
     // and the same faces in the same order. The attributes of the faces are set again.
     // The caller must not use the old face handles after this function.
     bool recreate_faces(easy3d::SurfaceMesh* mesh, std::vector<FaceRecord>& records,
-                        bool reverse_all, bool restore_colors) {
+                        bool restore_colors) {
         // the sharp edges, described by the indices of their two vertices
         std::set<std::pair<unsigned int, unsigned int> > sharp_edges;
         auto sharp = mesh->get_halfedge_property<bool>(SHARP_EDGE);
@@ -154,7 +168,7 @@ namespace {
                 vertices.push_back(easy3d::SurfaceMesh::Vertex(idx));
             }
 
-            if (record.flip != reverse_all)   // '!=' is the exclusive or of two booleans
+            if (record.flip)
                 std::reverse(vertices.begin(), vertices.end());
 
             const easy3d::SurfaceMesh::Face f = mesh->add_face(vertices);
@@ -492,13 +506,14 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 			}
 		}
 
+		model_->garbage_collection();
 		succeeded = true;
 	}
 	else {
         LOG(INFO) << "solving the binary program failed. " << w.elapsed_seconds() << " sec.";
 	}
 
-    // to have consistent orientation for the final model
+    // to have the normals of the final model pointing outwards
     re_orient(generator, solver_name);
 
 	facet_attrib_supporting_vertex_group_.reset();
@@ -521,16 +536,16 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
 
     auto adjacency = generator->extract_adjacency(model_);
 
-#if 1
-    // check if input is legal
-    for (std::size_t i = 0; i<adjacency.size(); ++i) {
+    // The model must be closed: the volume of a model with a boundary says nothing about the side
+    // of the normals.
+    for (std::size_t i = 0; i < adjacency.size(); ++i) {
         const auto& fan = adjacency[i];
         if (fan.size() != 2) {
-            LOG(ERROR) << "number of faces associated with an edge should be 2.";
+            LOG(WARNING) << "number of faces associated with an edge should be 2, so the "
+                            "orientation of the model cannot be checked.";
             return;
         }
     }
-#endif
 
     std::size_t idx = 0;
     auto facet_indices = model_->face_property<std::size_t>(FACET_INDEX, 0);
@@ -547,7 +562,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
     //-------------------------------------
 
     // binary variables:
-    // x[0] ... x[num_faces - 1] : binary labels of all the input faces
+    // x[0] ... x[num_faces - 1] : 1 if the face must be reversed, 0 otherwise
 
     LOG(INFO) << "formulating binary program...";
     w.start();
@@ -571,7 +586,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
 
     typedef HypothesisGenerator::SuperEdge SuperEdge;
 
-    // Add constraints:
+    // Add constraints: the two faces of an edge must walk along it in opposite directions
     for (std::size_t i = 0; i < adjacency.size(); ++i) {
         const SuperEdge& fan = adjacency[i];
         assert(fan.size() == 2);
@@ -584,12 +599,15 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
         std::size_t var_idx0 = facet_indices[f0];
         std::size_t var_idx1 = facet_indices[f1];
 
-        if (easy3d::dot(halfedge_vector(model_, h0), halfedge_vector(model_, h1)) > 0) { // one must flip: x_i + x_j = 1
+        if (easy3d::dot(halfedge_vector(model_, h0), halfedge_vector(model_, h1)) > 0) {
+            // the two faces walk along the edge in the same direction, so one of them is reversed:
+            // x_i + x_j = 1
             LinearConstraint* c = program_.create_constraint(LinearConstraint::FIXED, 1.0, 1.0);
             c->add_coefficient(var_idx0, 1.0);
             c->add_coefficient(var_idx1, 1.0);
         }
-        else { // both flip, or both not: x_i - x_j = 0
+        else {
+            // both are reversed, or none of them: x_i - x_j = 0
             LinearConstraint* c = program_.create_constraint(LinearConstraint::FIXED, 0.0, 0.0);
             c->add_coefficient(var_idx0,  1.0);
             c->add_coefficient(var_idx1, -1.0);
@@ -607,53 +625,52 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
     w.start();
 
     LinearProgramSolver solver;
-    if (solver.solve(&program_, solver_name)) {
-        LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec.";
-
-        const std::vector<double>& X = solver.solution();
-
-        // remember the faces (vertices and attributes) before creating the mesh again
-        auto face_color = model_->get_face_property<easy3d::vec3>("color");
-        const bool has_colors = static_cast<bool>(face_color);
-        std::vector<FaceRecord> records;
-        records.reserve(num_faces);
-        for (auto f : model_->faces()) {
-            FaceRecord record;
-            for (auto v : model_->vertices(f))
-                record.vertices.push_back(v.idx());
-            record.color = has_colors ? face_color[f] : easy3d::vec3(0.0f, 0.0f, 0.0f);
-            record.group = facet_attrib_supporting_vertex_group_ ? facet_attrib_supporting_vertex_group_[f] : nullptr;
-            record.plane = facet_attrib_supporting_plane_ ? facet_attrib_supporting_plane_[f] : nullptr;
-            record.point_num = facet_attrib_supporting_point_num_ ? facet_attrib_supporting_point_num_[f] : 0.0;
-            record.area = facet_attrib_facet_area_ ? facet_attrib_facet_area_[f] : 0.0;
-            record.covered_area = facet_attrib_covered_area_ ? facet_attrib_covered_area_[f] : 0.0;
-            record.flip = (static_cast<int>(std::round(X[facet_indices[f]])) == 1);
-            records.push_back(record);
-        }
-
-        // The faces are created again with their new orientation. The faces of the model must have
-        // a consistent orientation: the faces that share an edge are traced in opposite directions.
-        recreate_faces(model_, records, false, has_colors);
-
-        // try to make sure all normals pointing outward
-        easy3d::SurfaceMesh::Vertex top_vertex;
-        float max_z = -std::numeric_limits<float>::max();
-        for (auto v : model_->vertices()) {
-            const float z = model_->position(v).z;
-            if (z > max_z) {
-                max_z = z;
-                top_vertex = v;
-            }
-        }
-        if (top_vertex.is_valid()) {
-            const easy3d::vec3 normal = vertex_normal(model_, top_vertex);
-            if (normal.z < 0)   // reorient the entire model
-                recreate_faces(model_, records, true, has_colors);
-        }
-
-        model_->update_face_normals();
-    }
-    else {
+    if (!solver.solve(&program_, solver_name)) {
         LOG(INFO) << "solving the binary program failed. " << w.elapsed_seconds() << " sec.";
+        return;
     }
+    LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec.";
+
+    const std::vector<double>& X = solver.solution();
+
+    // remember the faces (vertices and attributes) before creating the mesh again
+    auto face_color = model_->get_face_property<easy3d::vec3>("color");
+    const bool has_colors = static_cast<bool>(face_color);
+    std::vector<FaceRecord> records;
+    records.reserve(num_faces);
+    double volume = 0.0;    // the volume of the model as the program makes it
+    for (auto f : model_->faces()) {
+        FaceRecord record;
+        for (auto v : model_->vertices(f))
+            record.vertices.push_back(v.idx());
+        record.color = has_colors ? face_color[f] : easy3d::vec3(0.0f, 0.0f, 0.0f);
+        record.group = facet_attrib_supporting_vertex_group_ ? facet_attrib_supporting_vertex_group_[f] : nullptr;
+        record.plane = facet_attrib_supporting_plane_ ? facet_attrib_supporting_plane_[f] : nullptr;
+        record.point_num = facet_attrib_supporting_point_num_ ? facet_attrib_supporting_point_num_[f] : 0.0;
+        record.area = facet_attrib_facet_area_ ? facet_attrib_facet_area_[f] : 0.0;
+        record.covered_area = facet_attrib_covered_area_ ? facet_attrib_covered_area_[f] : 0.0;
+        record.flip = (static_cast<int>(std::round(X[facet_indices[f]])) == 1);
+        const double part = face_volume(model_, f);
+        volume += record.flip ? -part : part;   // a reversed face gives the other sign
+        records.push_back(record);
+    }
+
+    // The faces of every edge walk along it in opposite directions, but the side of the normals is
+    // open for the model as a whole: a positive volume means that the normals point outwards.
+    LOG(INFO) << "signed volume of the model: " << volume;
+    if (volume < 0.0) {
+        LOG(INFO) << "the normals point inwards. Reversing all the faces...";
+        for (auto& record : records)
+            record.flip = !record.flip;
+    }
+
+    // A face can change its side only by being created again, because its halfedges belong to the
+    // faces next to it. A model whose faces keep their side is not touched.
+    bool changed = false;
+    for (const auto& record : records)
+        changed = changed || record.flip;
+    if (changed && !recreate_faces(model_, records, has_colors))
+        return;
+
+    model_->update_face_normals();
 }

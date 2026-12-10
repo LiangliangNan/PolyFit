@@ -35,6 +35,11 @@ tags are in brackets. This file lists the major changes only: the full history i
   - A planar segment with fewer than three points, or with all its points on a line, is skipped
     before the bounding box mesh is built.
   - The error message of a degenerate case also prints the plane and the segment.
+  - The faces of a result could all point inwards. The side of the normals came from the normal of
+    the single top-most vertex, which is nearly horizontal on many models, so its sign told nothing.
+    The side now comes from the signed volume of the closed model, and a negative volume reverses all
+    the faces. The program that turns the faces of each edge to opposite directions stays, and the
+    model is created again only when a face changes its side.
 
 2026-12-09
   - Work on the new code base: the Polygonalizer, and a FaceSelection::optimize() that
