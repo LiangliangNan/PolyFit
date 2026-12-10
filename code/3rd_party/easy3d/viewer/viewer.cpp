@@ -184,8 +184,8 @@ namespace easy3d {
 
 #if 1
         LOG(INFO) << "OpenGL version requested: " << gl_major << "." << gl_minor;
-        LOG(INFO) << "Supported OpenGL version: " << glGetString(GL_VERSION);
-        LOG(INFO) << "Supported GLSL version:   " << glGetString(GL_SHADING_LANGUAGE_VERSION);
+        LOG(INFO) << "OpenGL version received: " << glGetString(GL_VERSION);
+        LOG(INFO) << "GLSL version received: " << glGetString(GL_SHADING_LANGUAGE_VERSION);
 #endif
 
         glGetIntegerv(GL_SAMPLES, &samples_);

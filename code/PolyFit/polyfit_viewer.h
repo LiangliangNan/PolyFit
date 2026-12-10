@@ -16,11 +16,9 @@
 #ifndef POLYFIT_VIEWER_H
 #define POLYFIT_VIEWER_H
 
-#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
-#include <streambuf>
 #include <vector>
 
 #include <easy3d/viewer/viewer.h>
@@ -29,6 +27,7 @@
 #include <solver/linear_program_solver.h>
 
 #include "icons.h"
+#include "polyfit_logging.h"
 
 class HypothesisGenerator;
 
@@ -45,10 +44,16 @@ namespace easy3d {
 //  - a side panel with the weights, the scene controls, the rendering settings
 //    and the log output;
 //  - a status bar with the numbers of points and faces and the progress.
-class PolyFitViewer : public easy3d::Viewer {
+//
+// The log of the run is the private base class PolyFitLog: it is ready before the window of the
+// Easy3D viewer exists, so the messages of the start-up reach the log too.
+class PolyFitViewer : private PolyFitLog, public easy3d::Viewer {
 public:
-    // The log messages of the run also go to 'log_file'. The working directory is the Resources
-    // folder of the application bundle when the viewer starts, so the caller passes the name.
+    /**
+     * @brief Creates the viewer and opens the log file.
+     * @param log_file The name of the log file. The messages that the viewer writes while it
+     *      creates the window reach the log too.
+     */
     explicit PolyFitViewer(const std::string& log_file);
     ~PolyFitViewer();
 
@@ -57,7 +62,7 @@ public:
     /** @brief Opens the window and loads the images of the toolbar icons. */
     void init() override;
 
-    /** @brief Releases the resources of the viewer, including the log capture. */
+    /** @brief Releases the resources of the viewer: the user interface, the models and the icons. */
     void cleanup() override;
 
     /** @brief Draws the scene: the point cloud, the candidate faces and the result. */
@@ -189,9 +194,6 @@ private:
      */
     void set_status(const std::string& msg, double seconds = 2.0);
 
-    /** @brief Adds a message to the log panel and to the log file. */
-    void add_log(const std::string& msg);
-
     /** @brief Loads the images of the toolbar icons. */
     void load_icons();
 
@@ -279,8 +281,6 @@ private:
 
     std::string status_message_;
     double status_time_;
-    std::string log_text_;
-    bool log_scroll_to_bottom_;
     float progress_;
 
     std::string hint_text_;
@@ -295,16 +295,6 @@ private:
     std::function<void()> pending_action_;
     bool busy_;
     double last_pump_;
-
-    // The log panel also writes this file, so that the details of a run can be read after it.
-    const std::string log_file_name_;
-    std::ofstream log_file_;
-
-    // The messages of the algorithms are written to the standard output or to the standard
-    // error. This buffer collects them, so that the log panel and the log file show them.
-    std::streambuf* log_capture_;
-    std::streambuf* old_cout_buffer_;
-    std::streambuf* old_cerr_buffer_;
 
     // the icons of the toolbar
     Icon icon_open_;

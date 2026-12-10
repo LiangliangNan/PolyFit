@@ -37,14 +37,14 @@ if (MSVC)
             )
 endif ()
 
-# The base class Model (of PointCloud and SurfaceMesh) is implemented in easy3d_viewer.
-# The alpha shape of a face and the kd-tree search are in easy3d_algo
+# The base class Model (of PointCloud and SurfaceMesh) is implemented in the viewer part of
+# Easy3D. The alpha shape of a face and the kd-tree search are in 3rd_easy3d too
 # (easy3d/algo/alpha_shape_mesh.h and easy3d/algo/kdtree_search.h).
 # PRIVATE: the libraries are linked into libmethod, the users of libmethod link what they
-# use themselves. PUBLIC would put the static Easy3D libraries on the link line of every
-# user twice, and the linker warns about the duplicate archives.
-# easy3d_viewer and easy3d_algo bring easy3d_core and easy3d_util along.
-target_link_libraries(${PROJECT_NAME} PRIVATE easy3d_viewer easy3d_algo solver)
+# use themselves. PUBLIC would put the static library on the link line of every user twice,
+# and the linker warns about the duplicate archive.
+# 3rd_easy3d brings its own dependencies (rply, triangle, glew, glfw) along.
+target_link_libraries(${PROJECT_NAME} PRIVATE 3rd_easy3d solver)
 
 # RPATH settings for macOS and Linux
 if (APPLE)

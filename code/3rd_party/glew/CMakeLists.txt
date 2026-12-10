@@ -3,15 +3,12 @@ set(PROJECT_NAME 3rd_glew)
 add_library(${PROJECT_NAME} STATIC src/glew.c)
 
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "3rd_party")
-set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-set(GLEW_INCLUDE_DIR  ${CMAKE_CURRENT_LIST_DIR}/include)
-target_include_directories(${PROJECT_NAME} PUBLIC ${GLEW_INCLUDE_DIR})
+target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)
 
-target_compile_definitions(${PROJECT_NAME} PUBLIC GLEW_STATIC GLEW_NO_GLU)
-
-target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
-target_compile_definitions(${PROJECT_NAME} PRIVATE GLEW_BUILD PUBLIC GLEW_NO_GLU)
+# GLEW_STATIC: the library is linked statically. GLEW_NO_GLU: without the GLU functions.
+# GLEW_BUILD: glew.c is compiled here, into the library.
+target_compile_definitions(${PROJECT_NAME} PUBLIC GLEW_STATIC GLEW_NO_GLU PRIVATE GLEW_BUILD)
 
 # prefer GLVND
 set(OpenGL_GL_PREFERENCE GLVND)

@@ -28,6 +28,7 @@
 #ifndef EASY3D_UTIL_LOGGING_H
 #define EASY3D_UTIL_LOGGING_H
 
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <streambuf>
@@ -95,6 +96,12 @@ namespace easy3d {
         LogCapture(std::string& text, bool& scroll, std::ostream& log_file)
             : text_(text), scroll_(scroll), log_file_(log_file) {}
 
+        /**
+         * @brief Sets a function that is called after each line, for example to redraw a window
+         *      that shows the text.
+         */
+        void set_message_callback(const std::function<void()>& callback) { on_message_ = callback; }
+
     protected:
         int_type overflow(int_type c) override {
             if (c == traits_type::eof())
@@ -119,12 +126,15 @@ namespace easy3d {
             append_log(text_, log_file_, line_ + "\n");
             line_.clear();
             scroll_ = true;
+            if (on_message_)
+                on_message_();
         }
 
         std::string& text_;
         bool& scroll_;
         std::ostream& log_file_;
         std::string line_;
+        std::function<void()> on_message_;
     };
 
 } // namespace easy3d

@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
-#include <iostream>
 #include <stack>
 
 #include <imgui.h>
@@ -37,7 +36,6 @@
 #include <easy3d/util/file_system.h>
 #include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
-#include <easy3d/util/string.h>
 #include <easy3d/viewer/camera.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/opengl.h>
@@ -68,7 +66,8 @@ PolyFitViewer* PolyFitViewer::progress_viewer_ = nullptr;
 
 
 PolyFitViewer::PolyFitViewer(const std::string& log_file)
-    : hypothesis_mesh_(nullptr)
+    : PolyFitLog(log_file)
+    , hypothesis_mesh_(nullptr)
     , optimized_mesh_(nullptr)
     , hypothesis_(nullptr)
     , point_cloud_model_(nullptr)
@@ -92,15 +91,10 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
     , num_candidate_faces_(0)
     , num_final_faces_(0)
     , status_time_(0.0)
-    , log_scroll_to_bottom_(false)
     , progress_(0.0f)
     , show_mouse_hint_(false)
     , busy_(false)
     , last_pump_(0.0)
-    , log_file_name_(log_file)
-    , log_capture_(nullptr)
-    , old_cout_buffer_(nullptr)
-    , old_cerr_buffer_(nullptr)
     , imgui_initialized_(false)
 {
     set_title("PolyFit");
@@ -125,28 +119,12 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
 
     hint_text_ = "To start, click 'Open' to load a point cloud.";
 
-    // The log of this run goes to the log panel and to the log file. A new run starts a new file.
-    log_file_.open(log_file_name_, std::ios::out | std::ios::trunc);
-
-    // The algorithms report their messages on the standard output and on the standard error.
-    // The log panel shows them.
-    log_capture_ = new easy3d::LogCapture(log_text_, log_scroll_to_bottom_, log_file_);
-    old_cout_buffer_ = std::cout.rdbuf(log_capture_);
-    old_cerr_buffer_ = std::cerr.rdbuf(log_capture_);
+    // each new line of the log redraws the window, so that the panel shows it at once
+    set_message_callback([this] { update(); });
 }
 
 
-PolyFitViewer::~PolyFitViewer() {
-    // the standard streams are the standard streams again, in case cleanup() was not called
-    if (log_capture_) {
-        std::cout.rdbuf(old_cout_buffer_);
-        std::cerr.rdbuf(old_cerr_buffer_);
-        delete log_capture_;
-        log_capture_ = nullptr;
-        old_cout_buffer_ = nullptr;
-        old_cerr_buffer_ = nullptr;
-    }
-}
+PolyFitViewer::~PolyFitViewer() = default;
 
 
 void PolyFitViewer::init() {
@@ -217,16 +195,6 @@ void PolyFitViewer::cleanup() {
     point_cloud_model_ = nullptr;
     hypothesis_model_ = nullptr;
     result_model_ = nullptr;
-
-    // the standard streams are the standard streams again
-    if (log_capture_) {
-        std::cout.rdbuf(old_cout_buffer_);
-        std::cerr.rdbuf(old_cerr_buffer_);
-        delete log_capture_;
-        log_capture_ = nullptr;
-        old_cout_buffer_ = nullptr;
-        old_cerr_buffer_ = nullptr;
-    }
 }
 
 
@@ -583,13 +551,6 @@ void PolyFitViewer::set_status(const std::string& msg, double seconds) {
 }
 
 
-void PolyFitViewer::add_log(const std::string& msg) {
-    easy3d::append_log(log_text_, log_file_, msg);
-    log_scroll_to_bottom_ = true;
-    update();
-}
-
-
 void PolyFitViewer::progress_changed(float progress) {
     if (!progress_viewer_)
         return;
@@ -714,7 +675,7 @@ void PolyFitViewer::save_candidate_faces() {
 
 void PolyFitViewer::save_mesh(easy3d::SurfaceMesh* mesh, std::string& file_name, const char* what) {
     if (!mesh) {
-        add_log(std::string("- ") + what + " does not exist\n");
+        LOG(WARNING) << what << " does not exist";
         return;
     }
 
@@ -764,11 +725,11 @@ void PolyFitViewer::fit_screen() {
 
 void PolyFitViewer::refine_planes() {
     if (!point_cloud_) {
-        add_log("- point cloud does not exist\n");
+        LOG(WARNING) << "point cloud does not exist";
         return;
     }
     if (easy3d::vertex_groups(point_cloud_.get()).empty()) {
-        add_log("- planar segments do not exist\n");
+        LOG(WARNING) << "planar segments do not exist";
         return;
     }
 
@@ -794,24 +755,24 @@ void PolyFitViewer::refine_planes() {
 
 void PolyFitViewer::generate_hypothesis() {
     if (!point_cloud_) {
-        add_log("- point cloud does not exist\n");
+        LOG(WARNING) << "point cloud does not exist";
         return;
     }
     if (!hypothesis_) {
-        add_log("- please refine the planes first\n");
+        LOG(WARNING) << "please refine the planes first";
         return;
     }
     if (easy3d::vertex_groups(point_cloud_.get()).empty()) {
-        add_log("- planar segments do not exist\n");
+        LOG(WARNING) << "planar segments do not exist";
         return;
     }
 
-    add_log("- generating plane hypothesis...\n");
+    LOG(INFO) << "generating plane hypothesis...";
 
     easy3d::StopWatch w;
     hypothesis_mesh_ = hypothesis_->generate();
     if (hypothesis_mesh_) {
-        add_log("- done. " + string::to_string(w.elapsed_seconds()) + " sec.\n");
+        LOG(INFO) << "done. " << w.elapsed_seconds() << " sec.";
 
         auto color = hypothesis_mesh_->get_face_property<easy3d::vec3>("f:color");
         if (!color)
@@ -832,7 +793,7 @@ void PolyFitViewer::generate_hypothesis() {
         update_status();
     }
     else {
-        add_log("- Failed generating candidate faces. Check if the input point cloud has good planar segments.\n");
+        LOG(ERROR) << "Failed generating candidate faces. Check if the input point cloud has good planar segments.";
         hint_text_ = "Failed generating candidate faces :-(";
         hint_text_2nd_ = "Check if the input point cloud has good planar segments.";
     }
@@ -841,11 +802,11 @@ void PolyFitViewer::generate_hypothesis() {
 
 void PolyFitViewer::compute_confidences() {
     if (!point_cloud_) {
-        add_log("- point cloud does not exist\n");
+        LOG(WARNING) << "point cloud does not exist";
         return;
     }
     if (!hypothesis_mesh_ || !hypothesis_) {
-        add_log("- face hypothesis do not exist\n");
+        LOG(WARNING) << "face hypothesis do not exist";
         return;
     }
 
@@ -866,15 +827,15 @@ void PolyFitViewer::compute_confidences() {
 
 void PolyFitViewer::optimize() {
     if (!point_cloud_) {
-        add_log("- point cloud does not exist\n");
+        LOG(WARNING) << "point cloud does not exist";
         return;
     }
     if (!hypothesis_mesh_ || !hypothesis_) {
-        add_log("- face hypothesis do not exist\n");
+        LOG(WARNING) << "face hypothesis do not exist";
         return;
     }
     if (!optimization_ready_) {
-        add_log("- please generate quality measures first\n");
+        LOG(WARNING) << "please generate quality measures first";
         return;
     }
 

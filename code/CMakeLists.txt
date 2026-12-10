@@ -27,12 +27,17 @@ endif()
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# The static libraries (the Easy3D modules, lib3rd_rply, the solvers) are linked into shared
+# libraries: libsolver, libmethod and the Python module. On Linux and the other ELF systems
+# their objects must be position independent for that link, so ask for it for every target.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
 if(MSVC)
         # The /MP flag is available and works as intended with the MSVC compiler
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /MP")
 elseif(NOT DEFINED CMAKE_BUILD_PARALLEL_LEVEL)
-        # Use build system parallelism (e.g., `make -j` or `ninja`)
-        set(CMAKE_BUILD_PARALLEL_LEVEL 8) # Example: Use 8 threads
+        # Build with 8 threads unless the environment sets the number.
+        set(CMAKE_BUILD_PARALLEL_LEVEL 8)
 endif()
 
 ################################################################################
@@ -68,25 +73,7 @@ endif ()
 
 ### third party libraries
 # Each module puts its targets in the folder "3rd_party" of the IDE, see its CMakeLists.txt.
-add_subdirectory(3rd_party/glew)
-
-# GLFW: the window and OpenGL context of the viewer
-set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory(3rd_party/glfw)
-
-add_subdirectory(3rd_party/rply)
-add_subdirectory(3rd_party/imgui)
-
-# Easy3D: the targets are defined here, see the comments in the file
-include(${CMAKE_CURRENT_LIST_DIR}/cmake/easy3d.cmake)
-
-add_subdirectory(3rd_party/scip)
-add_subdirectory(3rd_party/soplex)
-add_subdirectory(3rd_party/triangle)
-add_subdirectory(3rd_party/pybind11)
+add_subdirectory(3rd_party)
 
 ### PolyFit libraries
 add_subdirectory(solver)

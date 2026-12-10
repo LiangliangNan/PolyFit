@@ -3,6 +3,7 @@ project(${PROJECT_NAME})
 
 set(${PROJECT_NAME}_HEADERS
     icons.h
+    polyfit_logging.h
     polyfit_viewer.h
     render_utils.h
     weight_panel.h
@@ -47,8 +48,8 @@ endif()
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "PolyFit")
 target_include_directories(${PROJECT_NAME} PRIVATE ${POLYFIT_INCLUDE_DIR})
 
-# easy3d_viewer brings easy3d_fileio, its OpenGL and window libraries along.
-target_link_libraries(${PROJECT_NAME} solver method easy3d_viewer 3rd_imgui)
+# 3rd_easy3d brings the file readers, OpenGL and the window libraries along.
+target_link_libraries(${PROJECT_NAME} solver method 3rd_easy3d 3rd_imgui)
 
 # The shaders and the icons are loaded at run time from the folder 'resources' next to
 # the executable.

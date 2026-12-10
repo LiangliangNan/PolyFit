@@ -336,11 +336,12 @@ void PolyFitViewer::draw_log_panel() {
     const float log_height = std::max(60.0f, ImGui::GetContentRegionAvail().y);
     ImGui::BeginChild("##log", ImVec2(0.0f, log_height), true);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(log_text_.c_str());
+    ImGui::TextUnformatted(text().c_str());
     ImGui::PopTextWrapPos();
-    if (log_scroll_to_bottom_) {
+    bool& scroll = scroll_to_bottom();
+    if (scroll) {
         ImGui::SetScrollHereY(1.0f);
-        log_scroll_to_bottom_ = false;
+        scroll = false;
     }
     ImGui::EndChild();
 }
