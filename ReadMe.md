@@ -23,14 +23,16 @@ ICCV 2017.
 
 ### Obtaining PolyFit
 Prebuilt executable files and Python bindings (for **macOS**, **Linux**, and **Windows**) are available [here](https://github.com/LiangliangNan/PolyFit/releases). 
+The CI (see [.github/workflows/cmake-build.yml](./.github/workflows/cmake-build.yml)) also builds and packages the application 
+on the three platforms at every push; the packages are in the artifacts of the workflow run.
   
 You can also build PolyFit from the source code (Python users see [here](./code/python/README.md)):
    
 * Clone the repository or download the [source code](https://github.com/LiangliangNan/PolyFit).
 * Dependencies
-  - No GUI toolkit is needed: the [GUI demo](./code/PolyFit) is built on [Easy3D](https://github.com/LiangliangNan/Easy3D) 
-    and [ImGui](https://github.com/ocornut/imgui), which are part of the source code (see `code/3rd_party`).
-  - A C++ compiler and CMake. All other libraries are part of the source code (see `code/3rd_party`).
+  - A C++ compiler and CMake (3.12 or newer). All other libraries are part of the source code (see `code/3rd_party`).
+  - On Linux the OpenGL and X11 development headers are needed, because GLFW is built from the source:
+    `sudo apt-get install build-essential cmake libgl1-mesa-dev mesa-common-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`.
    
 * Build PolyFit
 
@@ -57,13 +59,28 @@ You can also build PolyFit from the source code (Python users see [here](./code/
   
   - Option 2: Use any IDE that can directly handle CMakeLists files to open the `CMakeLists.txt` in the **root** directory of 
   PolyFit. Then you should have obtained a usable project and just build it. I recommend using 
-[CLion](https://www.jetbrains.com/clion/) or [QtCreator](https://www.qt.io/product). For Windows users: your IDE must be set for `x64`.
+[CLion](https://www.jetbrains.com/clion/). For Windows users: your IDE must be set for `x64`.
   
   - Option 3: Use CMake-Gui to generate project files for your favorite IDE. Then load the project to your IDE and build it. For Windows users: your IDE must be set for `x64`.
   
   Don't have any experience with C/C++ programming? Have a look at [How to build PolyFit step by step](./code/How_to_build.md).
 
-  **News**: Since Aug. 5, 2019, PolyFit is also available in [CGAL](https://www.cgal.org/). Find more [here](https://www.cgal.org/2019/08/05/Polygonal_surface_reconstruction/).
+* Package PolyFit
+
+  [code/PolyFit/deploy/package_polyfit.py](./code/PolyFit/deploy/package_polyfit.py) copies the built application, the
+  libraries it loads and its resources into a package that runs without the build tree. The system libraries stay out.
+  - macOS: an `.app` bundle, plus a `.dmg` with an `/Applications` link when you add `--dmg`. Details are in
+    [How to deploy PolyFit on macOS](./code/PolyFit/deploy/How_to_deploy_for_mac.txt).
+  - Linux: a folder with the executable, `lib/` and `resources/`. `patchelf` sets the library search path.
+  - Windows: a folder with the executable, the DLLs of the build, the Visual C++ runtime (`msvcp140.dll`,
+    `vcruntime140.dll`, ...) and `resources/`. The package starts on a machine that never installed the Microsoft Visual
+    C++ Redistributable. Windows 10 or newer is needed, because the Universal CRT is part of the system.
+
+  ```
+  $ python3 code/PolyFit/deploy/package_polyfit.py --build-dir build --output dist/PolyFit-linux
+  $ python3 code/PolyFit/deploy/package_polyfit.py --build-dir build --output dist/PolyFit-macos --dmg
+  $ python code/PolyFit/deploy/package_polyfit.py --build-dir build --config Release --output dist/PolyFit-windows
+  ```
   
 ---
 
@@ -96,12 +113,13 @@ Please note, PolyFit assumes that the model is closed and all necessary planes a
 ---
 
 ### About the solvers
-Two solvers, namely Gurobi and SCIP (with source code), are provided in PolyFit. 
-The Gurobi solver is more efficient and reliable and should always be your first choice.
-To use Gurobi, you need to install it and also obtain a license (free for academic use) from 
-[here](https://www.gurobi.com/downloads/end-user-license-agreement-academic/). You may also need to modify the path(s) 
-to Gurobi in [FindGUROBI.cmake](./code/cmake/FindGUROBI.cmake), so that CMake can find Gurobi.
-In case you want a fast but open-source solver, please try SCIP, which is slower than Gurobi but acceptable. 
+Two solvers are provided in PolyFit: SCIP (with its source code in `code/3rd_party`) and Gurobi.
+**SCIP is the default**: it needs no license and no installation, so the application, the examples and the packages
+built by the CI all use it. Gurobi is faster and more reliable, and it is found automatically when it is installed.
+To use Gurobi, install it and obtain a license (free for academic use) from
+[here](https://www.gurobi.com/downloads/end-user-license-agreement-academic/). You may also need to modify the path(s)
+to Gurobi in [FindGUROBI.cmake](./code/cmake/FindGUROBI.cmake), so that CMake can find Gurobi. When Gurobi is found,
+the GUI adds it to the solver menu and the examples use it; without it they fall back to SCIP.
 The GLPK and lp_solve solvers (only available in previous PolyFit distributions) can only manage to solve small problems. 
 They are too slow (and thus may not guarantee to succeed). For example, for the data "Fig1", Gurobi takes only 0.02 seconds, while lp_solve takes 15 minutes. 
 
@@ -118,7 +136,7 @@ If you use the code/program (or part) of PolyFit in scientific work, please cite
 
 ```bibtex
 @inproceedings{nan2017polyfit,
-  title={Polyfit: Polygonal surface reconstruction from point clouds},
+  title={PolyFit: Polygonal surface reconstruction from point clouds},
   author={Nan, Liangliang and Wonka, Peter},
   booktitle={Proceedings of the IEEE International Conference on Computer Vision},
   pages={2353--2361},

@@ -17,9 +17,13 @@ pip install polyfit-1.6.0-py3-none-any.whl # <-- Use your actual wheel file name
 
 If prebuilt bindings are not available for your platform or specific Python version, you can build the bindings from the
 source code. Here’s how:
-- Ensure you have [Python](https://www.python.org/downloads/) installed on your system.
+- Ensure you have [Python](https://www.python.org/downloads/) installed on your system. No other library is needed: the
+  bindings use the pybind11 copy in `code/3rd_party`, and there is no Qt and no CGAL.
 - Run CMake to configure the project and build PolyFit (see detailed instructions [here](../../ReadMe.md)). 
 - After building, the Python bindings module will be located in `YOUR_BUILD_DIRECTORY/lib/python/polyfit`.
+
+Note: the bindings are built by default. A build that needs the applications only can pass
+`-DPOLYFIT_BUILD_PYTHON_BINDINGS=OFF` to CMake; the CI of PolyFit does this.
 
 #### Use PolyFit bindings in Python code
 
