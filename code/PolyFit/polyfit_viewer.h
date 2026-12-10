@@ -283,8 +283,12 @@ private:
     double status_time_;
     float progress_;
 
-    std::string hint_text_;
-    std::string hint_text_2nd_;
+    struct TextLine {
+        std::string text;
+        easy3d::ivec3 color;
+    };
+    TextLine hint_text_;
+    TextLine hint_text_2nd_;
     bool show_mouse_hint_;
 
     // the image to write in the next frame

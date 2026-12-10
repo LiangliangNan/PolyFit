@@ -401,7 +401,7 @@ void PolyFitViewer::draw_status_bar() {
 
 
 void PolyFitViewer::draw_hint_text() {
-    if (hint_text_.empty() && hint_text_2nd_.empty() && !show_mouse_hint_)
+    if (hint_text_.text.empty() && hint_text_2nd_.text.empty() && !show_mouse_hint_)
         return;
 
     // The hints are drawn over the scene, without a window. The draw list works in screen
@@ -409,10 +409,10 @@ void PolyFitViewer::draw_hint_text() {
     ImDrawList* draw_list = ImGui::GetBackgroundDrawList();
     const float x = kPanelWidth + 30.0f;
     const float y = kToolbarHeight + 12.0f;
-    if (!hint_text_.empty())
-        draw_list->AddText(ImVec2(x, y), IM_COL32(0, 0, 180, 255), hint_text_.c_str());
-    if (!hint_text_2nd_.empty())
-        draw_list->AddText(ImVec2(x, y + 20.0f), IM_COL32(0, 0, 180, 255), hint_text_2nd_.c_str());
+    if (!hint_text_.text.empty())
+        draw_list->AddText(ImVec2(x, y), IM_COL32(hint_text_.color.r, hint_text_.color.g, hint_text_.color.b, 255), hint_text_.text.c_str());
+    if (!hint_text_2nd_.text.empty())
+        draw_list->AddText(ImVec2(x, y + 20.0f), IM_COL32(hint_text_2nd_.color.r, hint_text_2nd_.color.g, hint_text_2nd_.color.b, 255), hint_text_2nd_.text.c_str());
 
     if (show_mouse_hint_) {
         draw_list->AddText(ImVec2(x, y + 60.0f), IM_COL32(0, 0, 0, 255), "Mouse Operations:");

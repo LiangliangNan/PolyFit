@@ -117,7 +117,10 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
     default_complexity_ = easy3d::geom::truncate_digits(Method::weight_model_complexity, 3);
     reset_weights();
 
-    hint_text_ = "To start, click 'Open' to load a point cloud.";
+    hint_text_.text = "To start, click 'Open' to load a point cloud.";
+    hint_text_.color = easy3d::ivec3(0, 0, 180);
+    hint_text_2nd_.text = "";
+    hint_text_2nd_.color = easy3d::ivec3(0, 0, 180);
 
     // each new line of the log redraws the window, so that the panel shows it at once
     set_message_callback([this] { update(); });
@@ -653,8 +656,8 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
     update_status();
     fit_screen();
 
-    hint_text_ = "Next: click 'Refine' to merge very close and near-parallel planar segments.";
-    hint_text_2nd_.clear();
+    hint_text_.text = "Next: click 'Refine' to merge very close and near-parallel planar segments.";
+    hint_text_2nd_.text.clear();
     show_mouse_hint_ = true;
 
     set_title("PolyFit - " + easy3d::file_system::simple_name(file_name));
@@ -745,8 +748,10 @@ void PolyFitViewer::refine_planes() {
     render_.show_segments = true;
     render_.per_face_color = true;  // the default rendering for the candidates
 
-    hint_text_ = "Next: click 'Hypothesis' to generate candidate faces.";
-    hint_text_2nd_.clear();
+    hint_text_.text = "Next: click 'Hypothesis' to generate candidate faces.";
+    hint_text_2nd_.text.clear();
+    hint_text_.color = easy3d::ivec3(0, 0, 180);
+    hint_text_2nd_.color = easy3d::ivec3(0, 0, 180);
 
     update_point_cloud_model();
     update_status();
@@ -785,8 +790,10 @@ void PolyFitViewer::generate_hypothesis() {
         render_.show_candidates = true;
         render_.per_face_color = true;
 
-        hint_text_ = "Next: click 'Confidences' to compute point/face confidences.";
-        hint_text_2nd_.clear();
+        hint_text_.text = "Next: click 'Confidences' to compute point/face confidences.";
+        hint_text_2nd_.text.clear();
+        hint_text_.color = easy3d::ivec3(0, 0, 180);
+        hint_text_2nd_.color = easy3d::ivec3(0, 0, 180);
 
         update_point_cloud_model();
         update_mesh_models();
@@ -794,8 +801,10 @@ void PolyFitViewer::generate_hypothesis() {
     }
     else {
         LOG(ERROR) << "Failed generating candidate faces. Check if the input point cloud has good planar segments.";
-        hint_text_ = "Failed generating candidate faces :-(";
-        hint_text_2nd_ = "Check if the input point cloud has good planar segments.";
+        hint_text_.text = "Failed generating candidate faces :-(";
+        hint_text_2nd_.text = "Check if the input point cloud has good planar segments.";
+        hint_text_.color = easy3d::ivec3(255, 0, 0);
+        hint_text_2nd_.color = easy3d::ivec3(255, 0, 0);
     }
 }
 
@@ -817,8 +826,10 @@ void PolyFitViewer::compute_confidences() {
     render_.show_candidates = true;
     render_.per_face_color = true;
 
-    hint_text_ = "Next: click 'Optimization' for face selection.";
-    hint_text_2nd_.clear();
+    hint_text_.text = "Next: click 'Optimization' for face selection.";
+    hint_text_2nd_.text.clear();
+    hint_text_.color = easy3d::ivec3(0, 0, 180);
+    hint_text_2nd_.color = easy3d::ivec3(0, 0, 180);
 
     update_mesh_models();
     update_status();
@@ -853,13 +864,17 @@ void PolyFitViewer::optimize() {
             optimized_mesh_ = nullptr;
         }
         optimized_mesh_ = mesh;
-        hint_text_ = "Done! You may tune the parameters to reproduce the result.";
-        hint_text_2nd_ = "To see where the faces originate, check 'Per-face Color' in the rendering panel.";
+        hint_text_.text = "Done! You may tune the parameters to reproduce the result.";
+        hint_text_2nd_.text = "To see where the faces originate, check 'Per-face Color' in the rendering panel.";
+        hint_text_.color = easy3d::ivec3(0, 0, 180);
+        hint_text_2nd_.color = easy3d::ivec3(0, 0, 180);
     }
     else {
         delete mesh;
-        hint_text_ = "Optimization failed. Check the details in 'PolyFit.log'.";
-        hint_text_2nd_.clear();
+        hint_text_.text = "Optimization failed. Check the details in 'PolyFit.log'.";
+        hint_text_2nd_.text.clear();
+        hint_text_.color = easy3d::ivec3(255, 0, 0);
+        hint_text_2nd_.color = easy3d::ivec3(255, 0, 0);
     }
 
     render_.show_point_set = false;
