@@ -47,7 +47,8 @@ METHOD_API easy3d::SurfaceMesh* reconstruct(
         LinearProgramSolver::SolverName solver,  // solver name
         float data_fitting = 0.43f,              // weight for data fitting term
         float model_coverage = 0.27f,            // weight for model coverage term
-        float model_complexity = 0.3f            // weight for model complexity term
+        float model_complexity = 0.3f,           // weight for model complexity term
+        bool polygonalize = true                 // merge the faces of the same plane
 );
 
 

@@ -48,6 +48,7 @@
 #include <method/face_selection.h>
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
+#include <method/polygonalizer.h>
 
 #include "render_utils.h"
 
@@ -676,7 +677,24 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
 
 
 void PolyFitViewer::save_reconstruction() {
-    save_mesh(optimized_mesh_, optimized_mesh_file_, "the reconstruction result");
+    if (!optimized_mesh_) {
+        LOG(WARNING) << "the reconstruction result does not exist";
+        return;
+    }
+
+    // The file holds the merged model: the faces of the same plane become one polygonal face.
+    // The merged model is only for the file, so the model in the window keeps its faces and
+    // their colors.
+    Polygonalizer polygonalizer(optimized_mesh_);
+    easy3d::SurfaceMesh* merged = polygonalizer.merge();
+    if (merged) {
+        save_mesh(merged, optimized_mesh_file_, "the reconstruction result");
+        delete merged;
+    }
+    else {
+        LOG(WARNING) << "the faces are not merged: the model is saved as it is";
+        save_mesh(optimized_mesh_, optimized_mesh_file_, "the reconstruction result");
+    }
 }
 
 
@@ -887,7 +905,8 @@ void PolyFitViewer::optimize() {
                                              active_solver(),
                                              Method::weight_data_fitting,
                                              Method::weight_model_coverage,
-                                             Method::weight_model_complexity);
+                                             Method::weight_model_complexity,
+                                             false);  // no merging: the per-face colors must stay
     if (succeeded) {
         if (optimized_mesh_) {
             delete optimized_mesh_;
@@ -895,7 +914,7 @@ void PolyFitViewer::optimize() {
         }
         optimized_mesh_ = mesh;
         hint_text_.text = "Done! You may tune the parameters to reproduce the result.";
-        hint_text_2nd_.text = "To see where the faces originate, check 'Per-face Color' in the rendering panel.";
+        hint_text_2nd_.text = "To see where the faces originate, check 'Per-candidate Color' in the rendering panel.";
         hint_text_.color = easy3d::ivec3(0, 0, 180);
         hint_text_2nd_.color = easy3d::ivec3(0, 0, 180);
     }

@@ -44,6 +44,10 @@ tags are in brackets. This file lists the major changes only: the full history i
     patch of faces whose normals point to the other side. The polygonalizer read the loop of such a
     patch as a hole that lies inside no other loop and ignored it. The patch is now a polygon of its
     own, so the merged model covers every face of the model it comes from.
+  - reconstruct() and FaceSelection::optimize() take a new argument, "polygonalize". Its
+    default value is true, so the result is merged with the Polygonalizer. The Python
+    functions have the argument too. The application keeps the faces apart, because each face
+    has its own color, and it merges a copy of the result when it saves it.
 
 2026-12-09
   - Work on the new code base: the Polygonalizer, and a FaceSelection::optimize() that

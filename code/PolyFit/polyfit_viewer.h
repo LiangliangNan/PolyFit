@@ -101,7 +101,10 @@ private:
     /** @brief Asks for a point cloud file and opens it. */
     void open_file_dialog();
 
-    /** @brief Asks for a file name and saves the result mesh there. */
+    /**
+     * @brief Asks for a file name and saves the result there, with the faces of the same plane
+     *      merged into one polygonal face (the Polygonalizer).
+     */
     void save_reconstruction();
 
     /** @brief Asks for a file name and saves the candidate faces there. */

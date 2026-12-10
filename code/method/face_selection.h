@@ -62,20 +62,24 @@ public:
 	/**
 	 * @brief Selects the faces and writes the result into the model.
 	 * @details It minimizes λ_f·E_f + λ_m·E_m + λ_c·E_c (Equation 6 of the paper) and then
-	 *      deletes the faces that are not selected. The remaining model has no boundary.
+	 *      deletes the faces that are not selected. The remaining model has no boundary. Its
+	 *      faces can then be merged with the Polygonalizer.
 	 * @param generator The generator that produced the candidate faces. It gives the adjacency
 	 *      of the faces and the point confidences.
 	 * @param solver_name The solver for the linear program.
 	 * @param data_fitting The weight of the data fitting term.
 	 * @param model_coverage The weight of the model coverage term.
 	 * @param model_complexity The weight of the model complexity term.
+	 * @param polygonalize True to merge the selected faces that lie on the same plane into one
+	 *      polygonal face (see Polygonalizer). The model keeps its faces if the merging fails.
 	 * @return True on success, false on failure.
 	 */
 	bool optimize(HypothesisGenerator *generator,
 	              LinearProgramSolver::SolverName solver_name,  // solver name
 	              double data_fitting,       // weight for data fitting term
 	              double model_coverage,     // weight for model coverage term
-	              double model_complexity    // weight for model complexity term)
+	              double model_complexity,   // weight for model complexity term
+	              bool polygonalize = true   // merge the faces of the same plane
 	);
 
 protected:

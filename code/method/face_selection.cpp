@@ -16,6 +16,7 @@
 #include <method/face_selection.h>
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
+#include <method/polygonalizer.h>
 
 #include <easy3d/algo/geometry.h>
 #include <easy3d/util/logging.h>
@@ -221,7 +222,8 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
                              LinearProgramSolver::SolverName solver_name,
                              double data_fitting,
                              double model_coverage,
-                             double model_complexity)
+                             double model_complexity,
+                             bool polygonalize)
 {
     if (cloud_ == nullptr || model_ == nullptr)
 		return false;
@@ -524,6 +526,19 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	vertex_source_planes_.reset();
 	edge_source_planes_.reset();
 	facet_attrib_supporting_plane_.reset();
+
+    // step 4: merge the faces that lie on the same plane into one polygonal face. The model is
+    // kept as it is when the merging fails.
+    if (succeeded && polygonalize) {
+        Polygonalizer polygonalizer(model_);
+        easy3d::SurfaceMesh* merged = polygonalizer.merge();
+        if (merged) {
+            *model_ = *merged;  // the merged model goes into the model of the caller
+            delete merged;
+        }
+        else
+            LOG(WARNING) << "the faces of the same plane are not merged";
+    }
 
 	return succeeded;
 }

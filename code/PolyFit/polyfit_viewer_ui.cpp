@@ -301,7 +301,7 @@ void PolyFitViewer::draw_render_panel() {
     if (color_button("##surface_color", render_.surface_color))
         rebuild_meshes = true;
 
-    if (ImGui::Checkbox("Per-face color", &render_.per_face_color))
+    if (ImGui::Checkbox("Per-candidate color", &render_.per_face_color))
         rebuild_meshes = true;
 
     if (ImGui::Checkbox("Sharp edges", &render_.show_sharp_edges)) {

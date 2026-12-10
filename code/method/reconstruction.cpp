@@ -27,7 +27,8 @@ easy3d::SurfaceMesh* reconstruct(
         LinearProgramSolver::SolverName solver, // solver name
         float data_fitting,                     // weight for data fitting term
         float model_coverage,                   // weight for model coverage term
-        float model_complexity                  // weight for model complexity term
+        float model_complexity,                 // weight for model complexity term
+        bool polygonalize                       // merge the faces of the same plane
 )
 {
     // step 1: refine planes (Section 4 of the paper, "Plane refinement")
@@ -50,7 +51,7 @@ easy3d::SurfaceMesh* reconstruct(
 
     // step 3: face selection (Section 5.2 of the paper, the binary program of Equation 6)
     FaceSelection selector(point_cloud, mesh);
-    selector.optimize(&hypothesis, solver, data_fitting, model_coverage, model_complexity);
+    selector.optimize(&hypothesis, solver, data_fitting, model_coverage, model_complexity, polygonalize);
 
     if (mesh->n_faces() == 0) {
         std::cerr << "optimization failed: result has no face" << std::endl;

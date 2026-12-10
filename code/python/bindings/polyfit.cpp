@@ -139,6 +139,7 @@ void bind_face_selection(py::module &m) {
                  py::arg("data_fitting") = 0.43,
                  py::arg("model_coverage") = 0.27,
                  py::arg("model_complexity") = 0.3,
+                 py::arg("polygonalize") = true,
                  "Optimization (i.e., face selection)"
             );
 }
@@ -164,6 +165,7 @@ void bind_reconstruction(py::module &m) {
           py::arg("data_fitting") = 0.43f,
           py::arg("model_coverage") = 0.27f,
           py::arg("model_complexity") = 0.3f,
+          py::arg("polygonalize") = true,
           py::return_value_policy::take_ownership,
           R"pbdoc(
             Reconstruct a general polygonal mesh from a point cloud using PolyFit.
@@ -174,6 +176,7 @@ void bind_reconstruction(py::module &m) {
                 data_fitting (float): Weight for data fitting term (default: 0.43).
                 model_coverage (float): Weight for model coverage term (default: 0.27).
                 model_complexity (float): Weight for model complexity term (default: 0.3).
+                polygonalize (bool): Merge the faces that lie on the same plane (default: True).
 
             Returns:
                 SurfaceMesh: Reconstructed polygonal mesh.
