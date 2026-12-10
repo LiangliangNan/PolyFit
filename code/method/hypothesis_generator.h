@@ -199,6 +199,13 @@ private:
 
 	std::vector<easy3d::Plane3*>  supporting_planes_;		// including the bbox face planes
 
+	// The identifier of a plane: its position in the creation order. The planes are kept in
+	// pointer-ordered containers, whose iteration order follows the memory addresses, and the
+	// addresses differ from run to run. The identifier gives the planes an order that does not
+	// change, so the same input gives a model whose vertices and faces are in the same order.
+	std::map<const easy3d::Plane3*, std::size_t>  plane_ids_;
+	std::size_t                                  next_plane_id_;		// the identifier of the next plane
+
 	// planes of previous runs: the meshes those runs produced may still reference
 	// them through their facet attributes, so keep them alive until 'clear()'
 	std::vector<easy3d::Plane3*>  retired_planes_;

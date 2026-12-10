@@ -49,6 +49,7 @@ static easy3d::SurfaceMesh* active_mesh = nullptr;
 
 HypothesisGenerator::HypothesisGenerator(easy3d::PointCloud* cloud)
 	: cloud_(cloud)
+	, next_plane_id_(0)
 	, max_dist_(0.0f)
 {
 }
@@ -232,13 +233,37 @@ void HypothesisGenerator::collect_valid_planes() {
 	vertex_group_plane_.clear();
 
 	std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(cloud_);
+	const std::vector<easy3d::vec3>& points = cloud_->points();
 	for (std::size_t i = 0; i < groups.size(); ++i) {
 		easy3d::VertexGroup* g = groups[i];
 		easy3d::fit_plane(cloud_, g);
 
+		// A segment whose points lie on a line is not a plane: the normal from the fit is then
+		// arbitrary, the plane touches the bounding box along a line, and it can give no candidate
+		// face. A plane that gives no face leaves a hole in the model, so such a segment is skipped.
+		if (g->size() < 3) {
+			LOG(INFO) << "a planar segment with " << g->size() << " point(s) is skipped (a plane needs 3)";
+			continue;
+		}
+		easy3d::PrincipalAxes<3, double> pca;
+		pca.begin();
+		for (std::size_t j = 0; j < g->size(); ++j) {
+			const easy3d::vec3& p = points[g->at(j)];
+			pca.add_point(easy3d::Vec<3, double>(p.x, p.y, p.z));
+		}
+		pca.end();
+		// the eigenvalues are in descending order: the second one gives the width of the segment
+		const double spread_long = std::sqrt(std::max(0.0, pca.eigen_value(0)));
+		const double spread_wide = std::sqrt(std::max(0.0, pca.eigen_value(1)));
+		if (spread_long <= 0.0 || spread_wide < 1e-3 * spread_long) {
+			LOG(INFO) << "a planar segment is skipped: its " << g->size() << " points lie on a line";
+			continue;
+		}
+
 		plane_segments_.push_back(g);
 		easy3d::Plane3* plane = new easy3d::Plane3(g->plane());
 		supporting_planes_.push_back(plane);
+		plane_ids_[plane] = next_plane_id_++;
 		vertex_group_plane_[g] = plane;
 	}
 }
@@ -314,6 +339,7 @@ easy3d::SurfaceMesh* HypothesisGenerator::construct_bbox_mesh() {
 		easy3d::SurfaceMesh::Face f = mesh->add_face(corners);
 		easy3d::Plane3* plane = new easy3d::Plane3(easy3d::geom::facet_plane(mesh, f));
 		supporting_planes_.push_back(plane);
+		plane_ids_[plane] = next_plane_id_++;
 		face_supporting_plane[f] = plane;
 	}
 
@@ -455,6 +481,8 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 			else {
 				LOG(ERROR) << "fatal error. Check if this is a degenerate case: " << points.size()
 				           << " intersection point(s), the convex hull has " << ch.size() << " point(s)";
+				LOG(ERROR) << "  plane " << *plane << ", segment " << g->label() << " with "
+				           << g->size() << " point(s)";
 				std::cout << "output CH points: " << ch.size() << std::endl;
 				for (std::size_t k = 0; k < ch.size(); ++k) {
 					const easy3d::vec3& p = ch[k];
@@ -813,7 +841,17 @@ void HypothesisGenerator::pairwise_cut(easy3d::SurfaceMesh* mesh)
 		while (!cutting_planes.empty()) {
 			std::set<easy3d::SurfaceMesh::Face> new_faces;			// stores the new faces
 			std::set<easy3d::SurfaceMesh::Face> remained_faces;		// faces that will be cut later
+            // The planes of the set are in the address order, which changes from run to run, so the
+            // plane with the smallest identifier cuts first: the cuts always come in the same order.
             easy3d::Plane3* cutter = *(cutting_planes.begin());
+            std::size_t cutter_id = std::size_t(-1);
+            for (auto p : cutting_planes) {
+                std::map<const easy3d::Plane3*, std::size_t>::const_iterator pos = plane_ids_.find(p);
+                if (pos != plane_ids_.end() && pos->second < cutter_id) {
+                    cutter_id = pos->second;
+                    cutter = p;
+                }
+            }
 			for (std::size_t j = 0; j < faces_to_be_cut.size(); ++j) {
 				easy3d::SurfaceMesh::Face current_face = faces_to_be_cut[j];
 				std::vector<easy3d::SurfaceMesh::Face> tmp = cut(current_face, cutter, mesh);
@@ -1009,6 +1047,9 @@ void HypothesisGenerator::clear() {
 
 	// the intersection database points into the storage released above
 	triplet_intersection_.clear();
+
+	plane_ids_.clear();
+	next_plane_id_ = 0;
 }
 
 

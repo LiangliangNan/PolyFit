@@ -21,6 +21,15 @@ tags are in brackets. This file lists the major changes only: the full history i
   - The four steps follow one rule: a step is enabled only when the result of the step
     before it exists, and a step that runs again deletes the results of the later steps.
   - The comments of the method name the sections and the equations of the paper.
+  - The origin point of a plane was chosen with the signed coefficients of the plane. For a
+    plane with a normal close to an axis, this point was far from the model. The points of the
+    plane then lost their precision, the plane could get no face, and the model had a hole. The
+    origin point now uses the largest coefficient by size.
+  - The cut order of the planes no longer depends on memory addresses, so a reconstruction gives
+    the same result at each run.
+  - A planar segment with fewer than three points, or with all its points on a line, is skipped
+    before the bounding box mesh is built.
+  - The error message of a degenerate case also prints the plane and the segment.
 
 2026-12-09
   - Work on the new code base: the Polygonalizer, and a FaceSelection::optimize() that
