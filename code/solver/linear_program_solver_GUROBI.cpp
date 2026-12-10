@@ -116,9 +116,9 @@ bool LinearProgramSolver::_solve_GUROBI(const LinearProgram* program) {
         switch (status) {
 		case GRB_OPTIMAL: {
 			objective_value_ = model.get(GRB_DoubleAttr_ObjVal);
-			result_.resize(variables.size());
+			result_->resize(variables.size());
 			for (std::size_t i = 0; i < variables.size(); ++i) {
-				result_[i] = X[i].get(GRB_DoubleAttr_X);
+				(*result_)[i] = X[i].get(GRB_DoubleAttr_X);
 			}
 			upload_solution(program);
 			break;

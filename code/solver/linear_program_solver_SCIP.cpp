@@ -149,9 +149,9 @@ bool LinearProgramSolver::_solve_SCIP(const LinearProgram* program) {
 			if (sol) {
 				// If optimal or feasible solution is found.
 				objective_value_ = SCIPgetSolOrigObj(scip, sol);
-				result_.resize(variables.size());
+				result_->resize(variables.size());
 				for (std::size_t i = 0; i < variables.size(); ++i) {
-					result_[i] = SCIPgetSolVal(scip, sol, scip_variables[i]);
+					(*result_)[i] = SCIPgetSolVal(scip, sol, scip_variables[i]);
 				}
 				status = true;
 				upload_solution(program);

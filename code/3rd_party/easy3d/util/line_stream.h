@@ -28,8 +28,10 @@
 #ifndef EASY3D_LINE_STREAM_STREAM_H
 #define EASY3D_LINE_STREAM_STREAM_H
 
+#include <cassert>
 #include <iostream>
 #include <sstream>
+#include <string>
 
 
 

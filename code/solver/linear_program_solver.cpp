@@ -19,6 +19,16 @@
 #include <cmath>
 
 
+LinearProgramSolver::LinearProgramSolver()
+	: result_(new std::vector<double>())
+{}
+
+
+LinearProgramSolver::~LinearProgramSolver() {
+	delete result_;
+}
+
+
 bool LinearProgramSolver::check_program(const LinearProgram* program) const {
 	if (program->objective()->sense() == LinearObjective::UNDEFINED) {
 		std::cerr << "incomplete objective: undefined objective sense." << std::endl;
@@ -43,9 +53,9 @@ void LinearProgramSolver::upload_solution(const LinearProgram* program) {
 	std::vector<Variable*>& variables = const_cast<LinearProgram*>(program)->variables();
 	for (std::size_t i = 0; i < variables.size(); ++i) {
 		Variable* v = variables[i];
-		v->set_solution_value(result_[i]);
+		v->set_solution_value((*result_)[i]);
 		if (v->variable_type() != Variable::CONTINUOUS)
-			result_[i] = static_cast<int>(std::round(result_[i]));
+			(*result_)[i] = static_cast<int>(std::round((*result_)[i]));
 	}
 }
 

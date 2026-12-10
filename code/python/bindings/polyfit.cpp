@@ -22,7 +22,6 @@
 #include <easy3d/core/vertex_group.h>
 #include <easy3d/fileio/point_cloud_io.h>
 #include <easy3d/fileio/surface_mesh_io.h>
-#include <easy3d/util/color.h>
 
 #include <method/face_selection.h>
 #include <method/hypothesis_generator.h>

@@ -12,6 +12,7 @@
 #define EASY3D_ALGO_DELAUNAY_H
 
 #include <cassert>
+#include <vector>
 
 #include <easy3d/core/types.h>
 #include <easy3d/util/logging.h>

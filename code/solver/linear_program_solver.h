@@ -44,12 +44,16 @@ public:
 	/**
 	 * @brief Creates a solver. Nothing is solved before a call to solve().
 	 */
-	LinearProgramSolver() {}
+	LinearProgramSolver();
 
 	/**
 	 * @brief Destroys the solver.
 	 */
-	~LinearProgramSolver() {}
+	~LinearProgramSolver();
+
+	// A copy would share the values of the result: one instance is one solver run.
+	LinearProgramSolver(const LinearProgramSolver&) = delete;
+	LinearProgramSolver& operator=(const LinearProgramSolver&) = delete;
 
 	/**
 	 * @brief Solves the problem.
@@ -69,7 +73,7 @@ public:
 	 *      result belongs to the variable with the same index in the program.
 	 * @return The values. They are valid only if the solver succeeded.
 	 */
-	const std::vector<double>& solution() const { return result_; }
+	const std::vector<double>& solution() const { return *result_; }
 
 	/**
 	 * @brief Returns the value of the objective function found by the solver.
@@ -92,7 +96,9 @@ private:
 //	bool _solve_LPSOLVE(const LinearProgram* program);
 
 private:
-	std::vector<double> result_;
+	// The values are behind a pointer, so that this exported class has no standard container
+	// member. MSVC then does not warn about the DLL interface of the class (C4251).
+	std::vector<double>*	result_;
 	double				objective_value_;
 };
 

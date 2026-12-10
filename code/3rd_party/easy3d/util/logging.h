@@ -30,6 +30,7 @@
 
 #include <iostream>
 #include <sstream>
+#include <streambuf>
 
 // A small replacement of the logging of Easy3D: the messages go to the standard error.
 // The library glog, which Easy3D uses, is not part of this copy.
@@ -63,6 +64,21 @@ namespace easy3d {
         LogSeverity severity_;
         std::ostringstream stream_;
     };
+
+    /**
+     * @brief Adds a message to a log text and to a log file.
+     * @details The text keeps only its last 20000 characters, so that it stays short.
+     * @param text The log text, for example the text of a log panel.
+     * @param log_file The file that gets the same messages.
+     * @param msg The message. It goes to the text and to the file as it is.
+     */
+    inline void append_log(std::string& text, std::ostream& log_file, const std::string& msg) {
+        text += msg;
+        log_file << msg << std::flush;
+        const std::size_t max_length = 20000;
+        if (text.size() > max_length)
+            text = text.substr(text.size() - max_length);
+    }
 
     /**
      * @brief Collects the messages that are written to an output stream.
@@ -100,14 +116,8 @@ namespace easy3d {
         void flush_line() {
             if (line_.empty())
                 return;
-            text_ += line_ + "\n";
-            log_file_ << line_ << "\n" << std::flush;
+            append_log(text_, log_file_, line_ + "\n");
             line_.clear();
-
-            // keep the log short
-            const std::size_t max_length = 20000;
-            if (text_.size() > max_length)
-                text_ = text_.substr(text_.size() - max_length);
             scroll_ = true;
         }
 

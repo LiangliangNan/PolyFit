@@ -19,7 +19,6 @@
 #include <easy3d/core/surface_mesh.h>
 #include <easy3d/fileio/point_cloud_io.h>
 #include <easy3d/fileio/surface_mesh_io.h>
-#include <easy3d/util/color.h>
 
 #include <method/hypothesis_generator.h>
 #include <method/reconstruction.h>

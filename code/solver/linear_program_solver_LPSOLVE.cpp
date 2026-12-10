@@ -169,8 +169,8 @@ bool LinearProgramSolver::_solve_LPSOLVE(const LinearProgram* program) {
 		switch (status) {
 		case 0: {
 			objective_value_ = get_objective(lp);
-			result_.resize(variables.size());
-			get_variables(lp, result_.data());
+			result_->resize(variables.size());
+			get_variables(lp, result_->data());
 			upload_solution(program);
 			break;
 		}

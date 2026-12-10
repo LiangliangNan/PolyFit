@@ -152,16 +152,16 @@ bool LinearProgramSolver::_solve_GLPK(const LinearProgram* program) {
 		case 0: {
 			if (num_integer_variables == 0) { // continuous problem
 				objective_value_ = glp_get_obj_val(lp);
-				result_.resize(variables.size());
+				result_->resize(variables.size());
 				for (std::size_t i = 0; i < variables.size(); ++i) {
-					result_[i] = glp_get_col_prim(lp, i + 1);	 // glpk uses 1-based arrays
+					(*result_)[i] = glp_get_col_prim(lp, i + 1);	 // glpk uses 1-based arrays
 				}
 			}
 			else { // MIP problem
 				objective_value_ = glp_mip_obj_val(lp);
-				result_.resize(variables.size());
+				result_->resize(variables.size());
 				for (std::size_t i = 0; i < variables.size(); ++i) {
-					result_[i] = glp_mip_col_val(lp, i + 1);	 // glpk uses 1-based arrays
+					(*result_)[i] = glp_mip_col_val(lp, i + 1);	 // glpk uses 1-based arrays
 				}
 			}
 			upload_solution(program);

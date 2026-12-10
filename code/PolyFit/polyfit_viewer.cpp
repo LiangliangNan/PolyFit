@@ -19,7 +19,6 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
-#include <map>
 #include <stack>
 
 #include <imgui.h>
@@ -585,12 +584,7 @@ void PolyFitViewer::set_status(const std::string& msg, double seconds) {
 
 
 void PolyFitViewer::add_log(const std::string& msg) {
-    log_text_ += msg;
-    log_file_ << msg << std::flush;
-    // keep the log short
-    const std::size_t max_length = 20000;
-    if (log_text_.size() > max_length)
-        log_text_ = log_text_.substr(log_text_.size() - max_length);
+    easy3d::append_log(log_text_, log_file_, msg);
     log_scroll_to_bottom_ = true;
     update();
 }
