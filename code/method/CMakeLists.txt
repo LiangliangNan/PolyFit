@@ -52,7 +52,11 @@ endif ()
 
 # The base class Model (of PointCloud and SurfaceMesh) is implemented in easy3d_viewer.
 # The alpha shape of a face uses the 2D Delaunay triangulation of easy3d_algo.
-target_link_libraries(${PROJECT_NAME} easy3d_core easy3d_util easy3d_viewer easy3d_algo solver)
+# PRIVATE: the libraries are linked into libmethod, the users of libmethod link what they
+# use themselves. PUBLIC would put the static Easy3D libraries on the link line of every
+# user twice, and the linker warns about the duplicate archives.
+# easy3d_viewer and easy3d_algo bring easy3d_core and easy3d_util along.
+target_link_libraries(${PROJECT_NAME} PRIVATE easy3d_viewer easy3d_algo solver)
 
 # RPATH settings for macOS and Linux
 if (APPLE)

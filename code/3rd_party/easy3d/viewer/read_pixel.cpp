@@ -345,7 +345,7 @@ namespace easy3d {
 			int h = viewport[3];
 
 			char tmp[256];
-			sprintf(tmp, "P6 %i %i %i\n", w, h, 255);
+			snprintf(tmp, sizeof(tmp), "P6 %i %i %i\n", w, h, 255);
 			fwrite(tmp, strlen(tmp), 1, fptr);
 			fwrite(bits.data(), 1, bits.size(), fptr);
 			fclose(fptr);
@@ -370,7 +370,7 @@ namespace easy3d {
 			int h = viewport[3];
 
 			char tmp[256];
-			sprintf(tmp, "P6 %i %i %i\n", w, h, 255);
+			snprintf(tmp, sizeof(tmp), "P6 %i %i %i\n", w, h, 255);
 			fwrite(tmp, strlen(tmp), 1, fptr);
 			fwrite(bits.data(), 1, bits.size(), fptr);
 			fclose(fptr);
@@ -573,7 +573,7 @@ namespace easy3d {
 			int h = viewport[3];
 
 			char tmp[256];
-			sprintf(tmp, "P6 %i %i %i\n", w, h, 255);
+			snprintf(tmp, sizeof(tmp), "P6 %i %i %i\n", w, h, 255);
 			fwrite(tmp, strlen(tmp), 1, fptr);
 
 			// convert the depth values to gray scale values
@@ -605,7 +605,7 @@ namespace easy3d {
 			int h = viewport[3];
 
 			char tmp[256];
-			sprintf(tmp, "P6 %i %i %i\n", w, h, 255);
+			snprintf(tmp, sizeof(tmp), "P6 %i %i %i\n", w, h, 255);
 			fwrite(tmp, strlen(tmp), 1, fptr);
 
 			// convert the depth values to gray scale values

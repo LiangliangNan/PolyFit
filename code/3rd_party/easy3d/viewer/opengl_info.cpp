@@ -27,7 +27,7 @@
 #include <easy3d/viewer/opengl_info.h>
 
 #include <iostream>
-#include <cstdio>	// for vsprintf()
+#include <cstdio>	// for vsnprintf()
 #include <cstdarg>	// for va_start() and va_end()
 #include <string>	// for to_string()
 
@@ -750,7 +750,7 @@ namespace easy3d {
     #ifdef _WIN32
         vsprintf_s(spAux, format.c_str(), args);
     #else
-        vsprintf(spAux, format.c_str(), args);
+        vsnprintf(spAux, sizeof(spAux), format.c_str(), args);
     #endif
         va_end(args);
 

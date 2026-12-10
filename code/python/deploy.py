@@ -46,6 +46,10 @@ def get_dependencies(lib_path):
             if parts:
                 dep_path = parts[0]
                 if not dep_path.startswith("/usr/lib") and not dep_path.startswith("/System/"):
+                    # Gurobi needs a license and its library is signed: it is used from the
+                    # place where it is installed, not copied and re-signed.
+                    if "gurobi" in dep_path.lower():
+                        continue
                     dependencies.append(dep_path)
         return dependencies
 
@@ -100,6 +104,11 @@ def resolve_rpath(lib_path, dep):
             possible_path = os.path.join(rpath, os.path.basename(dep))
             if os.path.exists(possible_path):
                 return possible_path
+
+        # The library may sit next to the one that needs it, e.g. in the destination folder.
+        possible_path = os.path.join(os.path.dirname(lib_path), os.path.basename(dep))
+        if os.path.exists(possible_path):
+            return possible_path
 
         return None  # Not found
 

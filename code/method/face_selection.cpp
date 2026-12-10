@@ -79,6 +79,7 @@ namespace {
         double                      point_num;
         double                      area;
         double                      covered_area;
+        easy3d::vec3                color;      // the color for drawing (zero if the model has none)
         bool                        flip;
     };
 
@@ -88,7 +89,8 @@ namespace {
     // faces next to it. So the mesh is created again, with the same vertices (and the same indices)
     // and the same faces in the same order. The attributes of the faces are set again.
     // The caller must not use the old face handles after this function.
-    bool recreate_faces(easy3d::SurfaceMesh* mesh, std::vector<FaceRecord>& records, bool reverse_all) {
+    bool recreate_faces(easy3d::SurfaceMesh* mesh, std::vector<FaceRecord>& records,
+                        bool reverse_all, bool restore_colors) {
         // the sharp edges, described by the indices of their two vertices
         std::set<std::pair<unsigned int, unsigned int> > sharp_edges;
         auto sharp = mesh->get_halfedge_property<bool>(SHARP_EDGE);
@@ -140,6 +142,11 @@ namespace {
         auto area = mesh->face_property<double>(Method::facet_attrib_facet_area, 0.0);
         auto covered_area = mesh->face_property<double>(Method::facet_attrib_covered_area, 0.0);
 
+        // the colors of the faces are kept, so that the result can be drawn with per-face colors
+        easy3d::SurfaceMesh::FaceProperty<easy3d::vec3> color;
+        if (restore_colors)
+            color = mesh->face_property<easy3d::vec3>("color", easy3d::vec3(0.0f, 0.0f, 0.0f));
+
         bool succeeded = true;
         for (auto& record : records) {
             std::vector<easy3d::SurfaceMesh::Vertex> vertices;
@@ -159,6 +166,8 @@ namespace {
                 point_num[f] = record.point_num;
                 area[f] = record.area;
                 covered_area[f] = record.covered_area;
+                if (color)
+                    color[f] = record.color;
             }
             else {
                 LOG(ERROR) << "failed creating a face of the model";
@@ -601,12 +610,15 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
         const std::vector<double>& X = solver.solution();
 
         // remember the faces (vertices and attributes) before creating the mesh again
+        auto face_color = model_->get_face_property<easy3d::vec3>("color");
+        const bool has_colors = static_cast<bool>(face_color);
         std::vector<FaceRecord> records;
         records.reserve(num_faces);
         for (auto f : model_->faces()) {
             FaceRecord record;
             for (auto v : model_->vertices(f))
                 record.vertices.push_back(v.idx());
+            record.color = has_colors ? face_color[f] : easy3d::vec3(0.0f, 0.0f, 0.0f);
             record.group = facet_attrib_supporting_vertex_group_ ? facet_attrib_supporting_vertex_group_[f] : nullptr;
             record.plane = facet_attrib_supporting_plane_ ? facet_attrib_supporting_plane_[f] : nullptr;
             record.point_num = facet_attrib_supporting_point_num_ ? facet_attrib_supporting_point_num_[f] : 0.0;
@@ -618,7 +630,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
 
         // The faces are created again with their new orientation. The faces of the model must have
         // a consistent orientation: the faces that share an edge are traced in opposite directions.
-        recreate_faces(model_, records, false);
+        recreate_faces(model_, records, false, has_colors);
 
         // try to make sure all normals pointing outward
         easy3d::SurfaceMesh::Vertex top_vertex;
@@ -633,7 +645,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
         if (top_vertex.is_valid()) {
             const easy3d::vec3 normal = vertex_normal(model_, top_vertex);
             if (normal.z < 0)   // reorient the entire model
-                recreate_faces(model_, records, true);
+                recreate_faces(model_, records, true, has_colors);
         }
 
         model_->update_face_normals();

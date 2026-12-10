@@ -739,6 +739,7 @@ std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceM
 		return new_faces;
 
     VertexGroup* g = facet_attrib_supporting_vertex_group_[f];
+    auto face_color = mesh->get_face_property<vec3>("color");
 
 	// split the face by inserting the edge (v0, v1)
 	easy3d::SurfaceMesh::Halfedge h = mesh->insert_edge(h0, h1);
@@ -756,12 +757,16 @@ std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceM
 			if (facet_attrib_supporting_plane_[f1] == nullptr)
 				facet_attrib_supporting_plane_[f1] = facet_attrib_supporting_plane_[f];
 			facet_attrib_supporting_vertex_group_[f1] = g;
+			if (face_color)
+				face_color[f1] = face_color[f];
 			new_faces.push_back(f1);
 		}
 		if (f2.is_valid()) {
 			if (facet_attrib_supporting_plane_[f2] == nullptr)
 				facet_attrib_supporting_plane_[f2] = facet_attrib_supporting_plane_[f];
 			facet_attrib_supporting_vertex_group_[f2] = g;
+			if (face_color)
+				face_color[f2] = face_color[f];
 			new_faces.push_back(f2);
 		}
 	}

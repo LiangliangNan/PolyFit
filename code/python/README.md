@@ -32,6 +32,9 @@ To get started, refer to the [examples](./Examples) directory for code snippets 
 
 **Note**: the Python version used for running your code should match the version used for building the bindings.
 
+**Note**: a build that found Gurobi links it, but the wheel does not contain the Gurobi library: Gurobi needs a license,
+so the wheel uses the Gurobi installation of the machine. Without Gurobi the bindings use SCIP, which is part of the source.
+
 
 ### (Optional) Create distributable installer for PolyFit Python bindings
 
