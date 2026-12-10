@@ -644,7 +644,7 @@ namespace easy3d {
                     if (!boundary_prev.is_valid() || !patch_start.is_valid() || !patch_end.is_valid() ||
                         !boundary_next.is_valid() || !inner_prev.is_valid() || !inner_next.is_valid())
                     {
-                        LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges (" << vertices << "). " << COUNTER;
+                        LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges." << COUNTER;
                         static bool show = true;
                         if (show) {
                             LOG(ERROR) << "\tvertices of the face: ";
@@ -704,7 +704,7 @@ namespace easy3d {
 #ifndef NDEBUG
                         if (!boundary_prev.is_valid() || !outer_next.is_valid())
                         {
-                            LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges (" << vertices << "). " << COUNTER;
+                            LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges." << COUNTER;
                             static bool show = true;
                             if (show) {
                                 LOG(ERROR) << "\tvertices of the face: ";
@@ -723,7 +723,7 @@ namespace easy3d {
 #ifndef NDEBUG
                         if (!outer_prev.is_valid() || !boundary_next.is_valid())
                         {
-                            LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges (" << vertices << "). " << COUNTER;
+                            LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges." << COUNTER;
                             static bool show = true;
                             if (show) {
                                 LOG(ERROR) << "\tvertices of the face: ";
@@ -744,7 +744,7 @@ namespace easy3d {
 #ifndef NDEBUG
                             if (!outer_prev.is_valid() || !outer_next.is_valid())
                             {
-                                LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges (" << vertices << "). " << COUNTER;
+                                LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges." << COUNTER;
                                 static bool show = true;
                                 if (show) {
                                     LOG(ERROR) << "\tvertices of the face: ";
@@ -763,7 +763,7 @@ namespace easy3d {
 #ifndef NDEBUG
                             if (!boundary_prev.is_valid() || !outer_next.is_valid() || !outer_prev.is_valid() || !boundary_next.is_valid())
                             {
-                                LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges (" << vertices << "). " << COUNTER;
+                                LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges." << COUNTER;
                                 static bool show = true;
                                 if (show) {
                                     LOG(ERROR) << "\tvertices of the face: ";
@@ -783,7 +783,7 @@ namespace easy3d {
 #ifndef NDEBUG
                 if (!inner_prev.is_valid() || !inner_next.is_valid())
                 {
-                    LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges (" << vertices << "). " << COUNTER;
+                    LOG_N_TIMES(3, ERROR) << "SurfaceMesh::add_face: complex edges." << COUNTER;
                     static bool show = true;
                     if (show) {
                         LOG(ERROR) << "\tvertices of the face: ";
