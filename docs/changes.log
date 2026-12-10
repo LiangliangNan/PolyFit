@@ -1,0 +1,80 @@
+PolyFit: the history of the major changes
+=========================================
+
+The newest change is at the top. The dates are the dates of the changes, and the release
+tags are in brackets. This file lists the major changes only: the full history is in git.
+
+
+2026-12-10  [version 1.7.0]
+  - New user interface, built on GLFW and ImGui. It has the same toolbar, weight panel,
+    rendering settings, log panel and status bar as the Qt application.
+  - Qt and CGAL are gone. Easy3D gives the point cloud, the surface mesh, the file readers
+    and the window. All the libraries are part of code/3rd_party.
+  - New CMake build. The Easy3D copy is one library, 3rd_easy3d; the libraries are loaded
+    into libmethod, libsolver and the Python module, so every target is position independent.
+  - CI on Windows, Ubuntu 22.04 and macOS 26, with a package for each system. The macOS
+    package runs on Apple Silicon and on Intel Macs (macOS 11 or newer). The Ubuntu rows
+    start on Ubuntu 22.04, Debian 12 and other systems of that age.
+  - code/PolyFit/deploy/package_polyfit.py makes a package that runs without the build
+    tree: an .app bundle and a .dmg on macOS, a folder on Linux and on Windows.
+  - The messages go to the log panel and to the file PolyFit.log next to the program.
+  - The four steps follow one rule: a step is enabled only when the result of the step
+    before it exists, and a step that runs again deletes the results of the later steps.
+  - The comments of the method name the sections and the equations of the paper.
+
+2026-12-09
+  - Work on the new code base: the PlaneMerger, and a FaceSelection::optimize() that
+    returns true or false. The examples show a message and a hint when they fail.
+
+2026-12-04
+  - The candidate faces are saved with the right file name.
+
+2026-11-25 to 2026-12-03
+  - Small fixes and documentation.
+
+2025-04-16
+  - The LICENSE file is always in the package, and a build warning of the wheel is fixed.
+
+2025-04-02 to 2025-04-04
+  - A Python script puts the module and the libraries it needs in the Python package, for
+    macOS, Linux and Windows. The instructions are in the documentation.
+
+2025-03-28  [v1.6.0]
+  - Version 1.6.0. PolyFit also builds without Qt: then it has the command-line examples
+    and the Python bindings only.
+
+2025-01-11 to 2025-01-14
+  - Python bindings (pybind11), the one-shot function reconstruct(), and a simpler API.
+  - All the dependencies move to code/3rd_party, with the 3rd_ prefix.
+  - Wheel (.whl) creation and installation; the CI builds the bindings on Linux.
+
+2024-12-16 to 2024-12-20
+  - The code compiles as C++11 and as C++17. Qt6 works on Linux.
+
+2024-11-19
+  - Tested with CGAL 6.0. The vg format also accepts colors in the range 0 to 255.
+
+2024-02-13
+  - Support for CGAL 5.6, and the candidate faces can be saved as an OBJ file.
+
+2023-10-13 to 2023-10-19
+  - The final model is oriented consistently outwards. Tested with Gurobi 10 on macOS and
+    on Windows.
+
+2022-10-22
+  - An unnecessary dependency is removed.
+
+2021-01-27  [v1.5]
+  - Release v1.5.
+
+2019-11-27  [v1.0 to v1.4]
+  - Releases v1.0 to v1.4: the Qt application, the CMake build, and the GLPK and lp_solve
+    solvers for small problems.
+
+2017-07-28
+  - First release, with the paper: the Qt application, the SCIP and Gurobi solvers, and the
+    command-line examples.
+
+    Liangliang Nan and Peter Wonka.
+    PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+    ICCV 2017.

@@ -36,6 +36,10 @@ dist/PolyFit-macos.app     the bundle (runs from any folder)
 dist/PolyFit-macos.dmg     the disk image, with a link to /Applications
 ```
 
+The CI builds one bundle for Apple Silicon and Intel Macs. To make such a bundle on an
+Apple Silicon Mac, add `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"` to the CMake command.
+Without it the bundle runs on Apple Silicon only.
+
 The script reads the libraries with `otool -L`, copies the ones that are not part of
 macOS into `Contents/Frameworks`, sets the `@rpath` names and the
 `@executable_path/../Frameworks` search path, and signs the result ad hoc. With
@@ -158,7 +162,7 @@ Or make a wheel, so that other machines install it without a build:
 pip install build
 cd build/lib/python
 python -m build
-pip install dist/polyfit-1.6.0-py3-none-any.whl   # use the name of your wheel
+pip install dist/polyfit-1.7.0-py3-none-any.whl   # use the name of your wheel
 ```
 
 Check the installation:

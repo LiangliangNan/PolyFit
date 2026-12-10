@@ -176,6 +176,10 @@ void HypothesisGenerator::refine_planes() {
 
 	Method::report_progress(0.2f);
 
+	// Section 4 of the paper ("Plane refinement"): two segments merge when the angle between
+	// their planes is below 10 degrees and enough points of one segment lie on the plane of the
+	// other. The paper sets this number to min(|s_i|, |s_j|) / 5; this code tests a fifth of the
+	// segment whose plane is used.
 	float theta = 10.0f;				// in degree
 	theta = static_cast<float>(M_PI * theta / 180.0f);	// in radian
 	bool merged = false;
@@ -1077,6 +1081,9 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 
 	easy3d::StopWatch w;
 	LOG(INFO) << "computing point confidences...";
+	// The confidence of a point (Equation 3 of the paper): the eigenvalues of the local
+	// covariance at three neighborhood sizes, and the local density. The average spacing gives
+	// the radius of the α-shape meshes below.
 	double avg_spacing = compute_point_confidences(cloud_, 6, 16, 25);
 	Method::report_progress(0.6f);
 	float radius = static_cast<float>(avg_spacing)* 5.0f;
@@ -1124,6 +1131,8 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 		easy3d::VertexGroup* g = facet_attrib_supporting_vertex_group_[f];
 
 		std::vector<unsigned int> points;
+		// Data fitting (Equation 2 of the paper): the points close to the face. With
+		// use_confidence, each point counts with its own confidence; otherwise it counts as one.
 		double num = facet_points_projected_in(cloud_, g, f, max_dist, points);
 		if (use_confidence)
 			facet_attrib_supporting_point_num[f] = num;
@@ -1132,6 +1141,8 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 
 		facet_attrib_facet_area[f] = face_area;
 
+		// Point coverage (Equation 5 of the paper): the area of the α-shape mesh of the points,
+		// which is the part of the face that the points cover. The radius is r_c = 5 · density.
 		easy3d::SurfaceMesh* alpha_mesh = easy3d::AlphaShapeMesh::apply(cloud_, points, g->plane(), radius);
 		double covered_area = 0;
 		if (alpha_mesh) {

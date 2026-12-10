@@ -27,7 +27,6 @@
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
-#include <easy3d/core/vertex_group.h>
 #include <easy3d/viewer/camera.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/model.h>
@@ -138,13 +137,10 @@ void PolyFitViewer::draw_toolbar() {
 
     toolbar_separator();
 
-    // the steps of the reconstruction
-    const bool has_groups = point_cloud_ && !easy3d::vertex_groups(point_cloud_.get()).empty();
-
-    // Each button is enabled only when the result of the step before it exists, and every step
-    // deletes the results of the steps after it. The steps can take long: they run after the
-    // frame is drawn, so that they can show their progress.
-    if (icons::button("##refine", icon_refine_, "Refine", has_groups))
+    // Each button needs the result of the step before it, and a step that runs again deletes the
+    // results of the steps after it. The steps can take long: they run after the frame is drawn,
+    // so that they can show their progress.
+    if (icons::button("##refine", icon_refine_, "Refine", point_cloud_ != nullptr))
         pending_action_ = [this] { refine_planes(); };
 
     ImGui::SameLine();

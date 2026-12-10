@@ -29,6 +29,14 @@
 #include <vector>
 
 
+/**
+ * @brief Generates the candidate faces of a point cloud (Section 4 of the PolyFit paper).
+ * @details The class refines the supporting planes of the planar segments (Section 4, "Plane
+ *      refinement") and intersects the refined planes pairwise (Section 4, "Pairwise
+ *      intersecting"). It also computes the confidences that the face selection needs
+ *      (Section 5.1). The method is described in "PolyFit: Polygonal Surface Reconstruction
+ *      from Point Clouds", Liangliang Nan and Peter Wonka, ICCV 2017.
+ */
 class METHOD_API HypothesisGenerator
 {
 public:
@@ -53,19 +61,30 @@ public:
 	/**
 	 * @brief Refines the plane of each vertex group, and then tries to merge the groups that
 	 *      lie on the same plane.
+	 * @details This is the plane refinement of Section 4 of the paper. Two segments merge when
+	 *      the angle between their planes is below 10 degrees and more than
+	 *      min(|s_i|, |s_j|) / 5 points lie on both planes. The merged segment gets a plane
+	 *      fitted by PCA. The process repeats until no pair merges.
 	 */
 	void refine_planes();
 
 	/**
 	 * @brief Generates the candidate faces: the facets of the arrangement of the planes.
 	 * @details The planes are the ones of the vertex groups and the six faces of the bounding
-	 *      box. Each facet of the arrangement is a candidate face.
+	 *      box. Each facet of the arrangement is a candidate face. This is the pairwise
+	 *      intersecting of Section 4 of the paper: the planes are cropped by the bounding box of
+	 *      the point cloud and cut pairwise, which keeps the incidence information. An edge of
+	 *      the result joins four candidate faces or is a boundary.
 	 * @return The new candidate mesh, which the caller owns.
 	 */
 	easy3d::SurfaceMesh* generate();
 
 	/**
 	 * @brief Computes the confidence of the candidate faces and stores it in the mesh.
+	 * @details Two terms of Section 5.1 of the paper are stored per face: the number of points
+	 *      that support the face, which gives the data fitting term (Equations 1 and 2), and the
+	 *      area covered by the α-shape mesh of these points, which gives the point coverage term
+	 *      (Equation 5). The confidence of a point comes from Equation 3.
 	 * @param mesh The candidate mesh, e.g. the result of generate().
 	 * @param use_confidence If true, the confidence of a point gives its weight in the data
 	 *      fitting term; if false, all the points have the same weight.

@@ -37,6 +37,9 @@
  * @param data_fitting weight for data fitting term
  * @param model_coverage weight for model coverage term
  * @param model_complexity weight for model complexity term
+ * @note Section 6 of the paper uses λ_f = 0.46, λ_c = 0.27 and λ_m = 0.27. The defaults here
+ *      are 0.43, 0.27 and 0.30; the paper notes that weights in a wide range give the same
+ *      results.
  */
 METHOD_API easy3d::SurfaceMesh* reconstruct(
         easy3d::PointCloud *point_cloud,         // input point cloud

@@ -10,7 +10,7 @@ https://github.com/LiangliangNan/PolyFit
 Prebuilt Python bindings are available for download on the [Releases](https://github.com/LiangliangNan/PolyFit/releases) page.
 Simply Download the appropriate wheel file for your platform and Python version, and install it using `pip`:
 ```bash
-pip install polyfit-1.6.0-py3-none-any.whl # <-- Use your actual wheel file name
+pip install polyfit-1.7.0-py3-none-any.whl # <-- Use your actual wheel file name
 ```
 
 #### Build from source
@@ -55,7 +55,7 @@ Follow these steps to create and install the wheel file (after you have successf
 
 You can then find the generated wheel file in the `dist` directory. Users can use this wheel file to install PolyFit Python bindings without needing to build from source:
 
-`pip install dist/polyfit-1.6.0-py3-none-any.whl` # <-- Use your actual wheel file name
+`pip install dist/polyfit-1.7.0-py3-none-any.whl` # <-- Use your actual wheel file name
 
 You can verify the installation by running the following command:
 

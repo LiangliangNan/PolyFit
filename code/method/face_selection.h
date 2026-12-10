@@ -38,8 +38,11 @@ class HypothesisGenerator;
 /**
  * @brief Selects the faces of the candidate model that form the output surface.
  * @details The class formulates the selection as a binary linear program and solves it. The
- *      objective has three terms: the data fitting, the model coverage and the model
- *      complexity. One variable per candidate face tells if the face is selected.
+ *      objective has three terms: the data fitting (Equations 1 and 2 of the paper), the model
+ *      coverage (Equation 5) and the model complexity (Equation 4). One variable per candidate
+ *      face tells if the face is selected. The program is Equation 6 of the paper, and its
+ *      hard constraints make the result manifold and watertight: each edge of the model joins
+ *      two selected faces, or no face.
  */
 class METHOD_API FaceSelection
 {
@@ -58,6 +61,8 @@ public:
 
 	/**
 	 * @brief Selects the faces and writes the result into the model.
+	 * @details It minimizes λ_f·E_f + λ_m·E_m + λ_c·E_c (Equation 6 of the paper) and then
+	 *      deletes the faces that are not selected. The remaining model has no boundary.
 	 * @param generator The generator that produced the candidate faces. It gives the adjacency
 	 *      of the faces and the point confidences.
 	 * @param solver_name The solver for the linear program.

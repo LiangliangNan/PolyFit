@@ -64,16 +64,20 @@ namespace Method {
 
 	//________________ names of the facet attributes ____________________
 
-	/** @brief The name of the facet attribute that holds the vertex group of a facet. */
+	/** @brief The name of the facet attribute that holds the vertex group of a facet (the planar
+	 *      segment s_i of the paper that the facet lies on). */
 	extern METHOD_API std::string facet_attrib_supporting_vertex_group;
 
-	/** @brief The name of the facet attribute that holds the number of points of a facet. */
+	/** @brief The name of the facet attribute that holds the number of points of a facet. This is
+	 *      support(f) of Equation 2 in the paper. */
 	extern METHOD_API std::string facet_attrib_supporting_point_num;
 
-	/** @brief The name of the facet attribute that holds the area of a facet. */
+	/** @brief The name of the facet attribute that holds the area of a facet. This is area(f) of
+	 *      Equation 5 in the paper. */
 	extern METHOD_API std::string facet_attrib_facet_area;
 
-	/** @brief The name of the facet attribute that holds the covered area of a facet. */
+	/** @brief The name of the facet attribute that holds the covered area of a facet. This is the
+	 *      area of the α-shape mesh of the facet, area(Mα), in Equation 5 of the paper. */
 	extern METHOD_API std::string facet_attrib_covered_area;
 
 }

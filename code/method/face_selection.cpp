@@ -282,6 +282,10 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 		}
 	}
 
+	// The objective of Equation 6 of the paper: λ_f·E_f + λ_m·E_m + λ_c·E_c, where
+	//   E_f is the data fitting (Equations 1 and 2): one coefficient per face,
+	//   E_m is the model complexity (Equation 4): one coefficient per intersecting edge,
+	//   E_c is the point coverage (Equation 5): one coefficient per face.
 	//double coeff_data_fitting = data_fitting / total_points;
 	//double coeff_coverage = model_coverage / bbox_area(model_);
 	//double coeff_complexity = model_complexity / double(fans.size());
@@ -344,7 +348,8 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 
 	//////////////////////////////////////////////////////////////////////////
 
-	// Add constraints: the number of faces associated with an edge must be either 2 or 0
+	// Add constraints (Equation 6 of the paper): the number of faces associated with an edge must
+	// be either 2 or 0, so the selected faces form a manifold surface without boundary
 	std::size_t var_edge_used_idx = 0;
 	for (std::size_t i = 0; i < adjacency.size(); ++i) {
 		LinearConstraint* c = program_.create_constraint(LinearConstraint::FIXED, 0.0, 0.0);

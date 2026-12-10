@@ -30,7 +30,7 @@ easy3d::SurfaceMesh* reconstruct(
         float model_complexity                  // weight for model complexity term
 )
 {
-    // step 1: refine planes
+    // step 1: refine planes (Section 4 of the paper, "Plane refinement")
     const std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(point_cloud);
     if (groups.empty()) {
         std::cerr << "planar segments do not exist" << std::endl;
@@ -39,15 +39,16 @@ easy3d::SurfaceMesh* reconstruct(
     HypothesisGenerator hypothesis(point_cloud);
     hypothesis.refine_planes();
 
-    // step 2: generate face hypothesis
+    // step 2: generate face hypothesis (Section 4 of the paper, "Pairwise intersecting")
     easy3d::SurfaceMesh* mesh = hypothesis.generate();
     if (!mesh) {
         std::cerr << "failed generating candidate faces. Please check if the input point cloud has good planar segments" << std::endl;
         return nullptr;
     }
+    // the data fitting and the point coverage of Section 5.1 (Equations 1, 2 and 5)
     hypothesis.compute_confidences(mesh, false);
 
-    // step 3: face selection
+    // step 3: face selection (Section 5.2 of the paper, the binary program of Equation 6)
     FaceSelection selector(point_cloud, mesh);
     selector.optimize(&hypothesis, solver, data_fitting, model_coverage, model_complexity);
 
