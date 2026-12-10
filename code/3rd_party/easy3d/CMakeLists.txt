@@ -79,6 +79,7 @@ set(EASY3D_ALGO_SOURCES
         ${EASY3D_DIR}/algo/delaunay_2d.cpp
         ${EASY3D_DIR}/algo/kdtree/kdTree.cpp
         ${EASY3D_DIR}/algo/kdtree_search.cpp
+        ${EASY3D_DIR}/algo/surface_mesh_stitching.cpp
         )
 
 # The dialogs are implemented once per platform.

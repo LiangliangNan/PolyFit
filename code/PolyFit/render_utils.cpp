@@ -246,10 +246,10 @@ namespace render_utils {
             const easy3d::SurfaceMesh::Halfedge h0 = mesh->halfedge(e, 0);
             const easy3d::SurfaceMesh::Halfedge h1 = mesh->halfedge(e, 1);
             const bool sharp = edge_is_sharp && (edge_is_sharp[h0] || edge_is_sharp[h1]);
-            const bool border = mesh->is_boundary(h0) || mesh->is_boundary(h1);
+            const bool border = mesh->is_border(h0) || mesh->is_border(h1);
             if (sharp || border) {
-                edge_points.push_back(mesh->position(mesh->from_vertex(h0)));
-                edge_points.push_back(mesh->position(mesh->to_vertex(h0)));
+                edge_points.push_back(mesh->position(mesh->source(h0)));
+                edge_points.push_back(mesh->position(mesh->target(h0)));
             }
         }
         if (!edge_points.empty()) {

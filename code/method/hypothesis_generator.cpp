@@ -346,7 +346,7 @@ easy3d::SurfaceMesh* HypothesisGenerator::construct_bbox_mesh() {
 	// assign the original planes for each edge
 	for (auto it : mesh->halfedges()) {
 		easy3d::Plane3* plane1 = face_supporting_plane[mesh->face(it)];
-		easy3d::Plane3* plane2 = face_supporting_plane[mesh->face(mesh->opposite_halfedge(it))];
+		easy3d::Plane3* plane2 = face_supporting_plane[mesh->face(mesh->opposite(it))];
 		edge_source_planes[it].insert(plane1);
 		edge_source_planes[it].insert(plane2);
 	}
@@ -391,8 +391,8 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 		std::vector< std::set<easy3d::Plane3*> > point_source_planes;
 		for (auto it : bbox_mesh->edges()) {
 			const easy3d::SurfaceMesh::Halfedge h = bbox_mesh->halfedge(it, 0);
-			const easy3d::SurfaceMesh::Vertex sv = bbox_mesh->from_vertex(h);
-			const easy3d::SurfaceMesh::Vertex tv = bbox_mesh->to_vertex(h);
+			const easy3d::SurfaceMesh::Vertex sv = bbox_mesh->source(h);
+			const easy3d::SurfaceMesh::Vertex tv = bbox_mesh->target(h);
 			const easy3d::vec3& s = bbox_mesh->position(sv);
 			const easy3d::vec3& t = bbox_mesh->position(tv);
 			const int ss = plane->orient(s);
@@ -464,8 +464,8 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 
 						for (auto fc : bbox_mesh->faces()) {
 							easy3d::Plane3* bbox_plane = bbox_mesh_face_supporting_plane[fc];
-							if ((bbox_plane->squared_ditance(mesh->position(mesh->to_vertex(h))) < 1e-6f) &&
-								(bbox_plane->squared_ditance(mesh->position(mesh->from_vertex(h))) < 1e-6f)) {
+							if ((bbox_plane->squared_ditance(mesh->position(mesh->target(h))) < 1e-6f) &&
+								(bbox_plane->squared_ditance(mesh->position(mesh->source(h))) < 1e-6f)) {
 								edge_source_planes[h].insert(bbox_plane);
 								break;
 							}
@@ -497,8 +497,8 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 
 	for (auto it : mesh->halfedges()) {
 		const std::set<easy3d::Plane3*>& tmp = edge_source_planes[it];
-		if (tmp.size() == 2 && edge_source_planes[mesh->opposite_halfedge(it)].size() != 2)
-			edge_source_planes[mesh->opposite_halfedge(it)] = tmp;
+		if (tmp.size() == 2 && edge_source_planes[mesh->opposite(it)].size() != 2)
+			edge_source_planes[mesh->opposite(it)] = tmp;
 	}
 
 	check_source_planes(bbox_mesh);
@@ -551,8 +551,8 @@ void HypothesisGenerator::compute_intersections(
     assert(mesh != nullptr);
 
     for (auto h : mesh->halfedges(f)) {
-        const easy3d::SurfaceMesh::Vertex sv = mesh->from_vertex(h);
-        const easy3d::SurfaceMesh::Vertex tv = mesh->to_vertex(h);
+        const easy3d::SurfaceMesh::Vertex sv = mesh->source(h);
+        const easy3d::SurfaceMesh::Vertex tv = mesh->target(h);
         const easy3d::vec3& s = mesh->position(sv);
         const easy3d::vec3& t = mesh->position(tv);
 
@@ -640,7 +640,7 @@ easy3d::SurfaceMesh::Vertex HypothesisGenerator::split_edge(const Intersection& 
 	// each face, which is not what this algorithm expects.)
 	const easy3d::SurfaceMesh::Vertex v = mesh->add_vertex(ep.pos);
 	const easy3d::SurfaceMesh::Halfedge o1 = mesh->insert_vertex(ep.edge, v);
-	const easy3d::SurfaceMesh::Halfedge h1 = mesh->opposite_halfedge(o1);
+	const easy3d::SurfaceMesh::Halfedge h1 = mesh->opposite(o1);
 
 	// All four halfedges of the two halves of the split edge must carry the source planes:
 	// 'ep.edge' keeps its entry and now points to v, and the opposite halfedge of the two halves
@@ -648,7 +648,7 @@ easy3d::SurfaceMesh::Vertex HypothesisGenerator::split_edge(const Intersection& 
 	// comes from two planes, and uses the plane triplet to compute intersection points.
 	edge_source_planes_[h1] = sfs;
 	edge_source_planes_[o1] = sfs;
-	edge_source_planes_[mesh->opposite_halfedge(ep.edge)] = sfs;
+	edge_source_planes_[mesh->opposite(ep.edge)] = sfs;
 
     vertex_source_planes_[v] = sfs;
     vertex_source_planes_[v].insert(cutter);
@@ -676,8 +676,8 @@ std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceM
                                   << " (" << mesh->position(v.vtx) << ")" << std::endl;
             else if (v.type == Intersection::NEW_VERTEX)
                 std::cerr << "\t" << i << ": plane intersects an edge at (" << v.pos << "). Source: "
-                                  << mesh->position(mesh->from_vertex(v.edge))
-                                  << ". Target: " << mesh->position(mesh->to_vertex(v.edge))
+                                  << mesh->position(mesh->source(v.edge))
+                                  << ". Target: " << mesh->position(mesh->target(v.edge))
                                   << std::endl;
         }
 #else
@@ -757,9 +757,9 @@ std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceM
 	easy3d::SurfaceMesh::Halfedge h0;
 	easy3d::SurfaceMesh::Halfedge h1;
 	for (auto h : mesh->halfedges(f)) {
-		if (mesh->to_vertex(h) == v0)
+		if (mesh->target(h) == v0)
 			h0 = h;
-		else if (mesh->to_vertex(h) == v1)
+		else if (mesh->target(h) == v1)
 			h1 = h;
 	}
 
@@ -778,11 +778,11 @@ std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceM
 	if (h.is_valid()) {
 		edge_source_planes_[h].insert(facet_attrib_supporting_plane_[f]);
 		edge_source_planes_[h].insert(cutter);
-		edge_source_planes_[mesh->opposite_halfedge(h)].insert(facet_attrib_supporting_plane_[f]);
-		edge_source_planes_[mesh->opposite_halfedge(h)].insert(cutter);
+		edge_source_planes_[mesh->opposite(h)].insert(facet_attrib_supporting_plane_[f]);
+		edge_source_planes_[mesh->opposite(h)].insert(cutter);
 
 		easy3d::SurfaceMesh::Face f1 = mesh->face(h);
-		easy3d::SurfaceMesh::Face f2 = mesh->face(mesh->opposite_halfedge(h));
+		easy3d::SurfaceMesh::Face f2 = mesh->face(mesh->opposite(h));
 
 		// easy3d does not copy the face attributes: the new face lies on the same plane as 'f'
 		if (f1.is_valid()) {
@@ -929,7 +929,7 @@ void HypothesisGenerator::remove_degenerated_facets(easy3d::SurfaceMesh* mesh) {
 		degenerated_facet_found = false;
 		for (auto e : mesh->edges()) {
 			const easy3d::SurfaceMesh::Halfedge h = mesh->halfedge(e, 0);
-			double sd = easy3d::geom::distance2(mesh->position(mesh->from_vertex(h)), mesh->position(mesh->to_vertex(h)));
+			double sd = easy3d::geom::distance2(mesh->position(mesh->source(h)), mesh->position(mesh->target(h)));
 			if (sd < Method::snap_sqr_distance_threshold) {
 				// An edge that cannot be collapsed is left as it is: a new pass would find it
 				// again and again.
@@ -1164,7 +1164,7 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 		if (face_area < 1e-16) {
 			LOG(ERROR) << "degenerate facet with area: " << face_area;
 			for (auto h : mesh->halfedges(f)) {
-				LOG(ERROR) << mesh->position(mesh->to_vertex(h));
+				LOG(ERROR) << mesh->position(mesh->target(h));
 			}
 			LOG(ERROR) << "";
 			continue;
@@ -1272,8 +1272,8 @@ HypothesisGenerator::Adjacency HypothesisGenerator::extract_adjacency(easy3d::Su
 		if (!mesh->face(h).is_valid())
 			continue;
 
-		easy3d::SurfaceMesh::Vertex sd = mesh->from_vertex(h);
-		easy3d::SurfaceMesh::Vertex td = mesh->to_vertex(h);
+		easy3d::SurfaceMesh::Vertex sd = mesh->source(h);
+		easy3d::SurfaceMesh::Vertex td = mesh->target(h);
 
 		std::set<easy3d::Plane3*>& set_s = vertex_source_planes_[sd];
 		std::set<easy3d::Plane3*>& set_t = vertex_source_planes_[td];

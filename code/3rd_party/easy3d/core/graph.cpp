@@ -24,13 +24,9 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  \endcond */
 
-
 #include <easy3d/core/graph.h>
 
 #include <algorithm>
-#include <cassert>
-#include <cmath>
-#include <iostream>
 
 
 namespace easy3d {
@@ -50,14 +46,6 @@ namespace easy3d {
 
         deleted_vertices_ = deleted_edges_ = 0;
         garbage_ = false;
-    }
-
-
-    //-----------------------------------------------------------------------------
-
-
-    Graph::~Graph()
-    {
     }
 
 
@@ -109,7 +97,7 @@ namespace easy3d {
             vdeleted_ = add_vertex_property<bool>("v:deleted", false);
             edeleted_ = add_edge_property<bool>("e:deleted", false);
 
-            // copy properties from other mesh
+            // copy properties from other graph
             vconn_.array()     = rhs.vconn_.array();
             econn_.array()     = rhs.econn_.array();
             vpoint_.array()    = rhs.vpoint_.array();
@@ -136,30 +124,26 @@ namespace easy3d {
 
     void Graph::clear()
     {
+        //---- clear without removing properties
+
         vprops_.resize(0);
         eprops_.resize(0);
         mprops_.resize(0);
 
-        free_memory();
-
-        // A graph owns exactly one model-property slot (see the constructor), which
-        // was removed by the resize above. Restore it so that model properties can
-        // still be accessed/added on the cleared graph.
-        mprops_.resize(1);
+        vprops_.shrink_to_fit();
+        eprops_.shrink_to_fit();
+        mprops_.shrink_to_fit();
 
         deleted_vertices_ = deleted_edges_ = 0;
         garbage_ = false;
-    }
 
+        //---- keep the standard properties and remove all the other properties
 
-    //-----------------------------------------------------------------------------
+        vprops_.resize_property_array(3);   // "v:connectivity", "v:point", "v:deleted"
+        eprops_.resize_property_array(2);   // "e:connectivity", "e:deleted"
 
-
-    void Graph::free_memory()
-    {
-        vprops_.free_memory();
-        eprops_.free_memory();
-        mprops_.free_memory();
+        mprops_.clear();
+        mprops_.resize(1);
     }
 
 
@@ -177,24 +161,33 @@ namespace easy3d {
     //-----------------------------------------------------------------------------
 
 
-    void Graph::property_stats() const
+    void Graph::property_stats(std::ostream& output) const
     {
         std::vector<std::string> props;
 
-        std::cout << "vertex properties:\n";
-        props = vertex_properties();
-        for (unsigned int i=0; i<props.size(); ++i)
-            std::cout << "\t" << props[i] << std::endl;
-
-        std::cout << "edge properties:\n";
-        props = edge_properties();
-        for (unsigned int i=0; i<props.size(); ++i)
-            std::cout << "\t" << props[i] << std::endl;
-
-        std::cout << "model properties:\n";
         props = model_properties();
-        for (unsigned int i = 0; i < props.size(); ++i)
-            std::cout << "\t" << props[i] << std::endl;
+        if (!props.empty())
+        {
+            output << "\tmodel properties:\n";
+            for (const auto& p : props)
+                output << "\t\t" << p << std::endl;
+        }
+
+		props = vertex_properties();
+		if (!props.empty())
+		{
+            output << "\tvertex properties:\n";
+            for (const auto& p : props)
+                output << "\t\t" << p << std::endl;
+		}
+
+        props = edge_properties();
+		if (!props.empty())
+		{
+            output << "\tedge properties:\n";
+            for (const auto& p : props)
+                output << "\t\t" << p << std::endl;
+		}
     }
 
 
@@ -209,30 +202,30 @@ namespace easy3d {
     }
 
 
-    Graph::Edge Graph::add_edge(const Vertex& start, const Vertex& end) {
-        if (!is_valid(start) || !is_valid(end) || is_deleted(start) || is_deleted(end)) {
-            std::cerr << "[Graph] cannot connect an invalid or deleted vertex ["
-                      << start << ", " << end << "]" << std::endl;
+    Graph::Edge Graph::add_edge(const Vertex& v1, const Vertex& v2) {
+        if (!is_valid(v1) || !is_valid(v2) || is_deleted(v1) || is_deleted(v2)) {
+            LOG(WARNING) << "cannot connect an invalid or deleted vertex [" << v1 << ", " << v2 << "]";
             return Edge();
         }
 
-        // A self-loop cannot be represented: the circulators and find_edge() assume
-        // that the two endpoints of an edge are different vertices.
-        if (start == end) {
-            std::cerr << "[Graph] cannot add a self-loop on vertex [" << start << "]" << std::endl;
+        // a self-loop cannot be represented: the circulators and find_edge() assume the two
+        // endpoints of an edge are different vertices.
+        if (v1 == v2) {
+            LOG(WARNING) << "cannot add a self-loop on vertex [" << v1 << "]";
             return Edge();
         }
 
-        // Keep the graph simple: an edge is uniquely identified by its endpoints.
-        Edge e = find_edge(start, end);
-        if (e.is_valid())
+        auto e = find_edge(v1, v2);
+        if (e.is_valid()) {
+            LOG(WARNING) << "edge already exists [" << v1 << ", " << v2 << "]";
             return e;
+        }
 
         e = new_edge();
-        econn_[e].source_ = start;
-        econn_[e].target_ = end;
-        vconn_[start].edges_.push_back(e);
-        vconn_[end].edges_.push_back(e);
+        econn_[e].source_ = v1;
+        econn_[e].target_ = v2;
+        vconn_[v1].edges_.push_back(e);
+        vconn_[v2].edges_.push_back(e);
         return e;
     }
 
@@ -240,13 +233,13 @@ namespace easy3d {
     //-----------------------------------------------------------------------------
 
 
-    Graph::Edge Graph::find_edge(Vertex start, Vertex end) const
+    Graph::Edge Graph::find_edge(Vertex v1, Vertex v2) const
     {
-        if (!is_valid(start) || !is_valid(end))
+        if (!is_valid(v1) || !is_valid(v2))
             return Edge();
 
-        for (auto e : edges(start)) {
-            if (from_vertex(e) == end || to_vertex(e) == end)
+        for (auto e : edges(v1)) {
+            if (vertex(e, 0) == v2 || vertex(e, 1) == v2)
                 return e;
         }
 
@@ -267,7 +260,7 @@ namespace easy3d {
 
     float Graph::edge_length(Edge e) const
     {
-        return norm(vpoint_[from_vertex(e)] - vpoint_[to_vertex(e)]);
+        return norm(vpoint_[vertex(e, 0)] - vpoint_[vertex(e, 1)]);
     }
 
 
@@ -278,10 +271,10 @@ namespace easy3d {
         if (!is_valid(v) || vdeleted_[v])
             return;
 
-        // The incident edges cannot survive their vertex. Copy the adjacency list
-        // first, because delete_edge() modifies it while we iterate.
-        const std::vector<Edge> incident_edges = vconn_[v].edges_;
-        for (auto e : incident_edges)
+        // the incident edges cannot survive their vertex: note that the connectivity is
+        // copied because delete_edge() removes the edge from the adjacency list.
+        const std::vector<Edge> incident = vconn_[v].edges_;
+        for (auto e : incident)
             delete_edge(e);
 
         vdeleted_[v] = true;
@@ -298,14 +291,12 @@ namespace easy3d {
         if (!is_valid(e) || edeleted_[e])
             return;
 
-        // Unlink the edge from the adjacency lists of its endpoints. The graph
-        // circulators iterate these lists directly and do not skip deleted edges,
-        // so the edge must be removed from them immediately.
+        // unlink the edge from the adjacency lists of its endpoints: unlike the mesh
+        // halfedges, the graph circulators iterate over these lists directly and do not
+        // skip deleted edges.
         for (unsigned int i = 0; i < 2; ++i) {
-            const Vertex v = (i == 0) ? from_vertex(e) : to_vertex(e);
-            std::vector<Edge>& incident_edges = vconn_[v].edges_;
-            incident_edges.erase(std::remove(incident_edges.begin(), incident_edges.end(), e),
-                                 incident_edges.end());
+            auto& edges = vconn_[vertex(e, i)].edges_;
+            edges.erase(std::remove(edges.begin(), edges.end(), e), edges.end());
         }
 
         edeleted_[e] = true;
@@ -316,7 +307,7 @@ namespace easy3d {
 
     //-----------------------------------------------------------------------------
 
-    void Graph::garbage_collection()
+    void Graph::collect_garbage()
     {
         if (!garbage_)
             return;
@@ -324,18 +315,17 @@ namespace easy3d {
         const int nV = static_cast<int>(vertices_size());
         const int nE = static_cast<int>(edges_size());
 
-        // Set up handle mappings. Because the maps are ordinary properties, swapping
-        // two elements of the property containers also swaps their mapping entries;
-        // since the compaction is a sequence of transpositions, vmap/emap end up
-        // mapping an old index to the new (compacted) index.
-        VertexProperty<Vertex> vmap = add_vertex_property<Vertex>("v:garbage-collection");
-        EdgeProperty<Edge>     emap = add_edge_property<Edge>("e:garbage-collection");
+        // setup handle mapping: because the mapping is a property, compacting an element
+        // moves its entry along and the entries of the live elements end up being the
+        // handles they get in the compacted graph.
+        auto vmap = add_vertex_property<Vertex>("v:garbage-collection");
+        auto emap = add_edge_property<Edge>("e:garbage-collection");
         for (int i = 0; i < nV; ++i)
             vmap[Vertex(i)] = Vertex(i);
         for (int i = 0; i < nE; ++i)
             emap[Edge(i)] = Edge(i);
 
-        // Compact deleted vertices towards the end.
+        // remove deleted vertices
         int new_nv = nV;
         if (nV > 0)
         {
@@ -357,7 +347,7 @@ namespace easy3d {
             new_nv = vdeleted_[Vertex(i0)] ? i0 : i0 + 1;
         }
 
-        // Compact deleted edges towards the end.
+        // remove deleted edges
         int new_ne = nE;
         if (nE > 0)
         {
@@ -379,12 +369,14 @@ namespace easy3d {
             new_ne = edeleted_[Edge(i0)] ? i0 : i0 + 1;
         }
 
-        // The connectivity stores handles, so remap it to the compacted indices.
+        // the connectivity stores handles, so it has to be remapped: the adjacency lists
+        // reference edges and the edge endpoints reference vertices
         for (int i = 0; i < new_ne; ++i) {
-            EdgeConnectivity& conn = econn_[Edge(i)];
+            auto& conn = econn_[Edge(i)];
             conn.source_ = vmap[conn.source_];
             conn.target_ = vmap[conn.target_];
         }
+
         for (int i = 0; i < new_nv; ++i) {
             for (auto& e : vconn_[Vertex(i)].edges_)
                 e = emap[e];
@@ -397,27 +389,12 @@ namespace easy3d {
         // finally resize arrays
         vprops_.resize(new_nv);
         eprops_.resize(new_ne);
-        vprops_.free_memory();
-        eprops_.free_memory();
+        vprops_.shrink_to_fit();
+        eprops_.shrink_to_fit();
 
         deleted_vertices_ = deleted_edges_ = 0;
         garbage_ = false;
     }
-
-
-//    std::vector<Graph::Vertex> Graph::vertices(Vertex v) const {
-//        assert(v.is_valid());
-//        std::vector<Graph::Vertex> result;
-//        for (auto e : edges(v)) {
-//            Vertex another = from_vertex(e);
-//            if (another != v)
-//                result.push_back(another);
-//            else
-//                result.push_back(to_vertex(e));
-//        }
-
-//        return result;
-//    }
 
 
 } // namespace easy3d

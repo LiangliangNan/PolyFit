@@ -1025,15 +1025,15 @@ namespace easy3d {
                 for (auto f : mesh->faces()) {
                     // we assume convex polygonal faces and we render in triangles
                     SurfaceMesh::Halfedge start = mesh->halfedge(f);
-                    SurfaceMesh::Halfedge cur = mesh->next_halfedge(mesh->next_halfedge(start));
-                    SurfaceMesh::Vertex va = mesh->to_vertex(start);
+                    SurfaceMesh::Halfedge cur = mesh->next(mesh->next(start));
+                    SurfaceMesh::Vertex va = mesh->target(start);
                     while (cur != start) {
-                        SurfaceMesh::Vertex vb = mesh->from_vertex(cur);
-                        SurfaceMesh::Vertex vc = mesh->to_vertex(cur);
+                        SurfaceMesh::Vertex vb = mesh->source(cur);
+                        SurfaceMesh::Vertex vc = mesh->target(cur);
                         indices.push_back(static_cast<unsigned int>(va.idx()));
                         indices.push_back(static_cast<unsigned int>(vb.idx()));
                         indices.push_back(static_cast<unsigned int>(vc.idx()));
-                        cur = mesh->next_halfedge(cur);
+                        cur = mesh->next(cur);
                     }
                 }
                 surface->update_index_buffer(indices);
@@ -1046,12 +1046,12 @@ namespace easy3d {
                 for (auto f : mesh->faces()) {
                     // we assume convex polygonal faces and we render in triangles
                     SurfaceMesh::Halfedge start = mesh->halfedge(f);
-                    SurfaceMesh::Halfedge cur = mesh->next_halfedge(mesh->next_halfedge(start));
-                    SurfaceMesh::Vertex va = mesh->to_vertex(start);
+                    SurfaceMesh::Halfedge cur = mesh->next(mesh->next(start));
+                    SurfaceMesh::Vertex va = mesh->target(start);
                     const vec3& pa = points[va];
                     while (cur != start) {
-                        SurfaceMesh::Vertex vb = mesh->from_vertex(cur);
-                        SurfaceMesh::Vertex vc = mesh->to_vertex(cur);
+                        SurfaceMesh::Vertex vb = mesh->source(cur);
+                        SurfaceMesh::Vertex vc = mesh->target(cur);
                         const vec3& pb = points[vb];
                         const vec3& pc = points[vc];
                         vertices.push_back(pa);
@@ -1066,7 +1066,7 @@ namespace easy3d {
                             vertex_colors.push_back(colors[vb]);
                             vertex_colors.push_back(colors[vc]);
                         }
-                        cur = mesh->next_halfedge(cur);
+                        cur = mesh->next(cur);
                     }
                 }
                 surface->update_vertex_buffer(vertices);
@@ -1093,12 +1093,12 @@ namespace easy3d {
                     const vec3& c = colors[f];
                     // we assume convex polygonal faces and we render in triangles
                     SurfaceMesh::Halfedge start = model->halfedge(f);
-                    SurfaceMesh::Halfedge cur = model->next_halfedge(model->next_halfedge(start));
-                    SurfaceMesh::Vertex va = model->to_vertex(start);
+                    SurfaceMesh::Halfedge cur = model->next(model->next(start));
+                    SurfaceMesh::Vertex va = model->target(start);
                     const vec3& pa = points[va];
                     while (cur != start) {
-                        SurfaceMesh::Vertex vb = model->from_vertex(cur);
-                        SurfaceMesh::Vertex vc = model->to_vertex(cur);
+                        SurfaceMesh::Vertex vb = model->source(cur);
+                        SurfaceMesh::Vertex vc = model->target(cur);
                         const vec3& pb = points[vb];
                         const vec3& pc = points[vc];
                         vertices.push_back(pa);
@@ -1111,7 +1111,7 @@ namespace easy3d {
                             vertex_colors.push_back(c);
                             vertex_colors.push_back(c);
                         }
-                        cur = model->next_halfedge(cur);
+                        cur = model->next(cur);
                     }
                 }
                 surface->update_vertex_buffer(vertices);

@@ -24,24 +24,21 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  \endcond */
 
-
 #include <easy3d/fileio/graph_io.h>
+#include <easy3d/fileio/translator.h>
 #include <easy3d/fileio/ply_reader_writer.h>
 #include <easy3d/core/graph.h>
-
 
 
 namespace easy3d {
 
 	namespace io {
 
-
-		namespace details {
+        namespace internal {
 
 			template <typename PropertyT>
 			inline bool extract_named_property(std::vector<PropertyT>& properties, PropertyT& wanted, const std::string& name) {
-				typename std::vector< PropertyT >::iterator it = properties.begin();
-				for (; it != properties.end(); ++it) {
+				for (auto it = properties.begin(); it != properties.end(); ++it) {
                     const PropertyT& prop = *it;
                     if (prop.name == name) {
                         wanted = prop;
@@ -58,8 +55,8 @@ namespace easy3d {
 			{
 				for (const auto& p : properties) {
                     std::string name = p.name;
-                    if (p.size() != graph->vertices_size()) {
-                        std::cerr << "vertex property size (" << p.size() << ") does not match number of vertices (" << graph->vertices_size() << ")" << std::endl;
+                    if (p.size() != graph->n_vertices()) {
+                        LOG(ERROR) << "vertex property size (" << p.size() << ") does not match number of vertices (" << graph->n_vertices() << ")";
 						continue;
 					}
 					if (name.find("v:") == std::string::npos)
@@ -75,8 +72,8 @@ namespace easy3d {
 			{
 				for (const auto& p : properties) {
                     std::string name = p.name;
-                    if (p.size() != graph->edges_size()) {
-                        std::cerr << "edge property size (" << p.size() << ") does not match number of edges (" << graph->edges_size() << ")" << std::endl;
+                    if (p.size() != graph->n_edges()) {
+                        LOG(ERROR) << "edge property size (" << p.size() << ") does not match number of edges (" << graph->n_edges() << ")";
 						continue;
 					}
 					if (name.find("e:") == std::string::npos)
@@ -86,13 +83,13 @@ namespace easy3d {
 				}
 			}
 
-		} // namespace details
+		} // namespace internal
 
 
         bool load_ply(const std::string& file_name, Graph* graph)
 		{
             if (!graph) {
-                std::cerr << "null graph pointer" << std::endl;
+                LOG(ERROR) << "null graph pointer";
 				return false;
 			}
 
@@ -104,66 +101,128 @@ namespace easy3d {
 			Vec3Property       coordinates;
 			IntListProperty    edge_vertex_indices;
 
-			for (std::size_t i = 0; i < elements.size(); ++i) {
-				Element& e = elements[i];
+			for (auto& e : elements) {
                 if (e.name == "vertex") {
-					if (details::extract_named_property(e.vec3_properties, coordinates, "point"))
+					if (internal::extract_named_property(e.vec3_properties, coordinates, "point"))
 						continue;
 					else {
-						std::cerr << "vertex coordinates (x, y, z properties) do not exist" << std::endl;
+						LOG(ERROR) << "vertex coordinates (x, y, z properties) do not exist";
 						return false;
 					}
 				}
                 else if (e.name == "edge") {
-					if (details::extract_named_property(e.int_list_properties, edge_vertex_indices, "vertex_indices"))
-						continue;
+                    if (internal::extract_named_property(e.int_list_properties, edge_vertex_indices, "vertex_indices") ||
+                        internal::extract_named_property(e.int_list_properties, edge_vertex_indices, "vertex_index"))
+                        continue;
                     else {
-						std::cerr << "edge properties might not be parsed correctly because \'vertex_indices\' does not defined on edges" << std::endl;
-                        return false;
+                        // make it compatible with MeshLab (which used two int properties "vertex1" and "vertex2" to
+                        // store the vertex indices of the edges.
+                        IntProperty vertex_1_indices, vertex_2_indices;
+                        if (internal::extract_named_property(e.int_properties, vertex_1_indices, "vertex1") &&
+                            internal::extract_named_property(e.int_properties, vertex_2_indices, "vertex2")) {
+                            edge_vertex_indices.resize(vertex_1_indices.size());
+                            for (std::size_t i = 0; i < edge_vertex_indices.size(); ++i)
+                                edge_vertex_indices[i] = {vertex_1_indices[i], vertex_2_indices[i]};
+                            continue;
+                        }
+                        else {
+                            LOG(ERROR)
+                                    << "edge properties might not be parsed correctly because both 'vertex_indices' and 'vertex_index' not defined on edges";
+                            return false;
+                        }
                     }
                 }
 			}
 
-            for (auto p : coordinates)
-                graph->add_vertex(p);
+            if (Translator::instance()->status() == Translator::DISABLED) {
+                for (auto p: coordinates)
+                    graph->add_vertex(p);
+            } else if (Translator::instance()->status() == Translator::TRANSLATE_USE_FIRST_POINT) {
+                // the first point (a file with no vertex element has none)
+                if (coordinates.empty()) {
+                    LOG(ERROR) << "the file contains no vertex: " << file_name;
+                    return false;
+                }
+                const vec3 &p0 = coordinates[0];
+                const dvec3 origin(p0.data());
+                Translator::instance()->set_translation(origin);
 
-            for (auto e : edge_vertex_indices) {
-                if (e.size() == 2)
+                for (auto p: coordinates)
+                    graph->add_vertex(p - p0);
+
+                auto trans = graph->add_model_property<dvec3>("translation", dvec3(0, 0, 0));
+                trans[0] = origin;
+                LOG(INFO) << "model translated w.r.t. the first vertex (" << origin
+                          << "), stored as ModelProperty<dvec3>(\"translation\")";
+            } else if (Translator::instance()->status() == Translator::TRANSLATE_USE_LAST_KNOWN_OFFSET) {
+                const dvec3 &origin = Translator::instance()->translation();
+
+                for (auto p: coordinates)
+                    graph->add_vertex(vec3(
+                            static_cast<float>(p.x - origin.x),
+                            static_cast<float>(p.y - origin.y),
+                            static_cast<float>(p.z - origin.z))
+                            );
+
+                auto trans = graph->add_model_property<dvec3>("translation", dvec3(0, 0, 0));
+                trans[0] = origin;
+                LOG(INFO) << "model translated w.r.t. last known reference point (" << origin
+                          << "), stored as ModelProperty<dvec3>(\"translation\")";
+            }
+
+            for (const auto& e : edge_vertex_indices) {
+                if (e.size() == 2) {
+                    // the indices come from the file: an out-of-range pair must fail the load instead
+                    // of being dropped silently
+                    if (e[0] < 0 || e[1] < 0 ||
+                        e[0] >= static_cast<int>(coordinates.size()) || e[1] >= static_cast<int>(coordinates.size())) {
+                        LOG(ERROR) << "edge with out-of-range vertex indices (" << e[0] << ", " << e[1]
+                                   << "): " << file_name;
+                        return false;
+                    }
                     graph->add_edge(Graph::Vertex(e[0]), Graph::Vertex(e[1]));
+                }
                 else {
-                    std::cerr << "The size of edge property \'vertex_indices\' is not 2" << std::endl;
+                    LOG(ERROR) << "The size of edge property \'vertex_indices\' is not 2";
                     continue;
                 }
             }
 
 			// now let's add the properties
-			for (std::size_t i = 0; i < elements.size(); ++i) {
-				Element& e = elements[i];
+			for (const auto& e : elements) {
                 if (e.name == "vertex") {
-                    details::add_vertex_properties<vec3>(graph, e.vec3_properties);
-                    details::add_vertex_properties<float>(graph, e.float_properties);
-                    details::add_vertex_properties<int>(graph, e.int_properties);
-                    details::add_vertex_properties< std::vector<int> >(graph, e.int_list_properties);
-                    details::add_vertex_properties< std::vector<float> >(graph, e.float_list_properties);
+                    internal::add_vertex_properties<vec3>(graph, e.vec3_properties);
+                    internal::add_vertex_properties<vec2>(graph, e.vec2_properties);
+                    internal::add_vertex_properties<float>(graph, e.float_properties);
+                    internal::add_vertex_properties<int>(graph, e.int_properties);
+                    internal::add_vertex_properties< std::vector<int> >(graph, e.int_list_properties);
+                    internal::add_vertex_properties< std::vector<float> >(graph, e.float_list_properties);
 				}
                 else if (e.name == "face")
-                    std::cerr << "The Graph has face information (ignored). Is it a mesh?" << std::endl;
+                    LOG(ERROR) << "The Graph has face information (ignored). Is it a mesh?";
                 else if (e.name == "edge") {
-                    details::add_edge_properties<vec3>(graph, e.vec3_properties);
-                    details::add_edge_properties<float>(graph, e.float_properties);
-                    details::add_edge_properties<int>(graph, e.int_properties);
-                    details::add_edge_properties< std::vector<int> >(graph, e.int_list_properties);
-                    details::add_edge_properties< std::vector<float> >(graph, e.float_list_properties);
+                    internal::add_edge_properties<vec3>(graph, e.vec3_properties);
+                    internal::add_edge_properties<vec2>(graph, e.vec2_properties);
+                    internal::add_edge_properties<float>(graph, e.float_properties);
+                    internal::add_edge_properties<int>(graph, e.int_properties);
+                    internal::add_edge_properties< std::vector<int> >(graph, e.int_list_properties);
+                    internal::add_edge_properties< std::vector<float> >(graph, e.float_list_properties);
 				}
-				else
-                    std::cerr << "The Graph has unknown element: " << e.name << " (ignored)" << std::endl;
+                else {
+                    const std::string name = "element-" + e.name;
+                    auto prop = graph->add_model_property<Element>(name, Element(""));
+                    prop.vector().push_back(e);
+                    LOG(WARNING) << "unknown element '" << e.name
+                                 << "' with the following properties has been stored as a model property '" << name << "'"
+                                 << e.property_statistics();
+                }
 			}
 
             return graph->n_vertices() > 0;
 		}
 
 
-		namespace details {
+		namespace internal {
 
 
 			template <typename T>
@@ -174,8 +233,7 @@ namespace easy3d {
 					if (prop) {
 						if (name.substr(0, 2) == "v:")
 							name = name.substr(2, name.length() - 1);
-						GenericProperty<T> p("vertex", name, prop.vector());
-						properties.push_back(p);
+						properties.emplace_back(GenericProperty<T>(name, prop.vector()));
 					}
 				}
 			}
@@ -188,26 +246,20 @@ namespace easy3d {
 					if (prop) {
 						if (name.substr(0, 2) == "e:")
 							name = name.substr(2, name.length() - 1);
-						GenericProperty<T> p("edge", name, prop.vector());
-						properties.push_back(p);
+						properties.emplace_back(GenericProperty<T>(name, prop.vector()));
 					}
 				}
 			}
 
 
-		} // namespace details
+		} // namespace internal
 
 
         bool save_ply(const std::string& file_name, const Graph* graph, bool binary) {
             if (!graph || graph->n_vertices() == 0) {
-                std::cerr << "empty graph data" << std::endl;
+                LOG(ERROR) << "empty graph data";
 				return false;
 			}
-
-            dvec3 p0(0.0f, 0.0f, 0.0f);
-            auto offset = graph->get_model_property<easy3d::dvec3>("translation");
-            if (offset)
-                p0 = offset[0];
 
 			std::vector<Element> elements;
 
@@ -216,19 +268,27 @@ namespace easy3d {
 			// element vertex
             Element element_vertex("vertex", graph->n_vertices());
 
-            // v:point
-            auto vertices = graph->get_vertex_property<vec3>("v:point");
-            GenericProperty<vec3> points("vertex", "point", vertices.vector());
-            for (auto& p : points)
-                p += vec3(p0.x, p0.y, p0.z);
-            element_vertex.vec3_properties.push_back(points);
-            std::cout << "graph model translated by [" << p0 << "]" << std::endl;
-
 			// attributes defined on element "vertex"
-            details::collect_vertex_properties(graph, element_vertex.float_properties);
-            details::collect_vertex_properties(graph, element_vertex.int_properties);
-            details::collect_vertex_properties(graph, element_vertex.int_list_properties);
-            details::collect_vertex_properties(graph, element_vertex.float_list_properties);
+            internal::collect_vertex_properties(graph, element_vertex.vec3_properties);
+            internal::collect_vertex_properties(graph, element_vertex.vec2_properties);
+            internal::collect_vertex_properties(graph, element_vertex.float_properties);
+            internal::collect_vertex_properties(graph, element_vertex.int_properties);
+            internal::collect_vertex_properties(graph, element_vertex.int_list_properties);
+            internal::collect_vertex_properties(graph, element_vertex.float_list_properties);
+
+            auto trans = graph->get_model_property<dvec3>("translation");
+            if (trans) { // has translation
+                const dvec3& origin = trans[0];
+                for (auto& prop : element_vertex.vec3_properties) {
+                    if (prop.name == "point") {
+                        for (auto& v : prop) {
+                            v.x += static_cast<float>(origin.x);
+                            v.y += static_cast<float>(origin.y);
+                            v.z += static_cast<float>(origin.z);
+                        }
+                    }
+                }
+            }
 
 			elements.emplace_back(element_vertex);
 
@@ -240,30 +300,30 @@ namespace easy3d {
             // vertex_indices
             IntListProperty edge_vertex_indices;
             edge_vertex_indices.name = "vertex_indices";
-            edge_vertex_indices.reserve(graph->edges_size());
+            edge_vertex_indices.reserve(graph->n_edges());
             for (auto e : graph->edges()) {
-                int id0 = graph->from_vertex(e).idx();
-                int id1 = graph->to_vertex(e).idx();
+                int id0 = graph->vertex(e, 0).idx();
+                int id1 = graph->vertex(e, 1).idx();
                 edge_vertex_indices.push_back({ id0, id1 });
             }
             element_edge.int_list_properties.emplace_back(edge_vertex_indices);
 
 			// attributes defined on element "edge"
-            details::collect_edge_properties(graph, element_edge.vec3_properties);
-            details::collect_edge_properties(graph, element_edge.float_properties);
-            details::collect_edge_properties(graph, element_edge.int_properties);
-            details::collect_edge_properties(graph, element_edge.int_list_properties);
-            details::collect_edge_properties(graph, element_edge.float_list_properties);
+            internal::collect_edge_properties(graph, element_edge.vec3_properties);
+            internal::collect_edge_properties(graph, element_edge.vec2_properties);
+            internal::collect_edge_properties(graph, element_edge.float_properties);
+            internal::collect_edge_properties(graph, element_edge.int_properties);
+            internal::collect_edge_properties(graph, element_edge.int_list_properties);
+            internal::collect_edge_properties(graph, element_edge.float_list_properties);
 
             elements.emplace_back(element_edge);
 
 			//-----------------------------------------------------
 
-			if (!binary)
-				std::cout << "TODO: use binary format" << std::endl;
+            binary = binary && (file_name.find("ascii") == std::string::npos);
+            LOG_IF(!binary, WARNING) << "you're writing an ASCII ply file. Use binary format for better performance";
 
-			PlyWriter writer;
-			return writer.write(file_name, elements, "Saved by Liangliang Nan (liangliang.nan@gmail.com)", binary);
+            return PlyWriter::write(file_name, elements, "", binary);
 		}
 
 

@@ -54,7 +54,7 @@ namespace {
 
     // The direction of a halfedge.
     easy3d::vec3 halfedge_vector(const easy3d::SurfaceMesh* mesh, easy3d::SurfaceMesh::Halfedge h) {
-        return mesh->position(mesh->to_vertex(h)) - mesh->position(mesh->from_vertex(h));
+        return mesh->position(mesh->target(h)) - mesh->position(mesh->source(h));
     }
 
 
@@ -109,8 +109,8 @@ namespace {
         if (sharp) {
             for (auto h : mesh->halfedges()) {
                 if (sharp[h]) {
-                    const unsigned int a = mesh->from_vertex(h).idx();
-                    const unsigned int b = mesh->to_vertex(h).idx();
+                    const unsigned int a = mesh->source(h).idx();
+                    const unsigned int b = mesh->target(h).idx();
                     sharp_edges.insert(std::make_pair(std::min(a, b), std::max(a, b)));
                 }
             }
@@ -199,8 +199,8 @@ namespace {
 
         auto new_sharp = mesh->halfedge_property<bool>(SHARP_EDGE, false);
         for (auto h : mesh->halfedges()) {
-            const unsigned int a = mesh->from_vertex(h).idx();
-            const unsigned int b = mesh->to_vertex(h).idx();
+            const unsigned int a = mesh->source(h).idx();
+            const unsigned int b = mesh->target(h).idx();
             new_sharp[h] = new_sharp_keys.count(std::make_pair(std::min(a, b), std::max(a, b))) > 0;
         }
 
@@ -506,7 +506,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 			}
 		}
 
-		model_->garbage_collection();
+		model_->collect_garbage();
 		succeeded = true;
 	}
 	else {

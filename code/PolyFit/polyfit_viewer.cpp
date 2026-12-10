@@ -524,7 +524,7 @@ void PolyFitViewer::update_status() {
 
                 const easy3d::vec3 n_top = easy3d::geom::facet_normal(mesh, top);
                 for (auto h : mesh->halfedges(top)) {
-                    const easy3d::SurfaceMesh::Face neighbour = mesh->face(mesh->opposite_halfedge(h));
+                    const easy3d::SurfaceMesh::Face neighbour = mesh->face(mesh->opposite(h));
                     if (!neighbour.is_valid() || component[neighbour.idx()] != -1)
                         continue;
                     const easy3d::vec3 n_neighbour = easy3d::geom::facet_normal(mesh, neighbour);

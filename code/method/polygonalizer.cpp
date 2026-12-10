@@ -485,10 +485,10 @@ easy3d::SurfaceMesh* Polygonalizer::merge() {
         std::vector<unsigned int> ids;
         Halfedge h = model_->halfedge(it);
         do {
-            const unsigned int id = weld_id[model_->to_vertex(h)];
+            const unsigned int id = weld_id[model_->target(h)];
             if (ids.empty() || ids.back() != id)
                 ids.push_back(id);
-            h = model_->next_halfedge(h);
+            h = model_->next(h);
         } while (h != model_->halfedge(it));
 
         while (ids.size() > 1 && ids.front() == ids.back())
@@ -555,11 +555,11 @@ easy3d::SurfaceMesh* Polygonalizer::merge() {
         }
         else { // use the geometry of the face
             const easy3d::vec3 n = easy3d::geom::facet_normal(model_, f);
-            const double offset = dot(n, model_->position(model_->to_vertex(model_->halfedge(f))));
+            const double offset = dot(n, model_->position(model_->target(model_->halfedge(f))));
             for (std::size_t k = 0; k < regions.size(); ++k) {
                 if (dot(n, regions[k].normal) > 1.0 - 1e-4) {
                     const double other_offset =
-                            dot(regions[k].normal, model_->position(model_->to_vertex(model_->halfedge(regions[k].facets.front()))));
+                            dot(regions[k].normal, model_->position(model_->target(model_->halfedge(regions[k].facets.front()))));
                     if (std::abs(offset - other_offset) < eps) {
                         idx = k;
                         break;
@@ -585,7 +585,7 @@ easy3d::SurfaceMesh* Polygonalizer::merge() {
             n += polygon_normal(easy3d::geom::facet_polygon(model_, regions[i].facets[j]));
         regions[i].normal = normalize(n);
         regions[i].frame = make_frame(regions[i].normal,
-                                      model_->position(model_->to_vertex(model_->halfedge(regions[i].facets.front()))));
+                                      model_->position(model_->target(model_->halfedge(regions[i].facets.front()))));
     }
 
     //--------------------------------------------------------------------------
@@ -876,8 +876,8 @@ easy3d::SurfaceMesh* Polygonalizer::merge() {
             Piece face;
             Halfedge h = model_->halfedge(f);
             do {
-                face.push_back(welded_vertex[weld_id[model_->to_vertex(h)]]);
-                h = model_->next_halfedge(h);
+                face.push_back(welded_vertex[weld_id[model_->target(h)]]);
+                h = model_->next(h);
             } while (h != model_->halfedge(f));
 
             polygon_vertices.push_back(face);

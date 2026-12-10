@@ -24,11 +24,11 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  \endcond */
 
-
 #ifndef EASY3D_FILEIO_GRAPH_IO_H
 #define EASY3D_FILEIO_GRAPH_IO_H
 
 
+#include <memory>
 #include <string>
 
 
@@ -36,29 +36,49 @@ namespace easy3d {
 
     class Graph;
 
-    // TODO: add a general purpose file format 'map' capable of storing
-    //       point clouds, graphs, and meshes with arbitrary types of
-    //       properties (similar to PLY, each property is read/written
-    //       as a whole. Check PLY and POLY formats as reference.
-    //       When this is done, I don't need BIN and POLY any more).
-
-
+    /// \brief Load and save graphs in PLY format.
+    /// \class GraphIO easy3d/fileio/graph_io.h
     class GraphIO
 	{
 	public:
-        // return nullptr if failed. Currently only PLY format is supported.
-        static Graph* load(const std::string& file_name);
+        /**
+         * \brief Reads a graph from file \p file_name.
+         * \param file_name Input PLY path.
+         * \return Newly allocated graph with shared ownership, or nullptr if loading fails.
+         * \details The PLY extension is matched case-insensitively.
+         */
+        static std::shared_ptr<Graph> load(const std::string& file_name);
 
-        // save the graph to a file. return false if failed.
+        /**
+         * \brief Saves \p graph to file \p file_name.
+         * \details The file extension determines the file format (currently only PLY is supported).
+         * \param file_name Output path.
+         * \param graph Graph to write.
+         * \return True on success; false for an unsupported extension or I/O/format failure.
+         */
         static bool	save(const std::string& file_name, const Graph* graph);
 	};
 
     namespace io {
 
+        /**
+         * \brief Load a graph from PLY.
+         * \param file_name Input path.
+         * \param graph Destination graph.
+         * \return True on success; false on an I/O or parse error.
+         */
         bool load_ply(const std::string& file_name, Graph* graph);
+        /**
+         * \brief Save a graph to PLY.
+         * \param file_name Output path.
+         * \param graph Graph to write.
+         * \param binary True to write binary PLY; false to write ASCII PLY.
+         * \return True on success; false on an I/O or format error.
+         */
         bool save_ply(const std::string& file_name, const Graph* graph, bool binary = true);
 
     } // namespace io
+
 
 } // namespace easy3d
 

@@ -24,63 +24,46 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  \endcond */
 
-
 #include <easy3d/fileio/graph_io.h>
-
-#include <clocale>
-
 #include <easy3d/core/graph.h>
 #include <easy3d/util/file_system.h>
 #include <easy3d/util/stop_watch.h>
+#include <easy3d/util/logging.h>
 
 
 namespace easy3d {
 
 
-    Graph* GraphIO::load(const std::string& file_name)
+    std::shared_ptr<Graph> GraphIO::load(const std::string& file_name)
 	{
-		std::setlocale(LC_NUMERIC, "C");
-
-        Graph* graph = new Graph;
-        graph->set_name(file_name);
+        auto graph = std::make_shared<Graph>();
+        // Store and report the native spelling, so a name joined with '/' does not mix styles.
+        graph->set_name(file_system::convert_to_native_style(file_name));
 
         StopWatch w;
         bool success = false;
 
         const std::string& ext = file_system::extension(file_name, true);
         if (ext == "ply")
-            success = io::load_ply(file_name, graph);
+            success = io::load_ply(file_name, graph.get());
         else if (ext.empty()){
-            std::cerr << "unknown file format: no extention" << ext << std::endl;
+            LOG(ERROR) << "unknown file format: no extension" << ext;
             success = false;
         }
         else {
-            std::cerr << "unknown file format: " << ext << ". Only PLY format is supported for Graph" << ext << std::endl;
+            LOG(ERROR) << "unknown file format: " << ext << ". Only PLY format is supported for Graph" << ext;
             return nullptr;
         }
 
         if (!success || graph->n_vertices() == 0) {
-            delete graph;
+            LOG(WARNING) << "load graph failed: " << file_system::convert_to_native_style(file_name);
             return nullptr;
         }
 
-
-#ifndef NDEBUG
-        std::cout << "vertex properties on graph " << file_system::simple_name(file_name) << std::endl;
-        const auto& vnames = graph->vertex_properties();
-		for (const auto& n : vnames)
-			std::cout << "\t" << n << std::endl;
-
-        std::cout << "edge properties on graph " << file_system::simple_name(file_name) << std::endl;
-        const auto& enames = graph->edge_properties();
-        for (const auto& n : enames)
-            std::cout << "\t" << n << std::endl;
-#endif
-
-        if (success)
-            std::cout << "load model done. time: " << w.time_string() << std::endl;
-        else
-            std::cout << "load model failed" << std::endl;
+        LOG(INFO) << "graph loaded ("
+                  << "#vertex: " << graph->n_vertices() << ", "
+                  << "#edge: " << graph->n_edges() << "). "
+                  << w.time_string();
 
         return graph;
 	}
@@ -88,8 +71,8 @@ namespace easy3d {
 
     bool GraphIO::save(const std::string& file_name, const Graph* graph)
 	{
-        if (!graph || graph->vertices_size() == 0) {
-            std::cerr << "graph is null" << std::endl;
+        if (!graph || graph->n_vertices() == 0) {
+            LOG(ERROR) << "graph is null";
 			return false;
 		}
 
@@ -101,22 +84,20 @@ namespace easy3d {
 
         if (ext == "ply" || ext.empty()) {
             if (ext.empty()) {
-                std::cerr << "No extention specified. Default to ply" << ext << std::endl;
+                LOG(ERROR) << "No extension specified. Default to ply";
                 final_name = final_name + ".ply";
             }
             success = io::save_ply(final_name, graph, true);
+        } else {
+            LOG(ERROR) << "unknown file format: " << ext << ". Only PLY format is supported for Graph";
+            success = false;
         }
-		else {
-            std::cerr << "unknown file format: " << ext << ". Only PLY format is supported for Graph" << ext << std::endl;
-			success = false;
-		}
 
         if (success) {
-            std::cout << "save model done. time: " << w.time_string() << std::endl;
+            LOG(INFO) << "save model done. " << w.time_string();
             return true;
-        }
-        else {
-            std::cout << "save model failed" << std::endl;
+        } else {
+            LOG(INFO) << "save model failed";
             return false;
         }
 	}

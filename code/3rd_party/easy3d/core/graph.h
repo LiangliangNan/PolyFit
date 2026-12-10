@@ -24,133 +24,194 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  \endcond */
 
+#ifndef EASY3D_CORE_GRAPH_H
+#define EASY3D_CORE_GRAPH_H
 
-#ifndef EASY3D_GRAPH_H
-#define EASY3D_GRAPH_H
-
-
-#include <easy3d/viewer/model.h>
-
-#include <cassert>
-#include <ostream>
 #include <vector>
 
+#include <easy3d/viewer/model.h>
 #include <easy3d/core/types.h>
-#include <easy3d/core/properties.h>
+#include <easy3d/core/property.h>
 
 
 namespace easy3d {
 
 
 	/**
-	 * @brief A Graph data structure with easy property management.
+	 * \brief A Graph data structure with easy property management.
+	 * \class Graph easy3d/core/graph.h
+	 *
+	 * This implementation is inspired by Surface_mesh
+	 * https://opensource.cit-ec.de/projects/surface_mesh
+	 * \see Model, PointCloud, PolyMesh, SurfaceMesh
 	 */
-
-
 	class Graph : public Model
 	{
 
 	public: //------------------------------------------------------ topology types
 
-
-		/// Base class for all topology types (internally it is basically an index)
-		/// \sa Vertex, Edge
+		/**
+		 * \brief Base class for all topology types (internally it is basically an index).
+		 * \sa Vertex, Edge
+		 */
 		class BaseHandle
 		{
 		public:
-
-			/// constructor
+			/**
+			 * \brief Constructor with index.
+			 * \param _idx The index of the handle.
+			 */
 			explicit BaseHandle(int _idx = -1) : idx_(_idx) {}
 
-			/// Get the underlying index of this handle
+			/**
+			 * \brief Get the underlying index of this handle.
+			 * \return The index of the handle.
+			 */
 			int idx() const { return idx_; }
 
-			/// reset handle to be invalid (index=-1)
+			/**
+			 * \brief Reset handle to be invalid (index=-1).
+			 */
 			void reset() { idx_ = -1; }
 
-			/// return whether the handle is valid, i.e., the index is not equal to -1.
+			/**
+			 * \brief Return whether the handle is valid, i.e., the index is not equal to -1.
+			 * \return True if the handle is valid, false otherwise.
+			 */
 			bool is_valid() const { return idx_ != -1; }
 
-			/// are two handles equal?
+			/**
+			 * \brief Equality operator.
+			 * \param _rhs The other handle to compare with.
+			 * \return True if the handles are equal, false otherwise.
+			 */
 			bool operator==(const BaseHandle& _rhs) const {
 				return idx_ == _rhs.idx_;
 			}
 
-			/// are two handles different?
+			/**
+			 * \brief Inequality operator.
+			 * \param _rhs The other handle to compare with.
+			 * \return True if the handles are different, false otherwise.
+			 */
 			bool operator!=(const BaseHandle& _rhs) const {
 				return idx_ != _rhs.idx_;
 			}
 
-			/// compare operator useful for sorting handles
+			/**
+			 * \brief Less than operator useful for sorting handles.
+			 * \param _rhs The other handle to compare with.
+			 * \return True if this handle is less than the other handle, false otherwise.
+			 */
 			bool operator<(const BaseHandle& _rhs) const {
 				return idx_ < _rhs.idx_;
 			}
 
+            /// Helper structure to be able to use std::unordered_map
+            struct Hash {
+				/**
+				 * \brief Hash function for BaseHandle.
+				 * \param h The handle to hash.
+				 * \return The hash value of the handle, which is the index.
+				 */
+                std::size_t operator()(const BaseHandle& h) const { return h.idx(); }
+            };
+
 		private:
-			friend class VertexIterator;
-			friend class EdgeIterator;
 			friend class Graph;
 			int idx_;
 		};
 
 
-		/// this type represents a vertex (internally it is basically an index)
-		///  \sa Edge
-		struct Vertex : public BaseHandle
+		/**
+		 * \brief This type represents a vertex (internally it is basically an index).
+		 * \sa Edge
+		 */
+		struct Vertex : BaseHandle
 		{
-			/// default constructor (with invalid index)
+			/**
+			 * \brief Default constructor (with invalid index).
+			 * \param _idx The index of the vertex.
+			 */
 			explicit Vertex(int _idx = -1) : BaseHandle(_idx) {}
+			/**
+			 * \brief Output operator.
+			 * \param os The output stream.
+			 * \return The output stream.
+			 */
 			std::ostream& operator<<(std::ostream& os) const { return os << 'v' << idx(); }
 		};
 
-		/// this type represents an edge (internally it is basically an index)
-		/// \sa Vertex, Halfedge, Face
-		struct Edge : public BaseHandle
+		/**
+		 * \brief This type represents an edge (internally it is basically an index).
+		 * \sa Vertex
+		 */
+		struct Edge : BaseHandle
 		{
-			/// default constructor (with invalid index)
+			/**
+			 * \brief Default constructor (with invalid index).
+			 * \param _idx The index of the edge.
+			 */
 			explicit Edge(int _idx = -1) : BaseHandle(_idx) {}
 		};
 
 
 	public: //-------------------------------------------------- connectivity types
 
-		/// This type stores the vertex connectivity
-		/// \sa HalfedgeConnectivity, FaceConnectivity
+		/**
+		 * \brief This type stores the vertex connectivity.
+		 * \sa EdgeConnectivity
+		 */
 		struct VertexConnectivity
 		{
-			/// all edges connected with the vertex
+			/// All edges connected with the vertex.
 			std::vector<Edge>  edges_;
 		};
 
-
-		/// This type stores the edge connectivity
-		/// \sa VertexConnectivity
+		/**
+		 * \brief This type stores the edge connectivity.
+		 * \sa VertexConnectivity
+		 */
 		struct EdgeConnectivity
 		{
-			Vertex  source_;    /// vertex the edge originates from
-			Vertex  target_;    /// vertex the edge points to
+            Vertex source_;	///< The source vertex of the edge.
+            Vertex target_;	///< The target vertex of the edge.
 		};
 
 
 	public: //------------------------------------------------------ property types
 
-		/// Vertex property of type T
-		/// \sa HalfedgeProperty, EdgeProperty, FaceProperty
+		/**
+		 * \brief Vertex property of type T.
+		 * \tparam T The type of the property.
+		 * \sa EdgeProperty
+		 */
 		template <class T> class VertexProperty : public Property<T>
 		{
 		public:
-
-			/// default constructor
-			explicit VertexProperty() {}
+			/// Default constructor
+			explicit VertexProperty() = default;
+			/**
+			 * \brief Constructor with a property.
+			 * \param p The property.
+			 */
 			explicit VertexProperty(Property<T> p) : Property<T>(p) {}
 
-			/// access the data stored for vertex \c v
+			/**
+			 * \brief Access the data stored for vertex \c v.
+			 * \param v The vertex.
+			 * \return A reference to the data stored for the vertex.
+			 */
 			typename Property<T>::reference operator[](Vertex v)
 			{
 				return Property<T>::operator[](v.idx());
 			}
 
-			/// access the data stored for vertex \c v
+			/**
+			 * \brief Access the data stored for vertex \c v.
+			 * \param v The vertex.
+			 * \return A const reference to the data stored for the vertex.
+			 */
 			typename Property<T>::const_reference operator[](Vertex v) const
 			{
 				return Property<T>::operator[](v.idx());
@@ -158,47 +219,75 @@ namespace easy3d {
 		};
 
 
-		/// Edge property of type T
-		/// \sa VertexProperty, HalfedgeProperty, FaceProperty
+		/**
+		 * \brief Edge property of type T.
+		 * \tparam T The type of the property.
+		 * \sa VertexProperty
+		 */
 		template <class T> class EdgeProperty : public Property<T>
 		{
 		public:
-
-			/// default constructor
-			explicit EdgeProperty() {}
+			/// Default constructor
+			explicit EdgeProperty() = default;
+			/**
+			 * \brief Constructor with a property.
+			 * \param p The property.
+			 */
 			explicit EdgeProperty(Property<T> p) : Property<T>(p) {}
 
-			/// access the data stored for edge \c e
+			/**
+			 * \brief Access the data stored for edge \c e.
+			 * \param e The edge.
+			 * \return A reference to the data stored for the edge.
+			 */
 			typename Property<T>::reference operator[](Edge e)
 			{
 				return Property<T>::operator[](e.idx());
 			}
 
-			/// access the data stored for edge \c e
+			/**
+			 * \brief Access the data stored for edge \c e.
+			 * \param e The edge.
+			 * \return A const reference to the data stored for the edge.
+			 */
 			typename Property<T>::const_reference operator[](Edge e) const
 			{
 				return Property<T>::operator[](e.idx());
 			}
 		};
 
-		/// Graph property of type T
-		/// \sa VertexProperty, EdgeProperty
+		/**
+		 * \brief Graph property of type T.
+		 * \tparam T The type of the property.
+		 * \sa VertexProperty, EdgeProperty
+		 */
 		template <class T> class ModelProperty : public Property<T>
 		{
 		public:
-
-			/// default constructor
-			explicit ModelProperty() {}
+			/// Default constructor
+			explicit ModelProperty() = default;
+			/**
+			 * \brief Constructor with a property.
+			 * \param p The property.
+			 */
 			explicit ModelProperty(Property<T> p) : Property<T>(p) {}
 
-			/// access the data stored for the mesh
-			typename Property<T>::reference operator[](size_t idx)
+			/**
+			 * \brief Access the data stored for the graph.
+			 * \param idx The index.
+			 * \return A reference to the data stored for the graph.
+			 */
+			typename Property<T>::reference operator[](size_t idx) override
 			{
 				return Property<T>::operator[](idx);
 			}
 
-			/// access the data stored for the mesh
-			typename Property<T>::const_reference operator[](size_t idx) const
+			/**
+			 * \brief Access the data stored for the graph.
+			 * \param idx The index.
+			 * \return A const reference to the data stored for the graph.
+			 */
+			typename Property<T>::const_reference operator[](size_t idx) const override
 			{
 				return Property<T>::operator[](idx);
 			}
@@ -208,49 +297,71 @@ namespace easy3d {
 
 	public: //------------------------------------------------------ iterator types
 
-		/// this class iterates linearly over all vertices
-		/// \sa vertices_begin(), vertices_end()
-		/// \sa EdgeIterator
+		/**
+		 * \brief This class iterates linearly over all vertices.
+		 * \sa vertices_begin(), vertices_end()
+		 * \sa EdgeIterator
+		 */
 		class VertexIterator
 		{
 		public:
-
-			/// Default constructor
-			VertexIterator(Vertex v = Vertex(), const Graph* g = nullptr) : hnd_(v), graph_(g)
+			/**
+			 * \brief Constructor.
+			 * \param v The vertex.
+			 * \param g The graph.
+			 */
+			explicit VertexIterator(Vertex v = Vertex(), const Graph* g = nullptr) : hnd_(v), graph_(g)
 			{
-				if (graph_ && graph_->garbage()) while (graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) ++hnd_.idx_;
+				if (graph_ && graph_->has_garbage()) while (graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) ++hnd_.idx_;
 			}
 
-			/// get the vertex the iterator refers to
+			/**
+			 * \brief Get the vertex the iterator refers to.
+			 * \return The vertex.
+			 */
 			Vertex operator*()  const { return  hnd_; }
 
-			/// are two iterators equal?
+			/**
+			 * \brief Equality operator.
+			 * \param rhs The other iterator to compare with.
+			 * \return True if the iterators are equal, false otherwise.
+			 */
 			bool operator==(const VertexIterator& rhs) const
 			{
 				return (hnd_ == rhs.hnd_);
 			}
 
-			/// are two iterators different?
+			/**
+			 * \brief Inequality operator.
+			 * \param rhs The other iterator to compare with.
+			 * \return True if the iterators are different, false otherwise.
+			 */
 			bool operator!=(const VertexIterator& rhs) const
 			{
 				return !operator==(rhs);
 			}
 
-			/// pre-increment iterator
+			/**
+			 * \brief Pre-increment iterator.
+			 * \return A reference to the incremented iterator.
+			 */
 			VertexIterator& operator++()
 			{
 				++hnd_.idx_;
 				assert(graph_);
-				while (graph_->garbage() && graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) ++hnd_.idx_;
+				while (graph_->has_garbage() && graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) ++hnd_.idx_;
 				return *this;
 			}
 
-			/// pre-decrement iterator
+			/**
+			 * \brief Pre-decrement iterator.
+			 * \return A reference to the decremented iterator.
+			 */
 			VertexIterator& operator--()
 			{
 				--hnd_.idx_;
 				assert(graph_);
-				while (graph_->garbage() && graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) --hnd_.idx_;
+				while (graph_->has_garbage() && graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) --hnd_.idx_;
 				return *this;
 			}
 
@@ -260,49 +371,72 @@ namespace easy3d {
 		};
 
 
-		/// this class iterates linearly over all edges
-		/// \sa edges_begin(), edges_end()
-		/// \sa VertexIterator
+		/**
+		 * \brief This class iterates linearly over all edges.
+		 * \sa edges_begin(), edges_end()
+		 * \sa VertexIterator
+		 */
 		class EdgeIterator
 		{
 		public:
 
-			/// Default constructor
-			EdgeIterator(Edge e = Edge(), const Graph* g = nullptr) : hnd_(e), graph_(g)
+			/**
+			 * \brief Construct an edge iterator.
+			 * \param e Initial edge handle.
+			 * \param g Graph traversed by the iterator.
+			 */
+            explicit EdgeIterator(Edge e = Edge(), const Graph* g = nullptr) : hnd_(e), graph_(g)
 			{
-				if (graph_ && graph_->garbage()) while (graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) ++hnd_.idx_;
+				if (graph_ && graph_->has_garbage()) while (graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) ++hnd_.idx_;
 			}
 
-			/// get the edge the iterator refers to
+			/**
+			 * \brief Get the edge the iterator refers to.
+			 * \return The edge.
+			 */
 			Edge operator*()  const { return  hnd_; }
 
-			/// are two iterators equal?
+			/**
+			 * \brief Equality operator.
+			 * \param rhs The other iterator to compare with.
+			 * \return True if the iterators are equal, false otherwise.
+			 */
 			bool operator==(const EdgeIterator& rhs) const
 			{
 				return (hnd_ == rhs.hnd_);
 			}
 
-			/// are two iterators different?
+			/**
+			 * \brief Inequality operator.
+			 * \param rhs The other iterator to compare with.
+			 * \return True if the iterators are different, false otherwise.
+			 */
 			bool operator!=(const EdgeIterator& rhs) const
 			{
 				return !operator==(rhs);
 			}
 
-			/// pre-increment iterator
+			/**
+			 * \brief Pre-increment iterator.
+			 * \return A reference to the incremented iterator.
+			 */
 			EdgeIterator& operator++()
 			{
 				++hnd_.idx_;
 				assert(graph_);
-				while (graph_->garbage() && graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) ++hnd_.idx_;
+				while (graph_->has_garbage() && graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) ++hnd_.idx_;
 				return *this;
 			}
 
-			/// pre-decrement iterator
+			/**
+			 * \brief Pre-decrement iterator.
+			 * \return A reference to the decremented iterator.
+			 */
 			EdgeIterator& operator--()
 			{
 				--hnd_.idx_;
 				assert(graph_);
-				while (graph_->garbage() && graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) --hnd_.idx_;
+				while (graph_->has_garbage() && graph_->is_valid(hnd_) && graph_->is_deleted(hnd_)) --hnd_.idx_;
 				return *this;
 			}
 
@@ -314,27 +448,47 @@ namespace easy3d {
 
 	public: //-------------------------- containers for C++11 range-based for loops
 
-		/// this helper class is a container for iterating through all
-		/// vertices using C++11 range-based for-loops.
-		/// \sa vertices()
+		/**
+		 * \brief This helper class is a container for iterating through all vertices using C++11 range-based for-loops.
+		 * \sa vertices()
+		 */
 		class VertexContainer
 		{
 		public:
+			/**
+			 * \brief Constructor with begin and end iterators.
+			 * \param _begin The begin iterator.
+			 * \param _end The end iterator.
+			 */
 			VertexContainer(VertexIterator _begin, VertexIterator _end) : begin_(_begin), end_(_end) {}
+			/// Return the begin iterator.
+			/// \return Iterator at the first live vertex.
 			VertexIterator begin() const { return begin_; }
+			/// Return the end iterator.
+			/// \return Past-the-end vertex iterator.
 			VertexIterator end()   const { return end_; }
 		private:
 			VertexIterator begin_, end_;
 		};
 
-		/// this helper class is a container for iterating through all
-		/// edges using C++11 range-based for-loops.
-		/// \sa edges()
+		/**
+		 * \brief This helper class is a container for iterating through all edges using C++11 range-based for-loops.
+		 * \sa edges()
+		 */
 		class EdgeContainer
 		{
 		public:
+			/**
+			 * \brief Constructor with begin and end iterators.
+			 * \param _begin The begin iterator.
+			 * \param _end The end iterator.
+			 */
 			EdgeContainer(EdgeIterator _begin, EdgeIterator _end) : begin_(_begin), end_(_end) {}
+			/// Return the begin iterator.
+			/// \return Iterator at the first live edge.
 			EdgeIterator begin() const { return begin_; }
+			/// Return the end iterator.
+			/// \return Past-the-end edge iterator.
 			EdgeIterator end()   const { return end_; }
 		private:
 			EdgeIterator begin_, end_;
@@ -343,35 +497,50 @@ namespace easy3d {
 
 	public: //---------------------------------------------------- circulator types
 
-
-	    /// this class circulates through all edges connected with a vertex.
-	    /// it also acts as a container-concept for C++11 range-based for loops.
-	    /// \sa VertexAroundVertexCirculator, edges(Vertex)
+		/**
+		 * \brief This class circulates through all edges connected with a vertex.
+		 * It also acts as a container-concept for C++11 range-based for loops.
+		 * \sa VertexAroundVertexCirculator, edges(Vertex)
+		 */
 	    class EdgeAroundVertexCirculator
 	    {
 	    public:
-
-	        /// default constructor
-	        EdgeAroundVertexCirculator(const Graph* g, Vertex v=Vertex())
+	    	/**
+			 * \brief Constructor.
+			 * \param g The graph.
+			 * \param v The vertex.
+			 */
+            explicit EdgeAroundVertexCirculator(const Graph* g, Vertex v=Vertex())
 				: graph_(g), vertex_(v), finished_(false)
 	        {
 				iterator_ = graph_->vconn_[vertex_].edges_.begin();
 				end_ = graph_->vconn_[vertex_].edges_.end();
 	        }
 
-	        /// are two circulators equal?
+	    	/**
+			 * \brief Equality operator.
+			 * \param rhs The other circulator to compare with.
+			 * \return True if the circulators are equal, false otherwise.
+			 */
 	        bool operator==(const EdgeAroundVertexCirculator& rhs) const {
 	            assert(graph_);
 				return ((graph_ == rhs.graph_) && (vertex_ == rhs.vertex_) && (iterator_ == rhs.iterator_))
 					|| (finished_);	// to behave like a circulator
 	        }
 
-	        /// are two circulators different?
+	    	/**
+			 * \brief Inequality operator.
+			 * \param rhs The other circulator to compare with.
+			 * \return True if the circulators are different, false otherwise.
+			 */
 	        bool operator!=(const EdgeAroundVertexCirculator& rhs) const {
 	            return !operator==(rhs);
 	        }
 
-	        /// pre-increment
+	    	/**
+			 * \brief Pre-increment circulator.
+			 * \return A reference to the incremented circulator.
+			 */
 	        EdgeAroundVertexCirculator& operator++() {
 	            assert(graph_);
 	            ++iterator_;
@@ -382,7 +551,10 @@ namespace easy3d {
 				return *this;
 	        }
 
-	        /// pre-decrement
+	    	/**
+			 * \brief Pre-decrement circulator.
+			 * \return A reference to the decremented circulator.
+			 */
 	        EdgeAroundVertexCirculator& operator--()
 	        {
 	            assert(graph_);
@@ -394,22 +566,33 @@ namespace easy3d {
 	            return *this;
 	        }
 
-	        /// get the edge the circulator refers to
+	    	/**
+			 * \brief Get the edge the circulator refers to.
+			 * \return The edge.
+			 */
 	        Edge operator*() const { 
 				assert(graph_);
 				if (iterator_ != end_)	return *iterator_;
 				else					return Edge();
 			}
 
-	        /// cast to bool: true if vertex is not isolated
-			operator bool() const { return graph_->vconn_[vertex_].edges_.size() > 0; }
+	    	/**
+			 * \brief Cast to bool: true if vertex is not isolated.
+			 * \return True if vertex is not isolated, false otherwise.
+			 */
+			operator bool() const { return !graph_->vconn_[vertex_].edges_.empty(); }
 
-			/// return current vertex
+	    	/**
+			 * \brief Return current vertex.
+			 * \return The vertex.
+			 */
 			Vertex vertex() const { return vertex_; }
 
-			// helper for C++11 range-based for-loops
+			/// Initialize range iteration and return this circulator.
+			/// \return Reference to this circulator at the first incident edge.
 			EdgeAroundVertexCirculator& begin() { iterator_ = graph_->vconn_[vertex_].edges_.begin(); return *this; }
-			// helper for C++11 range-based for-loops
+			/// Initialize the end state for range iteration and return this circulator.
+			/// \return Reference to this circulator at its end state.
 			EdgeAroundVertexCirculator& end() { iterator_ = end_; return *this; }
 
 	    private:
@@ -422,35 +605,51 @@ namespace easy3d {
 	    };
 
 
-
-		/// this class circulates through all one-ring neighbors of a vertex.
-		/// it also acts as a container-concept for C++11 range-based for loops.
-		/// \sa EdgeAroundVertexCirculator, vertices(Vertex)
+		/**
+		 * \brief This class circulates through all one-ring neighbors of a vertex.
+		 * It also acts as a container-concept for C++11 range-based for loops.
+		 * \sa EdgeAroundVertexCirculator, vertices(Vertex)
+		 */
 		class VertexAroundVertexCirculator
 		{
 		public:
 
-			/// default constructor
-			VertexAroundVertexCirculator(const Graph* g, Vertex v = Vertex())
+			/**
+			 * \brief Construct a circulator over vertices adjacent to a vertex.
+			 * \param g Graph containing the vertex.
+			 * \param v Vertex whose neighbors are traversed.
+			 */
+            explicit VertexAroundVertexCirculator(const Graph* g, Vertex v = Vertex())
 				: graph_(g), vertex_(v), finished_(false)
 			{
 				iterator_ = graph_->vconn_[vertex_].edges_.begin();
 				end_ = graph_->vconn_[vertex_].edges_.end();
 			}
 
-			/// are two circulators equal?
+			/**
+			 * \brief Equality operator.
+			 * \param rhs The other circulator to compare with.
+			 * \return True if the circulators are equal, false otherwise.
+			 */
 			bool operator==(const VertexAroundVertexCirculator& rhs) const {
 				assert(graph_);
 				return ((graph_ == rhs.graph_) && (vertex_ == rhs.vertex_) && (iterator_ == rhs.iterator_))
 					|| (finished_);	// to behave like a circulator
 			}
 
-			/// are two circulators different?
+			/**
+			 * \brief Inequality operator.
+			 * \param rhs The other circulator to compare with.
+			 * \return True if the circulators are different, false otherwise.
+			 */
 			bool operator!=(const VertexAroundVertexCirculator& rhs) const {
 				return !operator==(rhs);
 			}
 
-			/// pre-increment
+			/**
+			 * \brief Pre-increment circulator.
+			 * \return A reference to the incremented circulator.
+			 */
 			VertexAroundVertexCirculator& operator++() {
 				assert(graph_);
 				++iterator_;
@@ -461,7 +660,10 @@ namespace easy3d {
 				return *this;
 			}
 
-			/// pre-decrement
+			/**
+			 * \brief Pre-decrement circulator.
+			 * \return A reference to the decremented circulator.
+			 */
 			VertexAroundVertexCirculator& operator--()
 			{
 				assert(graph_);
@@ -473,29 +675,40 @@ namespace easy3d {
 				return *this;
 			}
 
-			/// get the vertex the circulator refers to
+			/**
+			 * \brief Get the vertex the circulator refers to.
+			 * \return The vertex.
+			 */
 			Vertex operator*() const {
 				assert(graph_);
 				if (iterator_ != end_) {
-					Vertex v = graph_->to_vertex(*iterator_);
+					Vertex v = graph_->vertex(*iterator_, 1);
 					if (v != vertex_)	return v;
-					else				return graph_->from_vertex(*iterator_);
+					else				return graph_->vertex(*iterator_, 0);
 				}
 				return Vertex();
 			}
 
-	        /// cast to bool: true if vertex is not isolated
-	        operator bool() const { return graph_->vconn_[vertex_].edges_.size() > 0; }
+			/**
+			 * \brief Cast to bool: true if vertex is not isolated.
+			 * \return True if vertex is not isolated, false otherwise.
+			 */
+	        operator bool() const { return !graph_->vconn_[vertex_].edges_.empty(); }
 
-	        /// return current vertex
+			/**
+			 * \brief Return current vertex.
+			 * \return The vertex.
+			 */
 	        Vertex vertex() const { return vertex_; }
 
-			// helper for C++11 range-based for-loops
+			/// Initialize range iteration and return this circulator.
+			/// \return Reference to this circulator at the first neighboring vertex.
 			VertexAroundVertexCirculator& begin() {
 				iterator_ = graph_->vconn_[vertex_].edges_.begin();
 				return *this;
 			}
-			// helper for C++11 range-based for-loops
+			/// Initialize the end state for range iteration and return this circulator.
+			/// \return Reference to this circulator at its end state.
 			VertexAroundVertexCirculator& end() {
 				iterator_ = end_;
 				return *this;
@@ -520,16 +733,27 @@ namespace easy3d {
 		/// default constructor
 		Graph();
 
-		// destructor (is virtual, since we inherit from Geometry_representation)
-		virtual ~Graph();
+		/// destructor
+		~Graph() override = default;
 
-		/// copy constructor: copies \c rhs to \c *this. performs a deep copy of all properties.
+		/**
+		 * \brief Copy constructor: copies \c rhs to \c *this. Performs a deep copy of all properties.
+		 * \param rhs The graph to copy from.
+		 */
 		Graph(const Graph& rhs) { operator=(rhs); }
 
-		/// assign \c rhs to \c *this. performs a deep copy of all properties.
+		/**
+		 * \brief Assign \c rhs to \c *this. Performs a deep copy of all properties.
+		 * \param rhs The graph to assign from.
+		 * \return A reference to this graph.
+		 */
 		Graph& operator=(const Graph& rhs);
 
-		/// assign \c rhs to \c *this. does not copy custom properties.
+		/**
+		 * \brief Assign \c rhs to \c *this. Does not copy custom properties.
+		 * \param rhs The graph to assign from.
+		 * \return A reference to this graph.
+		 */
 		Graph& assign(const Graph& rhs);
 
 		//@}
@@ -539,10 +763,22 @@ namespace easy3d {
 		/// \name Add new elements by hand
 		//@{
 
-		/// add a new vertex with position \c p
+		/**
+		 * \brief Add a new vertex with position \c p.
+		 * \param p The position of the vertex.
+		 * \return The added vertex.
+		 */
 		Vertex add_vertex(const vec3& p);
 
-		/// add a new edge connecting vertices \c v1 and \c v2
+		/**
+		 * \brief Add a new edge connecting vertices \c v1 and \c v2.
+		 * \details An edge is unique, connecting two different vertices: adding a duplicate
+		 *		returns the existing edge and adding a self-loop fails.
+		 * \param v1 The first vertex.
+		 * \param v2 The second vertex.
+		 * \return The added (or already existing) edge, or an invalid edge if the vertices are
+		 *		not valid, deleted, or identical.
+		 */
 		Edge add_edge(const Vertex& v1, const Vertex& v2);
 		//@}
 
@@ -551,63 +787,93 @@ namespace easy3d {
 		/// \name Memory Management
 		//@{
 
-		/// returns number of (deleted and valid) vertices in the graph
-		unsigned int vertices_size() const { return (unsigned int)vprops_.size(); }
-		/// returns number of (deleted and valid) edges in the graph
-		unsigned int edges_size() const { return (unsigned int)eprops_.size(); }
+		/**
+		 * \brief Returns number of (deleted and valid) vertices in the graph.
+		 * \return The number of vertices.
+		 */
+		unsigned int vertices_size() const { return static_cast<unsigned int>(vprops_.size()); }
+		/**
+		 * \brief Returns number of (deleted and valid) edges in the graph.
+		 * \return The number of edges.
+		 */
+		unsigned int edges_size() const { return static_cast<unsigned int>(eprops_.size()); }
 
-		/// returns number of vertices in the graph
-		unsigned int n_vertices() const { return vertices_size() - deleted_vertices_; }
-		/// returns number of edges in the graph
+		/**
+		 * \brief Returns number of vertices in the graph.
+		 * \return The number of vertices.
+		 */
+		unsigned int n_vertices() const override { return vertices_size() - deleted_vertices_; }
+		/**
+		 * \brief Returns number of edges in the graph.
+		 * \return The number of edges.
+		 */
 		unsigned int n_edges() const { return edges_size() - deleted_edges_; }
 
-		/// returns true iff the graph is empty, i.e., has no vertices
-		bool empty() const { return n_vertices() == 0; }
-
-
-		/// clear graph: remove all vertices and edges
+		/**
+		 * \brief Removes all vertices, edges, and properties, and resets the garbage state.
+		 * \details After calling this method, the graph is the same as newly constructed.
+		 */
 		void clear();
-
-		/// remove unused memory from vectors
-		void free_memory();
-
-		/// reserve memory (mainly used in file readers)
+		/**
+		 * \brief Reserves memory for vertices and edges (mainly used in file readers)
+		 * \param nvertices The number of vertices to reserve.
+		 * \param nedges The number of edges to reserve.
+		 */
 		void reserve(unsigned int nvertices, unsigned int nedges);
-
-		/// resizes space for vertices, halfedges, edges, faces, and their currently
-		/// associated properties.
-		/// Note: ne is the number of edges. for halfedges, nh = 2 * ne. */
+		/**
+		 * \brief Resizes the space for vertices, edges, and their currently associated properties.
+		 * \param nv The number of vertices.
+		 * \param ne The number of edges.
+		 */
 		void resize(unsigned int nv, unsigned int ne) {
 			vprops_.resize(nv);
 			eprops_.resize(ne);
 		}
 
-		/// remove deleted vertices/edges/faces
-		void garbage_collection();
+		/**
+		 * \brief Checks if there are deleted vertices or edges.
+		 * \return True if there are deleted vertices or edges, false otherwise.
+		 */
+        bool has_garbage() const { return garbage_; }
+		/**
+		 * \brief Removes deleted vertices and edges.
+		 * \details The remaining elements are compacted towards the beginning of the arrays,
+		 *		which invalidates all vertex and edge handles of the graph.
+		 */
+		void collect_garbage();
 
+		/**
+		 * \brief Checks if a vertex is deleted.
+		 * \param v The vertex to check.
+		 * \return True if the vertex is deleted, false otherwise.
+		 * \sa collect_garbage()
+		 */
+		bool is_deleted(Vertex v) const { return vdeleted_[v]; }
+		/**
+		 * \brief Checks if an edge is deleted.
+		 * \param e The edge to check.
+		 * \return True if the edge is deleted, false otherwise.
+		 * \sa collect_garbage()
+		 */
+		bool is_deleted(Edge e) const { return edeleted_[e]; }
 
-		/// returns whether vertex \c v is deleted
-		/// \sa garbage_collection()
-		bool is_deleted(Vertex v) const
-		{
-			return vdeleted_[v];
-		}
-		/// returns whether edge \c e is deleted
-		/// \sa garbage_collection()
-		bool is_deleted(Edge e) const
-		{
-			return edeleted_[e];
-		}
-
-		/// return whether vertex \c v is valid, i.e. the index is stores it within the array bounds.
+		/**
+		 * \brief Checks if a vertex is valid, i.e., the index is within the array bounds.
+		 * \param v The vertex to check.
+		 * \return True if the vertex is valid, false otherwise.
+		 */
 		bool is_valid(Vertex v) const
 		{
-			return (0 <= v.idx()) && (v.idx() < (int)vertices_size());
+			return (0 <= v.idx()) && (v.idx() < static_cast<int>(vertices_size()));
 		}
-		/// return whether edge \c e is valid, i.e. the index is stores it within the array bounds.
+		/**
+		 * \brief Checks if an edge is valid, i.e., the index is within the array bounds.
+		 * \param e The edge to check.
+		 * \return True if the edge is valid, false otherwise.
+		 */
 		bool is_valid(Edge e) const
 		{
-			return (0 <= e.idx()) && (e.idx() < (int)edges_size());
+			return (0 <= e.idx()) && (e.idx() < static_cast<int>(edges_size()));
 		}
 		//@}
 
@@ -617,24 +883,39 @@ namespace easy3d {
 		/// \name Low-level connectivity
 		//@{
 
-		/// returns whether \c v is isolated, i.e., not incident to any edge
+		/**
+		 * \brief Checks if a vertex is isolated (not incident to any edge).
+		 * \param v The vertex to check.
+		 * \return True if the vertex is isolated, false otherwise.
+		 */
 		bool is_isolated(Vertex v) const
 		{
 			return vconn_[v].edges_.empty();
 		}
 
-		/// returns the vertex the halfedge \c h points to
-		Vertex to_vertex(Edge h) const
+		/**
+		 * \brief Returns the i-th vertex of an edge.
+		 * \param e The edge.
+		 * \param i The index (0 or 1).
+		 * \return The i-th vertex of the edge.
+		 */
+		Vertex vertex(Edge e, unsigned int i) const
 		{
-			return econn_[h].target_;
+			assert(i<=1);
+			if (i == 0)
+			    return econn_[e].source_;
+			else
+                return econn_[e].target_;
 		}
 
-		/// returns the vertex the halfedge \c h emanates from
-		Vertex from_vertex(Edge h) const
-		{
-			return econn_[h].source_;
-		}
-
+		/// Return the source vertex of an edge.
+        /// \param e Edge to query.
+        /// \return Edge source vertex.
+        Vertex source(Edge e) const { return econn_[e].source_; }
+		/// Return the target vertex of an edge.
+        /// \param e Edge to query.
+        /// \return Edge target vertex.
+        Vertex target(Edge e) const { return econn_[e].target_; }
 		//@}
 
 	public: //--------------------------------------------------- property handling
@@ -642,125 +923,225 @@ namespace easy3d {
 		/// \name Property handling
 		//@{
 
-		/** add a vertex property of type \c T with name \c name and default value \c t.
-		 fails if a property named \c name exists already, since the name has to be unique.
-		 in this case it returns an invalid property */
+		/**
+		 * \brief Adds a vertex property.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \param t The default value of the property.
+		 * \return The added vertex property. The operation fails if a property with the same name already exists,
+		 *		since the name has to be unique. In this case, it returns an invalid property.
+		 */
 		template <class T> VertexProperty<T> add_vertex_property(const std::string& name, const T t = T())
 		{
 			return VertexProperty<T>(vprops_.add<T>(name, t));
 		}
-		/** add a edge property of type \c T with name \c name and default value \c t.
-		 fails if a property named \c name exists already, since the name has to be unique.
-		 in this case it returns an invalid property */
+		/**
+		 * \brief Adds an edge property.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \param t The default value of the property.
+		 * \return The added edge property. The operation fails if a property with the same name already exists,
+		 *		since the name has to be unique. In this case, it returns an invalid property.
+		 */
 		template <class T> EdgeProperty<T> add_edge_property(const std::string& name, const T t = T())
 		{
 			return EdgeProperty<T>(eprops_.add<T>(name, t));
 		}
-		/** add a model property of type \c T with name \c name and default value \c t.
-		 fails if a property named \c name exists already, since the name has to be unique.
-		 in this case it returns an invalid property */
+		/**
+		 * \brief Adds a model property.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \param t The default value of the property.
+		 * \return The added model property. The operation fails if a property with the same name already exists,
+		 *		since the name has to be unique. In this case, it returns an invalid property.
+		 */
 		template <class T> ModelProperty<T> add_model_property(const std::string& name, const T t = T())
 		{
 			return ModelProperty<T>(mprops_.add<T>(name, t));
 		}
 
-
-		/** get the vertex property named \c name of type \c T. returns an invalid
-		 VertexProperty if the property does not exist or if the type does not match. */
+		/**
+		 * \brief Gets the vertex property of the specified type and name.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \return The vertex property. If the property does not exist or the type does not match, it returns an
+		 *		invalid property.
+		 */
 		template <class T> VertexProperty<T> get_vertex_property(const std::string& name) const
 		{
 			return VertexProperty<T>(vprops_.get<T>(name));
 		}
-		/** get the edge property named \c name of type \c T. returns an invalid
-		 VertexProperty if the property does not exist or if the type does not match. */
+		/**
+		 * \brief Gets the edge property of the specified type and name.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \return The edge property. If the property does not exist or the type does not match, it returns an
+		 *		invalid property.
+		 */
 		template <class T> EdgeProperty<T> get_edge_property(const std::string& name) const
 		{
 			return EdgeProperty<T>(eprops_.get<T>(name));
 		}
-		/** get the model property named \c name of type \c T. returns an invalid
-		 ModelProperty if the property does not exist or if the type does not match. */
+		/**
+		 * \brief Gets the model property of the specified type and name.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \return The model property. If the property does not exist or the type does not match, it returns an
+		 *		invalid property.
+		 */
 		template <class T> ModelProperty<T> get_model_property(const std::string& name) const
 		{
 			return ModelProperty<T>(mprops_.get<T>(name));
 		}
 
-
-		/** if a vertex property of type \c T with name \c name exists, it is returned.
-		 otherwise this property is added (with default value \c t) */
+		/**
+		 * \brief Gets or adds a vertex property.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \param t The default value of the property.
+		 * \return The vertex property.
+		 */
 		template <class T> VertexProperty<T> vertex_property(const std::string& name, const T t = T())
 		{
 			return VertexProperty<T>(vprops_.get_or_add<T>(name, t));
 		}
-		/** if an edge property of type \c T with name \c name exists, it is returned.
-		 otherwise this property is added (with default value \c t) */
+		/**
+		 * \brief Gets or adds an edge property.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \param t The default value of the property.
+		 * \return The edge property.
+		 */
 		template <class T> EdgeProperty<T> edge_property(const std::string& name, const T t = T())
 		{
 			return EdgeProperty<T>(eprops_.get_or_add<T>(name, t));
 		}
 
-		/** if a model property of type \c T with name \c name exists, it is returned.
-		otherwise this property is added (with default value \c t) */
+		/**
+		 * \brief Gets or adds a model property.
+		 * \tparam T The type of the property.
+		 * \param name The name of the property.
+		 * \param t The default value of the property.
+		 * \return The model property.
+		 */
 		template <class T> ModelProperty<T> model_property(const std::string& name, const T t = T())
 		{
 			return ModelProperty<T>(mprops_.get_or_add<T>(name, t));
 		}
 
+        /// Remove a vertex property handle.
+        /// \param p Property handle to remove; invalidated on success.
+        /// \return True if the property was removed.
+        template<class T>
+        bool remove_vertex_property(VertexProperty<T> &p) { return vprops_.remove(p); }
 
-		/// remove the vertex property \c p
-		template <class T> void remove_vertex_property(VertexProperty<T>& p)
-		{
-			vprops_.remove(p);
-		}
-		/// remove the edge property \c p
-		template <class T> void remove_edge_property(EdgeProperty<T>& p)
-		{
-			eprops_.remove(p);
-		}
-		/// remove the model property \c p
-		template <class T> void remove_model_property(ModelProperty<T>& p)
-		{
-			mprops_.remove(p);
-		}
+        /// Remove a vertex property by name.
+        /// \param n Property name.
+        /// \return True if the property was removed.
+        bool remove_vertex_property(const std::string &n) { return vprops_.remove(n); }
 
+        /// Remove an edge property handle.
+        /// \param p Property handle to remove; invalidated on success.
+        /// \return True if the property was removed.
+        template<class T>
+        bool remove_edge_property(EdgeProperty<T> &p) { return eprops_.remove(p); }
 
-		/** get the type_info \c T of vertex property named \c. returns an typeid(void)
-		 if the property does not exist or if the type does not match. */
-		const std::type_info& get_vertex_property_type(const std::string& name)
+        /// Remove an edge property by name.
+        /// \param n Property name.
+        /// \return True if the property was removed.
+        bool remove_edge_property(const std::string &n) { return eprops_.remove(n); }
+
+        /// Remove a model property handle.
+        /// \param p Property handle to remove; invalidated on success.
+        /// \return True if the property was removed.
+        template<class T>
+        bool remove_model_property(ModelProperty<T> &p) { return mprops_.remove(p); }
+
+        /// Remove a model property by name.
+        /// \param n Property name.
+        /// \return True if the property was removed.
+        bool remove_model_property(const std::string &n) { return mprops_.remove(n); }
+
+        /// Rename a vertex property.
+        /// \param old_name Existing property name.
+        /// \param new_name New property name.
+        /// \return True if the property was found and renamed.
+        bool rename_vertex_property(const std::string &old_name, const std::string &new_name) {
+            return vprops_.rename(old_name, new_name);
+        }
+
+        /// Rename an edge property.
+        /// \param old_name Existing property name.
+        /// \param new_name New property name.
+        /// \return True if the property was found and renamed.
+        bool rename_edge_property(const std::string &old_name, const std::string &new_name) {
+            return eprops_.rename(old_name, new_name);
+        }
+
+        /// Rename a model property.
+        /// \param old_name Existing property name.
+        /// \param new_name New property name.
+        /// \return True if the property was found and renamed.
+        bool rename_model_property(const std::string &old_name, const std::string &new_name) {
+            return mprops_.rename(old_name, new_name);
+        }
+
+		/**
+		 * \brief Gets the type information of a vertex property.
+		 * \param name The name of the property.
+		 * \return The type information of the property. Returns a typeid(void) if the property does not exist or
+		 *		if the type does not match.
+		 */
+		const std::type_info& get_vertex_property_type(const std::string& name) const
 		{
 			return vprops_.get_type(name);
 		}
-		/** get the type_info \c T of edge property named \c. returns an typeid(void)
-		 if the property does not exist or if the type does not match. */
-		const std::type_info& get_edge_property_type(const std::string& name)
+		/**
+		 * \brief Gets the type information of an edge property.
+		 * \param name The name of the property.
+		 * \return The type information of the property. Returns a typeid(void) if the property does not exist or
+		 *		if the type does not match.
+		 */
+		const std::type_info& get_edge_property_type(const std::string& name) const
 		{
 			return eprops_.get_type(name);
 		}
-		/** get the type_info \c T of model property named \c. returns an typeid(void)
-		 if the property does not exist or if the type does not match. */
+		/**
+		 * \brief Gets the type information of a model property.
+		 * \param name The name of the property.
+		 * \return The type information of the property. Returns a typeid(void) if the property does not exist or
+		 *		if the type does not match.
+		 */
 		const std::type_info& get_model_property_type(const std::string& name) const
 		{
 			return mprops_.get_type(name);
 		}
 
 
-		/// returns the names of all vertex properties
+		/// Return the names of all vertex properties.
+		/// \return Vertex property names.
 		std::vector<std::string> vertex_properties() const
 		{
 			return vprops_.properties();
 		}
-		/// returns the names of all edge properties
+		/// Return the names of all edge properties.
+		/// \return Edge property names.
 		std::vector<std::string> edge_properties() const
 		{
 			return eprops_.properties();
 		}
-		/// returns the names of all model properties
+		/// Return the names of all model properties.
+		/// \return Model property names.
 		std::vector<std::string> model_properties() const
 		{
 			return mprops_.properties();
 		}
 
-		/// prints the names of all properties
-		void property_stats() const;
+		/**
+		 * \brief Prints the names of all properties to an output stream.
+		 * \param output The output stream.
+		 */
+		void property_stats(std::ostream& output) const;
 
 		//@}
 
@@ -770,49 +1151,75 @@ namespace easy3d {
 		/// \name Iterators & Circulators
 		//@{
 
-		/// returns start iterator for vertices
+		/**
+		 * \brief Returns the start iterator for vertices.
+		 * \return The start iterator for vertices.
+		 */
 		VertexIterator vertices_begin() const
 		{
 			return VertexIterator(Vertex(0), this);
 		}
 
-		/// returns end iterator for vertices
+		/**
+		 * \brief Returns the end iterator for vertices.
+		 * \return The end iterator for vertices.
+		 */
 		VertexIterator vertices_end() const
 		{
-			return VertexIterator(Vertex(vertices_size()), this);
+			return VertexIterator(Vertex(static_cast<int>(vertices_size())), this);
 		}
 
-		/// returns vertex container for C++11 range-based for-loops
+		/**
+		 * \brief Returns the vertex container for range-based for-loops.
+		 * \return The vertex container.
+		 */
 		VertexContainer vertices() const
 		{
 			return VertexContainer(vertices_begin(), vertices_end());
 		}
 
-		/// returns start iterator for edges
+		/**
+		 * \brief Returns the start iterator for edges.
+		 * \return The start iterator for edges.
+		 */
 		EdgeIterator edges_begin() const
 		{
 			return EdgeIterator(Edge(0), this);
 		}
 
-		/// returns end iterator for edges
+		/**
+		 * \brief Returns the end iterator for edges.
+		 * \return The end iterator for edges.
+		 */
 		EdgeIterator edges_end() const
 		{
-			return EdgeIterator(Edge(edges_size()), this);
+			return EdgeIterator(Edge(static_cast<int>(edges_size())), this);
 		}
 
-		/// returns edge container for C++11 range-based for-loops
+		/**
+		 * \brief Returns the edge container for range-based for-loops.
+		 * \return The edge container.
+		 */
 		EdgeContainer edges() const
 		{
 			return EdgeContainer(edges_begin(), edges_end());
 		}
 
-		/// returns circulator for vertices around vertex \c v
+		/**
+		 * \brief Returns the circulator for vertices around a vertex.
+		 * \param v The vertex.
+		 * \return The circulator for vertices around the vertex.
+		 */
 		VertexAroundVertexCirculator vertices(Vertex v) const
 		{
 			return VertexAroundVertexCirculator(this, v);
 		}
 
-		/// returns circulator for edges around vertex \c v
+		/**
+		 * \brief Returns the circulator for edges around a vertex.
+		 * \param v The vertex.
+		 * \return The circulator for edges around the vertex.
+		 */
 		EdgeAroundVertexCirculator edges(Vertex v) const
 		{
 		    return EdgeAroundVertexCirculator(this, v);
@@ -825,18 +1232,38 @@ namespace easy3d {
 		/// \name Higher-level Topological Operations
 		//@{
 
-
-		/** returns the valence (number of incident edges or neighboring vertices)
-		 of vertex \c v. */
+		/**
+		 * \brief Returns the valence (number of incident edges or neighboring vertices) of a vertex.
+		 * \param v The vertex.
+		 * \return The valence of the vertex.
+		 */
 		unsigned int valence(Vertex v) const;
 
-		/// find the edge (a,b)
+		/**
+		 * \brief Finds the edge connecting two vertices.
+		 * \param a The first vertex.
+		 * \param b The second vertex.
+		 * \return The edge connecting the vertices, or an invalid edge if there is no such
+		 *		edge or one of the vertices is not valid.
+		 */
 		Edge find_edge(Vertex a, Vertex b) const;
 
-		/// deletes the vertex \c v from the mesh
+		/**
+		 * \brief Deletes a vertex from the graph.
+		 * \details The incident edges are deleted as well. Both vertices and edges are only
+		 *		marked as deleted: the space is reclaimed by collect_garbage().
+		 * \param v The vertex to delete.
+		 * \sa delete_edge(), collect_garbage()
+		 */
 		void delete_vertex(Vertex v);
 
-		/// deletes the edge \c e from the mesh
+		/**
+		 * \brief Deletes an edge from the graph.
+		 * \details The edge is removed from the adjacency lists of its endpoints and marked as
+		 *		deleted: the space is reclaimed by collect_garbage().
+		 * \param e The edge to delete.
+		 * \sa delete_vertex(), collect_garbage()
+		 */
 		void delete_edge(Edge e);
 		//@}
 
@@ -846,19 +1273,37 @@ namespace easy3d {
 		/// \name Geometry-related Functions
 		//@{
 
-		/// position of a vertex (read only)
+		/**
+		 * \brief Returns the position of a vertex (read-only).
+		 * \param v The vertex.
+		 * \return The position of the vertex.
+		 */
 		const vec3& position(Vertex v) const { return vpoint_[v]; }
 
-		/// position of a vertex
+		/**
+		 * \brief Returns the position of a vertex.
+		 * \param v The vertex.
+		 * \return The position of the vertex.
+		 */
 		vec3& position(Vertex v) { return vpoint_[v]; }
 
-		/// vector of vertex positions (read only)
+		/**
+		 * \brief Returns the vector of vertex positions (read-only).
+		 * \return The vector of vertex positions.
+		 */
 		const std::vector<vec3>& points() const { return vpoint_.vector(); }
 
-		/// vector of vertex positions
+		/**
+		 * \brief Returns the vector of vertex positions.
+		 * \return The vector of vertex positions.
+		 */
 		std::vector<vec3>& points() { return vpoint_.vector(); }
 
-		/// compute the length of edge \c e.
+		/**
+		 * \brief Computes the length of an edge.
+		 * \param e The edge.
+		 * \return The length of the edge.
+		 */
 		float edge_length(Edge e) const;
 
 		//@}
@@ -866,25 +1311,19 @@ namespace easy3d {
 
 	private: //---------------------------------------------- allocate new elements
 
-		/// allocate a new vertex, resize vertex properties accordingly.
+		/// Allocate a new vertex, resize vertex properties accordingly.
 		Vertex new_vertex()
 		{
 			vprops_.push_back();
-			return Vertex(vertices_size() - 1);
+			return Vertex(static_cast<int>(vertices_size() - 1));
 		}
 
-		/// allocate a new edge, resize edge roperties accordingly.
+		/// Allocate a new edge, resize edge properties accordingly.
 		Edge new_edge()
 		{
 			eprops_.push_back();
-			return Edge(edges_size() - 1);
+			return Edge(static_cast<int>(edges_size() - 1));
 		}
-
-
-	private: //--------------------------------------------------- helper functions
-
-		/// are there deleted vertices, edges or faces?
-		bool garbage() const { return garbage_; }
 
 
 	private: //------------------------------------------------------- private data
@@ -910,19 +1349,26 @@ namespace easy3d {
 	//------------------------------------------------------------ output operators
 
 
-	inline std::ostream& operator<<(std::ostream& os, Graph::Vertex v)
-	{
+    /**
+     * \brief Output stream support for Graph::Vertex.
+     * \param os The output stream.
+     * \param v The vertex.
+     * \return The output stream.
+     */
+	inline std::ostream& operator<<(std::ostream& os, Graph::Vertex v) {
 		return (os << 'v' << v.idx());
 	}
 
-	inline std::ostream& operator<<(std::ostream& os, Graph::Edge e)
-	{
+    /**
+     * \brief Output stream support for Graph::Edge.
+     * \param os The output stream.
+     * \param e The edge.
+     * \return The output stream.
+     */
+	inline std::ostream& operator<<(std::ostream& os, Graph::Edge e) {
 		return (os << 'e' << e.idx());
 	}
 
-
 } // namespace easy3d
 
-#endif // EASY3D_GRAPH_H
-
-
+#endif // EASY3D_CORE_GRAPH_H
