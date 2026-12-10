@@ -432,8 +432,8 @@ void PolyFitViewer::draw_about_window() {
         "PolyFit implements the hypothesis and selection based surface reconstruction "
         "method described in the following paper:");
     ImGui::Spacing();
-    ImGui::TextWrapped("Liangliang Nan and Peter Wonka.");
-    ImGui::TextWrapped("PolyFit: Polygonal Surface Reconstruction from Point Clouds. ICCV 2017.");
+    ImGui::TextWrapped("\tLiangliang Nan and Peter Wonka.");
+    ImGui::TextWrapped("\tPolyFit: Polygonal Surface Reconstruction from Point Clouds. ICCV 2017.");
     ImGui::Spacing();
     ImGui::TextWrapped(
         "Extract planes? You can use the Mapple program for plane extraction. "
@@ -442,7 +442,7 @@ void PolyFitViewer::draw_about_window() {
     ImGui::TextWrapped("For comments, suggestions, or any issues, please contact "
                        "liangliang.nan@gmail.com.");
     ImGui::Spacing();
-    ImGui::TextWrapped("Liangliang Nan, https://3d.bk.tudelft.nl/liangliang/");
+    ImGui::TextWrapped("Liangliang Nan\nhttps://3d.bk.tudelft.nl/liangliang/");
 
     ImGui::Spacing();
     if (ImGui::Button("Close", ImVec2(90.0f, 0.0f)))
