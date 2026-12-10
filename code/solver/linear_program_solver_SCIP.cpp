@@ -141,7 +141,7 @@ bool LinearProgramSolver::_solve_SCIP(const LinearProgram* program) {
 
 		// SCIP_VERSION counts the three numbers as one integer: 803 is version 8.0.3.
 		LOG(INFO) << "using the SCIP solver (version " << SCIP_VERSION / 100 << "."
-		          << (SCIP_VERSION / 10) % 10 << "." << SCIP_VERSION % 10 << ").";
+		          << (SCIP_VERSION / 10) % 10 << "." << SCIP_VERSION % 10 << ")";
 
 		bool status = false;
 		// this tells scip to start the solution process

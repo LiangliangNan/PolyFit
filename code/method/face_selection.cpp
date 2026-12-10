@@ -265,7 +265,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	// x[num_faces] ... x[num_faces + num_edges] : binary labels of all the intersecting edges (remain or not)
 	// x[num_faces + num_edges] ... x[num_faces + num_edges + num_edges] : binary labels of corner edges (sharp edge of not)
 
-	LOG(INFO) << "formulating binary program....";
+	LOG(INFO) << "formulating binary program...";
 	w.start();
 
 	std::size_t num_faces = model_->n_faces();
@@ -426,7 +426,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 #endif
 
 	LOG(INFO) << "#total constraints: " << program_.constraints().size();
-	LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec";
+	LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec.";
 
 	//////////////////////////////////////////////////////////////////////////
 
@@ -446,7 +446,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	bool succeeded = false;
 	LinearProgramSolver solver;
 	if (solver.solve(&program_, solver_name)) {
-		LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec";
+		LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec.";
 
 		// mark results
 		const std::vector<double>& X = solver.solution();
@@ -549,7 +549,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
     // binary variables:
     // x[0] ... x[num_faces - 1] : binary labels of all the input faces
 
-    LOG(INFO) << "formulating binary program....";
+    LOG(INFO) << "formulating binary program...";
     w.start();
 
     program_.clear();
@@ -598,7 +598,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
 
     LOG(INFO) << "#total variables: " << program_.variables().size();
     LOG(INFO) << "#total constraints: " << program_.constraints().size();
-    LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec";
+    LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec.";
 
     //////////////////////////////////////////////////////////////////////////
 
@@ -608,7 +608,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
 
     LinearProgramSolver solver;
     if (solver.solve(&program_, solver_name)) {
-        LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec";
+        LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec.";
 
         const std::vector<double>& X = solver.solution();
 

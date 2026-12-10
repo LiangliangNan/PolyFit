@@ -78,8 +78,8 @@ bool weights_from_name(const std::string &file_name,
  */
 int main(int argc, char **argv)
 {
-    argc = 2;
-    argv[1] = "/Users/lnan/Downloads/PolyFit_data";
+    // argc = 2;
+    // argv[1] = "/Users/lnan/Downloads/PolyFit_data";
     // the folder with the input point clouds (one *.vg or *.bvg file for each model)
     const std::string data_dir = (argc > 1) ? argv[1] : std::string(POLYFIT_ROOT_DIR) + "/data";
     if (!easy3d::file_system::is_directory(data_dir)) {

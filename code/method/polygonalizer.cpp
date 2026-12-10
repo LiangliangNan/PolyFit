@@ -941,9 +941,9 @@ easy3d::SurfaceMesh* Polygonalizer::merge() {
     // opposite direction for a non-convex polygon, so the normals are set at creation (above).
 
     LOG(INFO) << "faces on the same plane merged: "
-              << model_->n_faces() << " faces -> "
-              << result->n_faces() << " polygons, "
-              << num_faces_kept << " faces could not be merged";
+              << model_->n_faces() << " -> "
+              << result->n_faces() << ", "
+              << num_faces_kept << " face(s) could not be merged";
 
     return result;
 }
