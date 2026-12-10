@@ -23,6 +23,7 @@
 #include <easy3d/core/surface_mesh.h>
 #include <easy3d/core/vertex_group.h>
 
+#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -95,8 +96,6 @@ public:
 	 * @brief A set of faces that intersect at one edge.
 	 */
 	struct SuperEdge : public std::vector<easy3d::SurfaceMesh::Halfedge> {
-		const easy3d::vec3* s;
-		const easy3d::vec3* t;
 	};
 	typedef std::vector<SuperEdge>		Adjacency;
 

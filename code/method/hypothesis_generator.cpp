@@ -1246,10 +1246,27 @@ HypothesisGenerator::Adjacency HypothesisGenerator::extract_adjacency(easy3d::Su
 
 	vertex_source_planes_ = mesh->get_vertex_property< std::set<easy3d::Plane3*> >("VertexSourcePlanes");
 
-	// an edge is denoted by its two end points
-	typedef std::map< const easy3d::vec3*, std::set<easy3d::SurfaceMesh::Halfedge> >	Edge_map;
-	typedef std::map< const easy3d::vec3*, Edge_map >								Face_pool;
+	// An edge is denoted by its two end points. The three planes of a point identify that point:
+	// the identifiers do not depend on the addresses of the planes, which are different in each
+	// run. The order of the points here is the order of the constraints of the linear program, so
+	// the reconstruction would give another result if the order came from the addresses.
+	typedef std::array<std::size_t, 3>								Point_id;
+	typedef std::map< Point_id, std::set<easy3d::SurfaceMesh::Halfedge> >	Edge_map;
+	typedef std::map< Point_id, Edge_map >								Face_pool;
 	Face_pool face_pool;
+
+	auto point_id = [this](const std::set<easy3d::Plane3*>& planes) {
+		std::size_t id[3] = { std::size_t(-1), std::size_t(-1), std::size_t(-1) };
+		std::size_t k = 0;
+		for (auto p : planes) {
+			if (k == 3)
+				break;
+			std::map<const easy3d::Plane3*, std::size_t>::const_iterator pos = plane_ids_.find(p);
+			id[k++] = (pos == plane_ids_.end() ? std::size_t(-1) : pos->second);
+		}
+		std::sort(id, id + 3);
+		return Point_id{ id[0], id[1], id[2] };
+	};
 
 	for (auto h : mesh->halfedges()) {
 		if (!mesh->face(h).is_valid())
@@ -1263,13 +1280,9 @@ HypothesisGenerator::Adjacency HypothesisGenerator::extract_adjacency(easy3d::Su
 		assert(set_s.size() == 3);
 		assert(set_t.size() == 3);
 
-		std::vector<easy3d::Plane3*> s_planes(set_s.begin(), set_s.end());
-		easy3d::vec3* s = triplet_intersection_[s_planes[0]][s_planes[1]][s_planes[2]];
-
-		std::vector<easy3d::Plane3*> t_planes(set_t.begin(), set_t.end());
-		easy3d::vec3* t = triplet_intersection_[t_planes[0]][t_planes[1]][t_planes[2]];
-
-		if (s > t)
+		Point_id s = point_id(set_s);
+		Point_id t = point_id(set_t);
+		if (t < s)
 			std::swap(s, t);
 		face_pool[s][t].insert(h);
 	}
@@ -1284,15 +1297,11 @@ HypothesisGenerator::Adjacency HypothesisGenerator::extract_adjacency(easy3d::Su
 	Adjacency fans;
 	Face_pool::const_iterator it = face_pool.begin();
 	for (; it != face_pool.end(); ++it) {
-		const easy3d::vec3* s = it->first;
 		const Edge_map& tmp = it->second;
 		Edge_map::const_iterator cur = tmp.begin();
 		for (; cur != tmp.end(); ++cur) {
-			const easy3d::vec3* t = cur->first;
 			const std::set<easy3d::SurfaceMesh::Halfedge>& faces = cur->second;
 			SuperEdge fan;
-			fan.s = s;
-			fan.t = t;
 			fan.insert(fan.end(), faces.begin(), faces.end());
 			fans.push_back(fan);
 

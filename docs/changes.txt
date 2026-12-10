@@ -26,7 +26,8 @@ tags are in brackets. This file lists the major changes only: the full history i
     plane then lost their precision, the plane could get no face, and the model had a hole. The
     origin point now uses the largest coefficient by size.
   - The cut order of the planes no longer depends on memory addresses, so a reconstruction gives
-    the same result at each run.
+    the same result at each run. The constraints of the optimization keep a fixed order too: they
+    follow the identifiers of the planes, not the addresses of the intersection points.
   - A planar segment with fewer than three points, or with all its points on a line, is skipped
     before the bounding box mesh is built.
   - The error message of a degenerate case also prints the plane and the segment.
