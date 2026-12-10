@@ -31,7 +31,7 @@ You can also build PolyFit from the source code (Python users see [here](./code/
    
 * Clone the repository or download the [source code](https://github.com/LiangliangNan/PolyFit).
 * Dependencies
-  - A C++ compiler and CMake (3.12 or newer). All other libraries are part of the source code (see `code/3rd_party`).
+  - All source code are included. The only thing you need is to set up the development environment: a C++ compiler and CMake (3.12 or newer).
   - On Linux the OpenGL and X11 development headers are needed, because GLFW is built from the source:
     `sudo apt-get install build-essential cmake libgl1-mesa-dev mesa-common-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`.
    
@@ -65,24 +65,6 @@ You can also build PolyFit from the source code (Python users see [here](./code/
   - Option 3: Use CMake-Gui to generate project files for your favorite IDE. Then load the project to your IDE and build it. For Windows users: your IDE must be set for `x64`.
   
   Don't have any experience with C/C++ programming? Have a look at [How to build PolyFit step by step](./docs/How_to_build.md).
-
-* Package PolyFit
-
-  [code/PolyFit/deploy/package_polyfit.py](./code/PolyFit/deploy/package_polyfit.py) copies the built application, the
-  libraries it loads and its resources into a package that runs without the build tree. The system libraries stay out.
-  - macOS: an `.app` bundle, plus a `.dmg` with an `/Applications` link when you add `--dmg`.
-  - The details for the three platforms and for the Python module are in
-    [How to deploy PolyFit](./docs/How_to_deploy.md).
-  - Linux: a folder with the executable, `lib/` and `resources/`. `patchelf` sets the library search path.
-  - Windows: a folder with the executable, the DLLs of the build, the Visual C++ runtime (`msvcp140.dll`,
-    `vcruntime140.dll`, ...) and `resources/`. The package starts on a machine that never installed the Microsoft Visual
-    C++ Redistributable. Windows 10 or newer is needed, because the Universal CRT is part of the system.
-
-  ```
-  $ python3 code/PolyFit/deploy/package_polyfit.py --build-dir build --output dist/PolyFit-linux
-  $ python3 code/PolyFit/deploy/package_polyfit.py --build-dir build --output dist/PolyFit-macos --dmg
-  $ python code/PolyFit/deploy/package_polyfit.py --build-dir build --config Release --output dist/PolyFit-windows
-  ```
   
 ---
 
