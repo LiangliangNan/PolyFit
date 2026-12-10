@@ -599,7 +599,7 @@ LinearProgramSolver::SolverName PolyFitViewer::active_solver() const {
 
 
 void PolyFitViewer::open_file_dialog() {
-    const std::vector<std::string> filetypes = {"*.vg", "*.bvg", "*.obj"};
+    const std::vector<std::string> filetypes = { "Supported formats (*.vg *.bvg *.obj)" };
     const std::string file_name = easy3d::dialog::open("Please choose the file to open", "", filetypes);
     if (!file_name.empty())
         open_file(file_name);
@@ -680,7 +680,7 @@ void PolyFitViewer::save_mesh(easy3d::SurfaceMesh* mesh, std::string& file_name,
         return;
     }
 
-    const std::string chosen = easy3d::dialog::save("Please choose a file name", file_name, {"*.obj"});
+    const std::string chosen = easy3d::dialog::save("Please choose a file name", file_name, {"Supported format (*.obj)" });
     if (chosen.empty())
         return;
 
@@ -697,7 +697,7 @@ void PolyFitViewer::snapshot_screen() {
     std::string default_name = optimized_mesh_file_.empty()         ? "snapshot" : easy3d::file_system::name_less_extension(optimized_mesh_file_);
     default_name += ".png";
 
-    const std::string file_name = easy3d::dialog::save("Please choose a file name", default_name, {"*.png", "*.bmp"});
+    const std::string file_name = easy3d::dialog::save("Please choose a file name", default_name, {"Image formats (*.png *.bmp)" });
     if (file_name.empty())
         return;
 
