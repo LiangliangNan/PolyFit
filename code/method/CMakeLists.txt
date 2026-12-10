@@ -7,7 +7,7 @@ set(method_HEADERS
         hypothesis_generator.h
         method_common.h
         method_global.h
-        plane_merger.h
+        polygonalizer.h
         reconstruction.h
         )
 
@@ -15,7 +15,7 @@ set(method_SOURCES
         face_selection.cpp
         hypothesis_generator.cpp
         method_global.cpp
-        plane_merger.cpp
+        polygonalizer.cpp
         reconstruction.cpp
         )
 

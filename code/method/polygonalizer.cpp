@@ -13,7 +13,7 @@
  \endcond */
 
 
-#include <method/plane_merger.h>
+#include <method/polygonalizer.h>
 
 #include <easy3d/algo/geometry.h>
 #include <easy3d/core/types.h>
@@ -397,21 +397,21 @@ namespace {
 } // namespace
 
 
-PlaneMerger::PlaneMerger(easy3d::SurfaceMesh* model)
+Polygonalizer::Polygonalizer(easy3d::SurfaceMesh* model)
     : model_(model)
     , epsilon_(-1.0)
 {
 }
 
 
-PlaneMerger::~PlaneMerger() {
+Polygonalizer::~Polygonalizer() {
     model_ = nullptr;
 }
 
 
-easy3d::SurfaceMesh* PlaneMerger::merge() {
+easy3d::SurfaceMesh* Polygonalizer::merge() {
     if (model_ == nullptr || model_->n_faces() == 0) {
-        LOG(ERROR) << "plane merger: the model has no face";
+        LOG(ERROR) << "polygonalizer: the model has no face";
         return nullptr;
     }
 
@@ -422,7 +422,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
         box.add_point(model_->position(v));
     const double scale = box.diagonal();   // the length of the diagonal of the box
     if (scale <= 0.0 || !std::isfinite(scale)) {
-        LOG(ERROR) << "plane merger: the model has no size";
+        LOG(ERROR) << "polygonalizer: the model has no size";
         return nullptr;
     }
 
@@ -502,7 +502,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
     }
 
     if (faces.empty()) {
-        LOG(ERROR) << "plane merger: the model has no face";
+        LOG(ERROR) << "polygonalizer: the model has no face";
         return nullptr;
     }
 
@@ -520,7 +520,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
         }
     }
     if (num_doubled_edges > 0) {
-        LOG(WARNING) << "plane merger: " << num_doubled_edges
+        LOG(WARNING) << "polygonalizer: " << num_doubled_edges
                      << " edges are used twice in the same direction";
     }
 
@@ -852,7 +852,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
             else
                 ++num_outers;
         }
-        LOG(WARNING) << "plane merger: a region is kept as separate faces ("
+        LOG(WARNING) << "polygonalizer: a region is kept as separate faces ("
                      << regions[r].facets.size() << " faces, "
                      << num_outers << " outer loops, "
                      << num_holes << " holes)";
@@ -917,12 +917,12 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
             ++num_faces_skipped;    // a polygon that makes the surface non-manifold
     }
     if (num_faces_skipped > 0) {
-        LOG(WARNING) << "plane merger: " << num_faces_skipped
+        LOG(WARNING) << "polygonalizer: " << num_faces_skipped
                      << " polygons could not be added to the merged model";
     }
 
     if (result->n_faces() == 0) {
-        LOG(ERROR) << "plane merger: failed creating the merged model";
+        LOG(ERROR) << "polygonalizer: failed creating the merged model";
         delete result;
         return nullptr;
     }

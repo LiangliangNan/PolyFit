@@ -23,7 +23,7 @@ tags are in brackets. This file lists the major changes only: the full history i
   - The comments of the method name the sections and the equations of the paper.
 
 2026-12-09
-  - Work on the new code base: the PlaneMerger, and a FaceSelection::optimize() that
+  - Work on the new code base: the Polygonalizer, and a FaceSelection::optimize() that
     returns true or false. The examples show a message and a hint when they fail.
 
 2026-12-04

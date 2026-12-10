@@ -13,15 +13,15 @@
  \endcond */
 
 
-#ifndef POLYFIT_PLANE_MERGER_H
-#define POLYFIT_PLANE_MERGER_H
+#ifndef POLYFIT_POLYGONALIZER_H
+#define POLYFIT_POLYGONALIZER_H
 
 #include <method/method_common.h>
 
 #include <easy3d/core/surface_mesh.h>
 
 /**
- * @brief Merges the faces that lie on the same plane into a single polygon.
+ * @brief Merges the faces that lie on the same plane into a single polygonal face.
  * @details The result of the face selection step is a set of convex faces. Several faces can
  *      lie on the same plane (they originate from the same candidate plane). PolyFit renders
  *      only the edges between different planes, but other software shows all the faces and
@@ -40,20 +40,20 @@
  *      vertex to trace the boundary of a plane.
  *      The input model is not modified.
  */
-class METHOD_API PlaneMerger
+class METHOD_API Polygonalizer
 {
 public:
     /**
-     * @brief Creates the merger for a model.
+     * @brief Creates the polygonalizer for a model.
      * @param model The reconstructed model (e.g., the result of FaceSelection::optimize()).
      *      It is not modified.
      */
-    explicit PlaneMerger(easy3d::SurfaceMesh* model);
+    explicit Polygonalizer(easy3d::SurfaceMesh* model);
 
     /**
-     * @brief Destroys the merger. The model is not deleted.
+     * @brief Destroys the polygonalizer. The model is not deleted.
      */
-    ~PlaneMerger();
+    ~Polygonalizer();
 
     /**
      * @brief Merges the faces that lie on the same plane.
@@ -65,7 +65,7 @@ public:
      * @brief Sets the distance under which a vertex is on a straight boundary.
      * @details A vertex on a straight boundary is removed. It is on a straight boundary when
      *      its distance to the segment between its two neighbors is smaller than 'eps'.
-     * @param eps The distance. A value of 0 or less lets the merger use a value relative to the
+     * @param eps The distance. A value of 0 or less lets the polygonalizer use a value relative to the
      *      size of the model, which is the default.
      */
     void set_collinearity_tolerance(double eps) { epsilon_ = eps; }
@@ -75,4 +75,4 @@ private:
     double epsilon_;
 };
 
-#endif  // POLYFIT_PLANE_MERGER_H
+#endif  // POLYFIT_POLYGONALIZER_H

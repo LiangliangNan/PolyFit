@@ -31,7 +31,8 @@
  *      For ore technical details, please refer to the paper.
  *              Liangliang Nan and Peter Wonka.
  *              PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *              ICCV 2017.https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ *              ICCV 2017.
+ *              https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
  * @param point_cloud input point cloud. Its vertex groups (see easy3d/core/vertex_group.h) are the planar segments.
  * @param solver solver name. Currently, only the Gurobi (requires a license) and SCIP solvers are provided.
  * @param data_fitting weight for data fitting term

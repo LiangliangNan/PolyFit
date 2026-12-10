@@ -139,7 +139,7 @@ bool LinearProgramSolver::_solve_SCIP(const LinearProgram* program) {
 		else 
 			SCIP_CALL(SCIPsetIntParam(scip, "presolving/maxrounds", 0));  // disable presolve
 
-		LOG(INFO) << "using the SCIP solver" << std::endl;
+		LOG(INFO) << "using the SCIP solver";
 
 		bool status = false;
 		// this tells scip to start the solution process
