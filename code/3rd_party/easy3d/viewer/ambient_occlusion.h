@@ -25,8 +25,8 @@
  \endcond */
 
 
-#ifndef EASY_AMBIENT_OCCLUSION_H
-#define EASY_AMBIENT_OCCLUSION_H
+#ifndef EASY3D_AMBIENT_OCCLUSION_H
+#define EASY3D_AMBIENT_OCCLUSION_H
 
 
 #include <string>
@@ -101,4 +101,4 @@ namespace easy3d {
 } // namespace easy3d
 
 
-#endif	//  EASY_AMBIENT_OCCLUSION_H
+#endif	//  EASY3D_AMBIENT_OCCLUSION_H

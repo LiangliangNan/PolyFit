@@ -1,28 +1,26 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
+
 
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
-#include <method/alpha_shape_mesh.h>
-#include <method/geometry.h>
-#include <method/kdtree_search.h>
-#include <method/vertex_group.h>
 
-#include <easy3d/core/principal_axes.h>
-#include <easy3d/util/color.h>
+#include <easy3d/algo/alpha_shape_mesh.h>
+#include <easy3d/algo/geometry.h>
+#include <easy3d/algo/kdtree_search.h>
+#include <easy3d/algo/principal_axes.h>
+#include <easy3d/core/vertex_group.h>
 #include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
 
@@ -32,6 +30,7 @@
 #include <cmath>
 #include <iostream>
 #include <list>
+#include <easy3d/core/random.h>
 
 
 // the name of the vertex property that holds the confidence of a point
@@ -60,7 +59,7 @@ void HypothesisGenerator::build_vertex_groups(easy3d::PointCloud* cloud) {
 		return;
 
 	// the segments of a previous call are replaced
-	std::vector<VertexGroup*>& groups = vertex_groups(cloud);
+	std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(cloud);
 	for (auto g : groups)
 		delete g;
 	groups.clear();
@@ -84,11 +83,11 @@ void HypothesisGenerator::build_vertex_groups(easy3d::PointCloud* cloud) {
 		if (segment.second.empty())
 			continue;
 
-		auto g = new VertexGroup;
+		auto g = new easy3d::VertexGroup;
 		g->insert(g->end(), segment.second.begin(), segment.second.end());
 		g->set_label("group_" + std::to_string(num));
-		g->set_color(easy3d::color_from_index(num));
-		fit_plane(cloud, g);
+		g->set_color(easy3d::random_color(num));
+		easy3d::fit_plane(cloud, g);
 		groups.push_back(g);
 		++num;
 	}
@@ -101,13 +100,13 @@ HypothesisGenerator::~HypothesisGenerator()
 }
 
 
-static std::list<unsigned int> points_on_plane(const easy3d::PointCloud* cloud, VertexGroup* g, const Plane3d& plane, float dist_threshold) {
+static std::list<unsigned int> points_on_plane(const easy3d::PointCloud* cloud, easy3d::VertexGroup* g, const easy3d::Plane3& plane, float dist_threshold) {
 	std::list<unsigned int> result;
 
-	const std::vector<vec3>& points = cloud->points();
+	const std::vector<easy3d::vec3>& points = cloud->points();
 	for (std::size_t i = 0; i < g->size(); ++i) {
 		int idx = g->at(i);
-		const vec3& p = points[idx];
+		const easy3d::vec3& p = points[idx];
 
 		float sdist = plane.squared_ditance(p);
 		float dist = std::sqrt(sdist);
@@ -117,20 +116,20 @@ static std::list<unsigned int> points_on_plane(const easy3d::PointCloud* cloud, 
 	return result;
 }
 
-void HypothesisGenerator::merge(VertexGroup* g1, VertexGroup* g2) {
-	std::vector<VertexGroup*>& groups = vertex_groups(cloud_);
+void HypothesisGenerator::merge(easy3d::VertexGroup* g1, easy3d::VertexGroup* g2) {
+	std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(cloud_);
 
 	std::vector<unsigned int> points_indices;
 	points_indices.insert(points_indices.end(), g1->begin(), g1->end());
 	points_indices.insert(points_indices.end(), g2->begin(), g2->end());
 
-	VertexGroup* g = new VertexGroup;
+	easy3d::VertexGroup* g = new easy3d::VertexGroup;
 	g->insert(g->end(), points_indices.begin(), points_indices.end());
-	g->set_color(Geom::fused_color(g1->color(), static_cast<float>(g1->size()), g2->color(), static_cast<float>(g2->size())));
-	fit_plane(cloud_, g);
+	g->set_color(easy3d::geom::fused_color(g1->color(), static_cast<float>(g1->size()), g2->color(), static_cast<float>(g2->size())));
+	easy3d::fit_plane(cloud_, g);
 	groups.push_back(g);
 
-	std::vector<VertexGroup*>::iterator pos = std::find(groups.begin(), groups.end(), g1);
+	std::vector<easy3d::VertexGroup*>::iterator pos = std::find(groups.begin(), groups.end(), g1);
 	if (pos != groups.end()) {
 		groups.erase(pos);
 	}
@@ -149,8 +148,8 @@ void HypothesisGenerator::merge(VertexGroup* g1, VertexGroup* g2) {
 
 
 void HypothesisGenerator::refine_planes() {
-	std::vector<VertexGroup*>& groups = vertex_groups(cloud_);
-	const std::vector<vec3>& points = cloud_->points();
+	std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(cloud_);
+	const std::vector<easy3d::vec3>& points = cloud_->points();
 
 	std::size_t num = groups.size();
 
@@ -158,14 +157,14 @@ void HypothesisGenerator::refine_planes() {
 
 	float avg_max_dist = 0;
 	for (std::size_t i = 0; i < groups.size(); ++i) {
-		VertexGroup* g = groups[i];
-		fit_plane(cloud_, g);
+		easy3d::VertexGroup* g = groups[i];
+		easy3d::fit_plane(cloud_, g);
 
 		float g_max_dist = -FLT_MAX;
-		const Plane3d& plane = g->plane();
+		const easy3d::Plane3& plane = g->plane();
 		for (std::size_t j = 0; j < g->size(); ++j) {
 			int idx = g->at(j);
-			const vec3& p = points[idx];
+			const easy3d::vec3& p = points[idx];
 			float sdist = plane.squared_ditance(p);
 			g_max_dist = std::max(g_max_dist, std::sqrt(sdist));
 		}
@@ -185,17 +184,17 @@ void HypothesisGenerator::refine_planes() {
 		merged = false;
 		if (num > 0)
 			Method::report_progress(0.2f + 0.75f * (1.0f - static_cast<float>(groups.size()) / static_cast<float>(num)));
-		std::sort(groups.begin(), groups.end(), VertexGroupCmpIncreasing());
+		std::sort(groups.begin(), groups.end(), easy3d::VertexGroupCmpIncreasing());
 
 		for (std::size_t i = 0; i < groups.size(); ++i) {
-			VertexGroup* g1 = groups[i];
-			const Plane3d& plane1 = g1->plane();
-			const vec3& n1 = plane1.normal();
+			easy3d::VertexGroup* g1 = groups[i];
+			const easy3d::Plane3& plane1 = g1->plane();
+			const easy3d::vec3& n1 = plane1.normal();
 			float num_threshold = g1->size() / 5.0f;
 			for (std::size_t j = i + 1; j < groups.size(); ++j) {
-				VertexGroup* g2 = groups[j];
-				const Plane3d& plane2 = g2->plane();
-				const vec3& n2 = plane2.normal();
+				easy3d::VertexGroup* g2 = groups[j];
+				const easy3d::Plane3& plane2 = g2->plane();
+				const easy3d::vec3& n2 = plane2.normal();
 				if (std::abs(dot(n1, n2)) > std::cos(theta)) {
 					const std::list<unsigned int>& set1on2 = points_on_plane(cloud_, g1, plane2, avg_max_dist);
 					const std::list<unsigned int>& set2on1 = points_on_plane(cloud_, g2, plane1, avg_max_dist);
@@ -211,7 +210,7 @@ void HypothesisGenerator::refine_planes() {
 		}
 	} while (merged);
 
-	std::sort(groups.begin(), groups.end(), VertexGroupCmpDecreasing());
+	std::sort(groups.begin(), groups.end(), easy3d::VertexGroupCmpDecreasing());
 	Method::report_progress(1.0f);
 
 	if (num - groups.size() > 0) {
@@ -228,13 +227,13 @@ void HypothesisGenerator::collect_valid_planes() {
 	plane_segments_.clear();
 	vertex_group_plane_.clear();
 
-	std::vector<VertexGroup*>& groups = vertex_groups(cloud_);
+	std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(cloud_);
 	for (std::size_t i = 0; i < groups.size(); ++i) {
-		VertexGroup* g = groups[i];
-		fit_plane(cloud_, g);
+		easy3d::VertexGroup* g = groups[i];
+		easy3d::fit_plane(cloud_, g);
 
 		plane_segments_.push_back(g);
-		Plane3d* plane = new Plane3d(g->plane());
+		easy3d::Plane3* plane = new easy3d::Plane3(g->plane());
 		supporting_planes_.push_back(plane);
 		vertex_group_plane_[g] = plane;
 	}
@@ -243,9 +242,9 @@ void HypothesisGenerator::collect_valid_planes() {
 
 
 static void check_source_planes(easy3d::SurfaceMesh* mesh) {
-	auto face_supporting_plane = mesh->get_face_property<Plane3d*>("FacetSupportingPlane");
-	auto edge_source_planes = mesh->get_halfedge_property< std::set<Plane3d*> >("EdgeSourcePlanes");
-	auto vertex_source_planes = mesh->get_vertex_property< std::set<Plane3d*> >("VertexSourcePlanes");
+	auto face_supporting_plane = mesh->get_face_property<easy3d::Plane3*>("FacetSupportingPlane");
+	auto edge_source_planes = mesh->get_halfedge_property< std::set<easy3d::Plane3*> >("EdgeSourcePlanes");
+	auto vertex_source_planes = mesh->get_vertex_property< std::set<easy3d::Plane3*> >("VertexSourcePlanes");
 
 	for (auto it : mesh->faces()) {
 		if (face_supporting_plane[it] == nullptr)
@@ -253,13 +252,13 @@ static void check_source_planes(easy3d::SurfaceMesh* mesh) {
 	}
 
 	for (auto it : mesh->halfedges()) {
-		const std::set<Plane3d*>& tmp = edge_source_planes[it];
+		const std::set<easy3d::Plane3*>& tmp = edge_source_planes[it];
 		if (tmp.size() != 2)
 			std::cerr << "fatal error: edge_source_planes[it].size() != 2. Size = " << tmp.size() << std::endl;
 	}
 
 	for (auto it : mesh->vertices()) {
-		const std::set<Plane3d*>& tmp = vertex_source_planes[it];
+		const std::set<easy3d::Plane3*>& tmp = vertex_source_planes[it];
 		if (tmp.size() != 3)
 			std::cerr << "vertex_source_planes[it].size() != 3. Size = " << tmp.size() << std::endl;
 	}
@@ -268,30 +267,30 @@ static void check_source_planes(easy3d::SurfaceMesh* mesh) {
 
 easy3d::SurfaceMesh* HypothesisGenerator::construct_bbox_mesh() {
 	// The bounding box of a model is a cache that the renderer fills, so it is computed here.
-	Box3d box;
+	easy3d::Box3 box;
 	for (const auto& p : cloud_->points())
 		box.add_point(p);
 	float delta = 0.5f * box.diagonal() * 0.05f;   // box.diagonal() is the length of the diagonal
 
 	easy3d::SurfaceMesh* mesh = new easy3d::SurfaceMesh;
 
-	auto face_supporting_plane = mesh->face_property<Plane3d*>("FacetSupportingPlane");
-	auto edge_source_planes = mesh->halfedge_property< std::set<Plane3d*> >("EdgeSourcePlanes");
-	auto vertex_source_planes = mesh->vertex_property< std::set<Plane3d*> >("VertexSourcePlanes");
+	auto face_supporting_plane = mesh->face_property<easy3d::Plane3*>("FacetSupportingPlane");
+	auto edge_source_planes = mesh->halfedge_property< std::set<easy3d::Plane3*> >("EdgeSourcePlanes");
+	auto vertex_source_planes = mesh->vertex_property< std::set<easy3d::Plane3*> >("VertexSourcePlanes");
 
 	float xmin = box.min().x - delta, xmax = box.max().x + delta;
 	float ymin = box.min().y - delta, ymax = box.max().y + delta;
 	float zmin = box.min().z - delta, zmax = box.max().z + delta;
 
 	std::vector<easy3d::SurfaceMesh::Vertex> vertices;
-	vertices.push_back(mesh->add_vertex(vec3(xmin, ymin, zmin)));  // 0
-	vertices.push_back(mesh->add_vertex(vec3(xmax, ymin, zmin)));  // 1
-	vertices.push_back(mesh->add_vertex(vec3(xmax, ymin, zmax)));  // 2
-	vertices.push_back(mesh->add_vertex(vec3(xmin, ymin, zmax)));  // 3
-	vertices.push_back(mesh->add_vertex(vec3(xmax, ymax, zmax)));  // 4
-	vertices.push_back(mesh->add_vertex(vec3(xmax, ymax, zmin)));  // 5
-	vertices.push_back(mesh->add_vertex(vec3(xmin, ymax, zmin)));  // 6
-	vertices.push_back(mesh->add_vertex(vec3(xmin, ymax, zmax)));  // 7
+	vertices.push_back(mesh->add_vertex(easy3d::vec3(xmin, ymin, zmin)));  // 0
+	vertices.push_back(mesh->add_vertex(easy3d::vec3(xmax, ymin, zmin)));  // 1
+	vertices.push_back(mesh->add_vertex(easy3d::vec3(xmax, ymin, zmax)));  // 2
+	vertices.push_back(mesh->add_vertex(easy3d::vec3(xmin, ymin, zmax)));  // 3
+	vertices.push_back(mesh->add_vertex(easy3d::vec3(xmax, ymax, zmax)));  // 4
+	vertices.push_back(mesh->add_vertex(easy3d::vec3(xmax, ymax, zmin)));  // 5
+	vertices.push_back(mesh->add_vertex(easy3d::vec3(xmin, ymax, zmin)));  // 6
+	vertices.push_back(mesh->add_vertex(easy3d::vec3(xmin, ymax, zmax)));  // 7
 
 	// the six faces of the box
 	const int faces[6][4] = {
@@ -309,15 +308,15 @@ easy3d::SurfaceMesh* HypothesisGenerator::construct_bbox_mesh() {
 			corners.push_back(vertices[faces[i][j]]);
 
 		easy3d::SurfaceMesh::Face f = mesh->add_face(corners);
-		Plane3d* plane = new Plane3d(Geom::facet_plane(mesh, f));
+		easy3d::Plane3* plane = new easy3d::Plane3(easy3d::geom::facet_plane(mesh, f));
 		supporting_planes_.push_back(plane);
 		face_supporting_plane[f] = plane;
 	}
 
 	// assign the original planes for each edge
 	for (auto it : mesh->halfedges()) {
-		Plane3d* plane1 = face_supporting_plane[mesh->face(it)];
-		Plane3d* plane2 = face_supporting_plane[mesh->face(mesh->opposite_halfedge(it))];
+		easy3d::Plane3* plane1 = face_supporting_plane[mesh->face(it)];
+		easy3d::Plane3* plane2 = face_supporting_plane[mesh->face(mesh->opposite_halfedge(it))];
 		edge_source_planes[it].insert(plane1);
 		edge_source_planes[it].insert(plane2);
 	}
@@ -329,7 +328,7 @@ easy3d::SurfaceMesh* HypothesisGenerator::construct_bbox_mesh() {
 			const easy3d::SurfaceMesh::Face f = mesh->face(h);
 			if (!f.is_valid())
 				continue;
-			Plane3d* plane = face_supporting_plane[f];
+			easy3d::Plane3* plane = face_supporting_plane[f];
 			vertex_source_planes[v].insert(plane);
 			++count;
 		}
@@ -342,39 +341,39 @@ easy3d::SurfaceMesh* HypothesisGenerator::construct_bbox_mesh() {
 
 
 easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh* bbox_mesh) {
-	auto bbox_mesh_face_supporting_plane = bbox_mesh->get_face_property<Plane3d*>("FacetSupportingPlane");
-	auto bbox_mesh_edge_source_planes = bbox_mesh->get_halfedge_property< std::set<Plane3d*> >("EdgeSourcePlanes");
-	auto bbox_mesh_vertex_source_planes = bbox_mesh->get_vertex_property< std::set<Plane3d*> >("VertexSourcePlanes");
+	auto bbox_mesh_face_supporting_plane = bbox_mesh->get_face_property<easy3d::Plane3*>("FacetSupportingPlane");
+	auto bbox_mesh_edge_source_planes = bbox_mesh->get_halfedge_property< std::set<easy3d::Plane3*> >("EdgeSourcePlanes");
+	auto bbox_mesh_vertex_source_planes = bbox_mesh->get_vertex_property< std::set<easy3d::Plane3*> >("VertexSourcePlanes");
 
 	easy3d::SurfaceMesh* mesh = new easy3d::SurfaceMesh;
 
-	auto color = mesh->face_property<vec3>("color");
-	auto facet_supporting_vertex_group = mesh->face_property<VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
-	auto face_supporting_plane = mesh->face_property<Plane3d*>("FacetSupportingPlane");
-	auto edge_source_planes = mesh->halfedge_property< std::set<Plane3d*> >("EdgeSourcePlanes");
-	auto vertex_source_planes = mesh->vertex_property< std::set<Plane3d*> >("VertexSourcePlanes");
+	auto color = mesh->face_property<easy3d::vec3>("color");
+	auto facet_supporting_vertex_group = mesh->face_property<easy3d::VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
+	auto face_supporting_plane = mesh->face_property<easy3d::Plane3*>("FacetSupportingPlane");
+	auto edge_source_planes = mesh->halfedge_property< std::set<easy3d::Plane3*> >("EdgeSourcePlanes");
+	auto vertex_source_planes = mesh->vertex_property< std::set<easy3d::Plane3*> >("VertexSourcePlanes");
 
 	for (std::size_t i = 0; i < plane_segments_.size(); ++i) {
-		VertexGroup* g = plane_segments_[i];
-		Plane3d* plane = vertex_group_plane_[g];
+		easy3d::VertexGroup* g = plane_segments_[i];
+		easy3d::Plane3* plane = vertex_group_plane_[g];
 
-		std::vector<vec3> points;
-		std::vector< std::set<Plane3d*> > point_source_planes;
+		std::vector<easy3d::vec3> points;
+		std::vector< std::set<easy3d::Plane3*> > point_source_planes;
 		for (auto it : bbox_mesh->edges()) {
 			const easy3d::SurfaceMesh::Halfedge h = bbox_mesh->halfedge(it, 0);
 			const easy3d::SurfaceMesh::Vertex sv = bbox_mesh->from_vertex(h);
 			const easy3d::SurfaceMesh::Vertex tv = bbox_mesh->to_vertex(h);
-			const vec3& s = bbox_mesh->position(sv);
-			const vec3& t = bbox_mesh->position(tv);
-			Sign ss = static_cast<Sign>(plane->orient(s));
-			Sign st = static_cast<Sign>(plane->orient(t));
-			if ((ss == POSITIVE && st == NEGATIVE) || (ss == NEGATIVE && st == POSITIVE)) {
-				vec3 p;
+			const easy3d::vec3& s = bbox_mesh->position(sv);
+			const easy3d::vec3& t = bbox_mesh->position(tv);
+			const int ss = plane->orient(s);
+			const int st = plane->orient(t);
+			if ((ss == 1 && st == -1) || (ss == -1 && st == 1)) {
+				easy3d::vec3 p;
 				const easy3d::Line3 line = easy3d::Line3::from_two_points(s, t);
 				if (plane->intersect(line, p)) {
 					points.push_back(p);
 
-					std::set<Plane3d*> planes = bbox_mesh_edge_source_planes[h];
+					std::set<easy3d::Plane3*> planes = bbox_mesh_edge_source_planes[h];
 					planes.insert(plane);
 					point_source_planes.push_back(planes);
 				}
@@ -382,16 +381,16 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 					LOG(ERROR) << "fatal error. Should have intersection";
 			}
 			else {
-				if (ss == ZERO) {
+				if (ss == 0) {
 					points.push_back(s);
 
-					std::set<Plane3d*> planes = bbox_mesh_vertex_source_planes[sv];
+					std::set<easy3d::Plane3*> planes = bbox_mesh_vertex_source_planes[sv];
 					point_source_planes.push_back(planes);
 				}
-				else if (st == ZERO) {
+				else if (st == 0) {
 					points.push_back(t);
 
-					std::set<Plane3d*> planes = bbox_mesh_vertex_source_planes[tv];
+					std::set<easy3d::Plane3*> planes = bbox_mesh_vertex_source_planes[tv];
 					point_source_planes.push_back(planes);
 				}
 				else {
@@ -401,14 +400,14 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 		}
 
 		if (points.size() >= 3) {
-			std::vector<vec2> pts;
+			std::vector<easy3d::vec2> pts;
 			for (std::size_t k = 0; k < points.size(); ++k)
 				pts.push_back(plane->to_2d(points[k]));
 
-			const std::vector<int> hull = Geom::convex_hull_2d(pts);
+			const std::vector<int> hull = easy3d::geom::convex_hull_2d(pts);
 
-			std::vector<vec3> ch;
-			std::vector< std::set<Plane3d*> > ch_source_planes;
+			std::vector<easy3d::vec3> ch;
+			std::vector< std::set<easy3d::Plane3*> > ch_source_planes;
 
 			for (std::size_t k = 0; k < hull.size(); ++k) {
 				ch.push_back(points[hull[k]]);
@@ -434,14 +433,14 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 						edge_source_planes[h].insert(plane);
 
 						for (auto fc : bbox_mesh->faces()) {
-							Plane3d* bbox_plane = bbox_mesh_face_supporting_plane[fc];
+							easy3d::Plane3* bbox_plane = bbox_mesh_face_supporting_plane[fc];
 							if ((bbox_plane->squared_ditance(mesh->position(mesh->to_vertex(h))) < 1e-6f) &&
 								(bbox_plane->squared_ditance(mesh->position(mesh->from_vertex(h))) < 1e-6f)) {
 								edge_source_planes[h].insert(bbox_plane);
 								break;
 							}
 						}
-						std::set<Plane3d*> tmp = edge_source_planes[h];
+						std::set<easy3d::Plane3*> tmp = edge_source_planes[h];
 						if (tmp.size() != 2) {
 							LOG(ERROR) << "fatal error: edge_source_planes[h].size() != 2. Size = " << tmp.size();
 						}
@@ -453,7 +452,7 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 				LOG(ERROR) << "fatal error. Check if this is a degenerate case";
 				std::cout << "output CH points: " << ch.size() << std::endl;
 				for (std::size_t k = 0; k < ch.size(); ++k) {
-					const vec3& p = ch[k];
+					const easy3d::vec3& p = ch[k];
 					std::cout << "\t" << p << std::endl;
 				}
 			}
@@ -464,7 +463,7 @@ easy3d::SurfaceMesh* HypothesisGenerator::compute_proxy_mesh(easy3d::SurfaceMesh
 	}
 
 	for (auto it : mesh->halfedges()) {
-		const std::set<Plane3d*>& tmp = edge_source_planes[it];
+		const std::set<easy3d::Plane3*>& tmp = edge_source_planes[it];
 		if (tmp.size() == 2 && edge_source_planes[mesh->opposite_halfedge(it)].size() != 2)
 			edge_source_planes[mesh->opposite_halfedge(it)] = tmp;
 	}
@@ -482,7 +481,7 @@ static bool halfedge_exists_between_vertices(const easy3d::SurfaceMesh* mesh, ea
 
 
 // test if face f and plane intersect
-bool HypothesisGenerator::do_intersect(easy3d::SurfaceMesh::Face f, Plane3d* plane)
+bool HypothesisGenerator::do_intersect(easy3d::SurfaceMesh::Face f, easy3d::Plane3* plane)
 {
     std::vector<Intersection> vts;
     compute_intersections(f, plane, vts);
@@ -491,13 +490,13 @@ bool HypothesisGenerator::do_intersect(easy3d::SurfaceMesh::Face f, Plane3d* pla
 }
 
 
-std::set<Plane3d *> HypothesisGenerator::collect_cutting_planes(easy3d::SurfaceMesh::Face face, easy3d::SurfaceMesh* mesh) {
+std::set<easy3d::Plane3 *> HypothesisGenerator::collect_cutting_planes(easy3d::SurfaceMesh::Face face, easy3d::SurfaceMesh* mesh) {
 	active_mesh = mesh;
 
-	std::set<Plane3d*> cutting_planes;
+	std::set<easy3d::Plane3*> cutting_planes;
 	for (auto it : mesh->faces()) {
 		if (it != face) {
-		    Plane3d* plane = facet_attrib_supporting_plane_[it];
+		    easy3d::Plane3* plane = facet_attrib_supporting_plane_[it];
 		    if (plane != facet_attrib_supporting_plane_[face]) {
 			    if (do_intersect(it, facet_attrib_supporting_plane_[face]))
                     cutting_planes.insert(plane);
@@ -510,7 +509,7 @@ std::set<Plane3d *> HypothesisGenerator::collect_cutting_planes(easy3d::SurfaceM
 
 void HypothesisGenerator::compute_intersections(
         easy3d::SurfaceMesh::Face f,
-        Plane3d* plane,
+        easy3d::Plane3* plane,
         std::vector<Intersection>& vts)
 {
     vts.clear();
@@ -521,8 +520,8 @@ void HypothesisGenerator::compute_intersections(
     for (auto h : mesh->halfedges(f)) {
         const easy3d::SurfaceMesh::Vertex sv = mesh->from_vertex(h);
         const easy3d::SurfaceMesh::Vertex tv = mesh->to_vertex(h);
-        const vec3& s = mesh->position(sv);
-        const vec3& t = mesh->position(tv);
+        const easy3d::vec3& s = mesh->position(sv);
+        const easy3d::vec3& t = mesh->position(tv);
 
         if (plane->squared_ditance(t) <= Method::snap_sqr_distance_threshold) {		// plane cuts at vertex 't'
             Intersection it(Intersection::EXISTING_VERTEX);
@@ -530,14 +529,14 @@ void HypothesisGenerator::compute_intersections(
             vts.push_back(it);
         }
         else if (plane->squared_ditance(s) > Method::snap_sqr_distance_threshold) {	// cut at the edge
-            const std::set<Plane3d*>& source_planes = edge_source_planes_[h];
+            const std::set<easy3d::Plane3*>& source_planes = edge_source_planes_[h];
             if (source_planes.size() == 2) {  // if the edge was computed from two faces, I use the source faces for computing the intersecting point
                 if (plane->intersect(s, t)) {
-                    Plane3d* plane1 = *(source_planes.begin());
-                    Plane3d* plane2 = *(source_planes.rbegin());
-                    Plane3d* plane3 = plane;
+                    easy3d::Plane3* plane1 = *(source_planes.begin());
+                    easy3d::Plane3* plane2 = *(source_planes.rbegin());
+                    easy3d::Plane3* plane3 = plane;
                     if (plane3 != plane1 && plane3 != plane2) {
-                        vec3* p = query_intersection(plane1, plane2, plane3);
+                        easy3d::vec3* p = query_intersection(plane1, plane2, plane3);
                         if (p) {
                             Intersection it(Intersection::NEW_VERTEX);
                             it.edge = h;
@@ -545,13 +544,13 @@ void HypothesisGenerator::compute_intersections(
                             vts.push_back(it);
                         }
                         else {
-                            vec3 q;
+                            easy3d::vec3 q;
                             if (intersection_plane_triplet(plane1, plane2, plane3, q)) {
                                 // store the intersection in our data base, using the same (ascending) plane order
                                 // as triplet_intersection() and query_intersection() do
-                                Plane3d* planes[3] = { plane1, plane2, plane3 };
+                                easy3d::Plane3* planes[3] = { plane1, plane2, plane3 };
                                 std::sort(planes, planes + 3);
-                                vec3* new_point = new vec3(q);
+                                easy3d::vec3* new_point = new easy3d::vec3(q);
                                 triplet_intersection_[planes[0]][planes[1]][planes[2]] = new_point;
                                 intersecting_points_.push_back(new_point);   // owned; released in clear()
                                 Intersection it(Intersection::NEW_VERTEX);
@@ -569,7 +568,7 @@ void HypothesisGenerator::compute_intersections(
                 }
             }
             else {
-                vec3 p;
+                easy3d::vec3 p;
                 const easy3d::Line3 line = easy3d::Line3::from_two_points(s, t);
                 if (plane->intersect(line, p)) {
                     Intersection it(Intersection::NEW_VERTEX);
@@ -584,7 +583,7 @@ void HypothesisGenerator::compute_intersections(
 
 
 // the plane of a face, or nullptr
-static bool face_lies_on_plane(const easy3d::SurfaceMesh* mesh, easy3d::SurfaceMesh::Face f, const Plane3d* plane) {
+static bool face_lies_on_plane(const easy3d::SurfaceMesh* mesh, easy3d::SurfaceMesh::Face f, const easy3d::Plane3* plane) {
 	if (!plane)
 		return false;
 	for (auto v : mesh->vertices(f)) {
@@ -596,12 +595,12 @@ static bool face_lies_on_plane(const easy3d::SurfaceMesh* mesh, easy3d::SurfaceM
 
 
 // split an existing edge, meanwhile, assign the new edges the original source faces (the old edge lies in the intersection of the two faces)
-easy3d::SurfaceMesh::Vertex HypothesisGenerator::split_edge(const Intersection& ep, easy3d::SurfaceMesh* mesh, Plane3d* cutter) {
+easy3d::SurfaceMesh::Vertex HypothesisGenerator::split_edge(const Intersection& ep, easy3d::SurfaceMesh* mesh, easy3d::Plane3* cutter) {
 	active_mesh = mesh;
 
 	// The set is copied: the split resizes the property arrays, and a reference into one of them
 	// would not be valid after that.
-	const std::set<Plane3d*> sfs = edge_source_planes_[ep.edge];
+	const std::set<easy3d::Plane3*> sfs = edge_source_planes_[ep.edge];
 
 	// A pure edge split: the two faces of the edge keep their vertices and their attributes,
 	// and one edge and one vertex are added. (SurfaceMesh::split() would also add a diagonal to
@@ -625,7 +624,7 @@ easy3d::SurfaceMesh::Vertex HypothesisGenerator::split_edge(const Intersection& 
 }
 
 
-std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceMesh::Face f, Plane3d* cutter, easy3d::SurfaceMesh* mesh) {
+std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceMesh::Face f, easy3d::Plane3* cutter, easy3d::SurfaceMesh* mesh) {
 	active_mesh = mesh;
 
 	std::vector<easy3d::SurfaceMesh::Face> new_faces;
@@ -657,7 +656,7 @@ std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceM
             if (duplicated[i] == 1)
                 continue;
             const auto &va = vts[i];
-            vec3 a;
+            easy3d::vec3 a;
             if (va.type == Intersection::EXISTING_VERTEX)
                 a = mesh->position(va.vtx);
             else if (va.type == Intersection::NEW_VERTEX)
@@ -666,13 +665,13 @@ std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceM
                 if (duplicated[j] == 1)
                     continue;
                 const auto &vb = vts[j];
-                vec3 b;
+                easy3d::vec3 b;
                 if (vb.type == Intersection::EXISTING_VERTEX)
                     b = mesh->position(vb.vtx);
                 else if (vb.type == Intersection::NEW_VERTEX)
                     b = vb.pos;
 
-                if (Geom::distance2(a, b) <= Method::snap_sqr_distance_threshold)
+                if (easy3d::geom::distance2(a, b) <= Method::snap_sqr_distance_threshold)
                     duplicated[j] = 1;
             }
         }
@@ -738,8 +737,8 @@ std::vector<easy3d::SurfaceMesh::Face> HypothesisGenerator::cut(easy3d::SurfaceM
 	if (mesh->find_halfedge(v0, v1).is_valid())
 		return new_faces;
 
-    VertexGroup* g = facet_attrib_supporting_vertex_group_[f];
-    auto face_color = mesh->get_face_property<vec3>("color");
+    easy3d::VertexGroup* g = facet_attrib_supporting_vertex_group_[f];
+    auto face_color = mesh->get_face_property<easy3d::vec3>("color");
 
 	// split the face by inserting the edge (v0, v1)
 	easy3d::SurfaceMesh::Halfedge h = mesh->insert_edge(h0, h1);
@@ -785,7 +784,7 @@ void HypothesisGenerator::pairwise_cut(easy3d::SurfaceMesh* mesh)
 	for (auto it : mesh->faces())
 		all_faces.push_back(it);
 
-	std::map< easy3d::SurfaceMesh::Face, std::set<Plane3d *> > face_cutters;
+	std::map< easy3d::SurfaceMesh::Face, std::set<easy3d::Plane3 *> > face_cutters;
     for (std::size_t i = 0; i < all_faces.size(); ++i) {
         easy3d::SurfaceMesh::Face f = all_faces[i];
         face_cutters[f] = collect_cutting_planes(f, mesh);
@@ -797,7 +796,7 @@ void HypothesisGenerator::pairwise_cut(easy3d::SurfaceMesh* mesh)
 
 		easy3d::SurfaceMesh::Face f = all_faces[i];
 
-		std::set<Plane3d*>& cutting_planes = face_cutters[f];
+		std::set<easy3d::Plane3*>& cutting_planes = face_cutters[f];
 		if (cutting_planes.empty())
 			continue;
 
@@ -809,7 +808,7 @@ void HypothesisGenerator::pairwise_cut(easy3d::SurfaceMesh* mesh)
 		while (!cutting_planes.empty()) {
 			std::set<easy3d::SurfaceMesh::Face> new_faces;			// stores the new faces
 			std::set<easy3d::SurfaceMesh::Face> remained_faces;		// faces that will be cut later
-            Plane3d* cutter = *(cutting_planes.begin());
+            easy3d::Plane3* cutter = *(cutting_planes.begin());
 			for (std::size_t j = 0; j < faces_to_be_cut.size(); ++j) {
 				easy3d::SurfaceMesh::Face current_face = faces_to_be_cut[j];
 				std::vector<easy3d::SurfaceMesh::Face> tmp = cut(current_face, cutter, mesh);
@@ -828,7 +827,7 @@ void HypothesisGenerator::pairwise_cut(easy3d::SurfaceMesh* mesh)
 
 // compute the intersection of a plane triplet
 // returns true if the intersection exists (p returns the point)
-bool HypothesisGenerator::intersection_plane_triplet(const Plane3d* plane1, const Plane3d* plane2, const Plane3d* plane3, vec3& p) {
+bool HypothesisGenerator::intersection_plane_triplet(const easy3d::Plane3* plane1, const easy3d::Plane3* plane2, const easy3d::Plane3* plane3, easy3d::vec3& p) {
 	if (plane1 == nullptr || plane2 == nullptr || plane3 == nullptr) {
 		LOG(ERROR) << "null planes";
 		return false;
@@ -838,8 +837,8 @@ bool HypothesisGenerator::intersection_plane_triplet(const Plane3d* plane1, cons
 		return false;
 	}
 
-	if (!Geom::plane_plane_plane_intersection(*plane1, *plane2, *plane3, p)) {
-		LOG(WARNING) << "the 3 planes do not have exactly one common point";
+	if (!easy3d::geom::plane_plane_plane_intersection(*plane1, *plane2, *plane3, p)) {
+		// LOG(WARNING) << "the 3 planes do not have exactly one common point";
 		return false;
 	}
 
@@ -853,18 +852,18 @@ void HypothesisGenerator::triplet_intersection() {
 	std::sort(supporting_planes_.begin(), supporting_planes_.end());
 
 	for (std::size_t i = 0; i < supporting_planes_.size(); ++i) {
-		Plane3d* plane1 = supporting_planes_[i];
+		easy3d::Plane3* plane1 = supporting_planes_[i];
 		for (std::size_t j = i + 1; j < supporting_planes_.size(); ++j) {
-			Plane3d* plane2 = supporting_planes_[j];
+			easy3d::Plane3* plane2 = supporting_planes_[j];
 			for (std::size_t k = j + 1; k < supporting_planes_.size(); ++k) {
-				Plane3d* plane3 = supporting_planes_[k];
+				easy3d::Plane3* plane3 = supporting_planes_[k];
 
 				assert(plane1 < plane2);
 				assert(plane2 < plane3);
 
-				vec3 p;
+				easy3d::vec3 p;
 				if (intersection_plane_triplet(plane1, plane2, plane3, p)) {
-					vec3* new_point = new vec3(p);
+					easy3d::vec3* new_point = new easy3d::vec3(p);
 					triplet_intersection_[plane1][plane2][plane3] = new_point; // store the intersection in our data base
 					intersecting_points_.push_back(new_point);
 				}
@@ -887,7 +886,7 @@ void HypothesisGenerator::remove_degenerated_facets(easy3d::SurfaceMesh* mesh) {
 		degenerated_facet_found = false;
 		for (auto e : mesh->edges()) {
 			const easy3d::SurfaceMesh::Halfedge h = mesh->halfedge(e, 0);
-			double sd = Geom::distance2(mesh->position(mesh->from_vertex(h)), mesh->position(mesh->to_vertex(h)));
+			double sd = easy3d::geom::distance2(mesh->position(mesh->from_vertex(h)), mesh->position(mesh->to_vertex(h)));
 			if (sd < Method::snap_sqr_distance_threshold) {
 				// An edge that cannot be collapsed is left as it is: a new pass would find it
 				// again and again.
@@ -909,11 +908,11 @@ void HypothesisGenerator::remove_degenerated_facets(easy3d::SurfaceMesh* mesh) {
 }
 
 
-vec3* HypothesisGenerator::query_intersection(Plane3d* plane1, Plane3d* plane2, Plane3d* plane3) {
-	Plane3d* min_plane = std::min(std::min(plane1, plane2), plane3);
-	Plane3d* max_plane = std::max(std::max(plane1, plane2), plane3);
+easy3d::vec3* HypothesisGenerator::query_intersection(easy3d::Plane3* plane1, easy3d::Plane3* plane2, easy3d::Plane3* plane3) {
+	easy3d::Plane3* min_plane = std::min(std::min(plane1, plane2), plane3);
+	easy3d::Plane3* max_plane = std::max(std::max(plane1, plane2), plane3);
 
-	Plane3d* mid_plane = nullptr;
+	easy3d::Plane3* mid_plane = nullptr;
 	if (plane1 != min_plane && plane1 != max_plane)
 		mid_plane = plane1;
 	else if (plane2 != min_plane && plane2 != max_plane)
@@ -924,11 +923,11 @@ vec3* HypothesisGenerator::query_intersection(Plane3d* plane1, Plane3d* plane2, 
 	if (triplet_intersection_.find(min_plane) == triplet_intersection_.end())
 		return nullptr;
 
-	std::map<Plane3d*, std::map<Plane3d*, vec3*> >& tmp2 = triplet_intersection_[min_plane];
+	std::map<easy3d::Plane3*, std::map<easy3d::Plane3*, easy3d::vec3*> >& tmp2 = triplet_intersection_[min_plane];
 	if (tmp2.find(mid_plane) == tmp2.end())
 		return nullptr;
 
-	std::map<Plane3d*, vec3*>& tmp3 = tmp2[mid_plane];
+	std::map<easy3d::Plane3*, easy3d::vec3*>& tmp3 = tmp2[mid_plane];
 	if (tmp3.find(max_plane) == tmp3.end())
 		return nullptr;
 
@@ -941,7 +940,7 @@ easy3d::SurfaceMesh* HypothesisGenerator::generate() {
 	if (!cloud_)
 		return nullptr;
 
-	if (vertex_groups(cloud_).empty()) {
+	if (easy3d::vertex_groups(cloud_).empty()) {
 		LOG(WARNING) << "planar segments do not exist";
 		return nullptr;
 	}
@@ -965,10 +964,10 @@ easy3d::SurfaceMesh* HypothesisGenerator::generate() {
 
 	check_source_planes(mesh);
 
-	facet_attrib_supporting_vertex_group_ = mesh->face_property<VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
-	facet_attrib_supporting_plane_ = mesh->face_property<Plane3d*>("FacetSupportingPlane");
-	edge_source_planes_ = mesh->halfedge_property< std::set<Plane3d*> >("EdgeSourcePlanes");
-	vertex_source_planes_ = mesh->vertex_property< std::set<Plane3d*> >("VertexSourcePlanes");
+	facet_attrib_supporting_vertex_group_ = mesh->face_property<easy3d::VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
+	facet_attrib_supporting_plane_ = mesh->face_property<easy3d::Plane3*>("FacetSupportingPlane");
+	edge_source_planes_ = mesh->halfedge_property< std::set<easy3d::Plane3*> >("EdgeSourcePlanes");
+	vertex_source_planes_ = mesh->vertex_property< std::set<easy3d::Plane3*> >("VertexSourcePlanes");
 
 	Method::report_progress(0.15f);
 	triplet_intersection();
@@ -1011,10 +1010,10 @@ void HypothesisGenerator::clear() {
 
 
 float HypothesisGenerator::compute_point_confidences(easy3d::PointCloud* cloud, int s1 /* = 6 */, int s2 /* = 16 */, int s3 /* = 32 */) {
-	std::vector<vec3>& points = cloud->points();
+	std::vector<easy3d::vec3>& points = cloud->points();
 	auto planar_qualities = cloud->vertex_property<float>(POINT_CONFIDENCE_PROPERTY);
 
-	KdTreeSearch kdtree;
+	easy3d::KdTreeSearch kdtree;
 	kdtree.begin();
 	kdtree.add_vertex_set(cloud);
 	kdtree.end();
@@ -1033,7 +1032,7 @@ float HypothesisGenerator::compute_point_confidences(easy3d::PointCloud* cloud, 
 	for (std::size_t i = 0; i < points.size(); ++i) {
 		if (i % progress_step == 0)
 			Method::report_progress(0.05f + 0.55f * (static_cast<float>(i) / static_cast<float>(points.size())));
-		const vec3& p = points[i];
+		const easy3d::vec3& p = points[i];
 		for (int j = 0; j < 3; ++j) {
 			std::vector<unsigned int> neighbors;
 			std::vector<double> sqr_distances;
@@ -1072,7 +1071,7 @@ float HypothesisGenerator::compute_point_confidences(easy3d::PointCloud* cloud, 
 void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool use_confidence /* = false */) {
 	active_mesh = mesh;
 
-	facet_attrib_supporting_vertex_group_ = mesh->face_property<VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
+	facet_attrib_supporting_vertex_group_ = mesh->face_property<easy3d::VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
 
 	Method::report_progress(0.0f);
 
@@ -1083,16 +1082,16 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 	float radius = static_cast<float>(avg_spacing)* 5.0f;
 	LOG(INFO) << "done. avg spacing: " << avg_spacing << ". " << w.elapsed_seconds() << " sec.";
 
-	std::vector<VertexGroup*>& groups = vertex_groups(cloud_);
-	const std::vector<vec3>& pts = cloud_->points();
+	std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(cloud_);
+	const std::vector<easy3d::vec3>& pts = cloud_->points();
 
 	float max_dist = 0;
 	for (std::size_t i = 0; i < groups.size(); ++i) {
-		VertexGroup* g = groups[i];
-		const Plane3d& plane = g->plane();
+		easy3d::VertexGroup* g = groups[i];
+		const easy3d::Plane3& plane = g->plane();
 		for (std::size_t j = 0; j < g->size(); ++j) {
 			int idx = g->at(j);
-			const vec3& p = pts[idx];
+			const easy3d::vec3& p = pts[idx];
 			float sdist = plane.squared_ditance(p);
 			max_dist = std::max(max_dist, sdist);
 		}
@@ -1112,7 +1111,7 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 	float face_index = 0.0f;
 	for (auto f : mesh->faces()) {
 		Method::report_progress(0.6f + 0.39f * (face_index++ / num_faces));
-		double face_area = Geom::facet_area(mesh, f);
+		double face_area = easy3d::geom::facet_area(mesh, f);
 		if (face_area < 1e-16) {
 			LOG(ERROR) << "degenerate facet with area: " << face_area;
 			for (auto h : mesh->halfedges(f)) {
@@ -1122,7 +1121,7 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 			continue;
 		}
 
-		VertexGroup* g = facet_attrib_supporting_vertex_group_[f];
+		easy3d::VertexGroup* g = facet_attrib_supporting_vertex_group_[f];
 
 		std::vector<unsigned int> points;
 		double num = facet_points_projected_in(cloud_, g, f, max_dist, points);
@@ -1133,11 +1132,11 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 
 		facet_attrib_facet_area[f] = face_area;
 
-		easy3d::SurfaceMesh* alpha_mesh = AlphaShapeMesh::apply(cloud_, points, g->plane(), radius);
+		easy3d::SurfaceMesh* alpha_mesh = easy3d::AlphaShapeMesh::apply(cloud_, points, g->plane(), radius);
 		double covered_area = 0;
 		if (alpha_mesh) {
 			for (auto it : alpha_mesh->faces())
-				covered_area += Geom::facet_area(alpha_mesh, it);
+				covered_area += easy3d::geom::facet_area(alpha_mesh, it);
 			delete alpha_mesh;
 		}
 		facet_attrib_covered_area[f] = covered_area;
@@ -1156,15 +1155,15 @@ void HypothesisGenerator::compute_confidences(easy3d::SurfaceMesh* mesh, bool us
 }
 
 
-float HypothesisGenerator::facet_points_projected_in(const easy3d::PointCloud* cloud, VertexGroup* g, easy3d::SurfaceMesh::Face f, float max_dist, std::vector<unsigned int>& points) {
-	const Plane3d& plane = g->plane();
-	const vec3 orig = Geom::plane_point(plane);
-	const vec3& base1 = plane.base1();
-	const vec3& base2 = plane.base2();
+float HypothesisGenerator::facet_points_projected_in(const easy3d::PointCloud* cloud, easy3d::VertexGroup* g, easy3d::SurfaceMesh::Face f, float max_dist, std::vector<unsigned int>& points) {
+	const easy3d::Plane3& plane = g->plane();
+	const easy3d::vec3 orig = easy3d::geom::plane_point(plane);
+	const easy3d::vec3& base1 = plane.base1();
+	const easy3d::vec3& base2 = plane.base2();
 
-	const Geom::Polygon3d& plg3d = Geom::facet_polygon(active_mesh, f);
-	const Geom::Polygon2d& plg2d = Geom::to_2d(orig, base1, base2, plg3d);
-	const std::vector<vec3>& pts = cloud->points();
+	const easy3d::geom::Polygon3d& plg3d = easy3d::geom::facet_polygon(active_mesh, f);
+	const easy3d::geom::Polygon2d& plg2d = easy3d::geom::to_2d(orig, base1, base2, plg3d);
+	const std::vector<easy3d::vec3>& pts = cloud->points();
 	auto confidences = cloud->get_vertex_property<float>(POINT_CONFIDENCE_PROPERTY);
 
 	points.clear();
@@ -1172,9 +1171,9 @@ float HypothesisGenerator::facet_points_projected_in(const easy3d::PointCloud* c
 	float count = 0.0f;
 	for (std::size_t i = 0; i < g->size(); ++i) {
 		unsigned int idx = g->at(i);
-		const vec3& p = pts[idx];
-		const vec2& q = Geom::to_2d(orig, base1, base2, p);
-		if (Geom::point_is_in_polygon(plg2d, q)) {
+		const easy3d::vec3& p = pts[idx];
+		const easy3d::vec2& q = easy3d::geom::to_2d(orig, base1, base2, p);
+		if (easy3d::geom::point_is_in_polygon(plg2d, q)) {
 			points.push_back(idx);
 			float dist = std::sqrt(plane.squared_ditance(p));
 			if (dist < epsilon) { // in case of numerical issues (floating point precision)
@@ -1192,11 +1191,11 @@ float HypothesisGenerator::facet_points_projected_in(const easy3d::PointCloud* c
 HypothesisGenerator::Adjacency HypothesisGenerator::extract_adjacency(easy3d::SurfaceMesh* mesh) {
 	active_mesh = mesh;
 
-	vertex_source_planes_ = mesh->get_vertex_property< std::set<Plane3d*> >("VertexSourcePlanes");
+	vertex_source_planes_ = mesh->get_vertex_property< std::set<easy3d::Plane3*> >("VertexSourcePlanes");
 
 	// an edge is denoted by its two end points
-	typedef std::map< const vec3*, std::set<easy3d::SurfaceMesh::Halfedge> >	Edge_map;
-	typedef std::map< const vec3*, Edge_map >								Face_pool;
+	typedef std::map< const easy3d::vec3*, std::set<easy3d::SurfaceMesh::Halfedge> >	Edge_map;
+	typedef std::map< const easy3d::vec3*, Edge_map >								Face_pool;
 	Face_pool face_pool;
 
 	for (auto h : mesh->halfedges()) {
@@ -1206,16 +1205,16 @@ HypothesisGenerator::Adjacency HypothesisGenerator::extract_adjacency(easy3d::Su
 		easy3d::SurfaceMesh::Vertex sd = mesh->from_vertex(h);
 		easy3d::SurfaceMesh::Vertex td = mesh->to_vertex(h);
 
-		std::set<Plane3d*>& set_s = vertex_source_planes_[sd];
-		std::set<Plane3d*>& set_t = vertex_source_planes_[td];
+		std::set<easy3d::Plane3*>& set_s = vertex_source_planes_[sd];
+		std::set<easy3d::Plane3*>& set_t = vertex_source_planes_[td];
 		assert(set_s.size() == 3);
 		assert(set_t.size() == 3);
 
-		std::vector<Plane3d*> s_planes(set_s.begin(), set_s.end());
-		vec3* s = triplet_intersection_[s_planes[0]][s_planes[1]][s_planes[2]];
+		std::vector<easy3d::Plane3*> s_planes(set_s.begin(), set_s.end());
+		easy3d::vec3* s = triplet_intersection_[s_planes[0]][s_planes[1]][s_planes[2]];
 
-		std::vector<Plane3d*> t_planes(set_t.begin(), set_t.end());
-		vec3* t = triplet_intersection_[t_planes[0]][t_planes[1]][t_planes[2]];
+		std::vector<easy3d::Plane3*> t_planes(set_t.begin(), set_t.end());
+		easy3d::vec3* t = triplet_intersection_[t_planes[0]][t_planes[1]][t_planes[2]];
 
 		if (s > t)
 			std::swap(s, t);
@@ -1232,11 +1231,11 @@ HypothesisGenerator::Adjacency HypothesisGenerator::extract_adjacency(easy3d::Su
 	Adjacency fans;
 	Face_pool::const_iterator it = face_pool.begin();
 	for (; it != face_pool.end(); ++it) {
-		const vec3* s = it->first;
+		const easy3d::vec3* s = it->first;
 		const Edge_map& tmp = it->second;
 		Edge_map::const_iterator cur = tmp.begin();
 		for (; cur != tmp.end(); ++cur) {
-			const vec3* t = cur->first;
+			const easy3d::vec3* t = cur->first;
 			const std::set<easy3d::SurfaceMesh::Halfedge>& faces = cur->second;
 			SuperEdge fan;
 			fan.s = s;

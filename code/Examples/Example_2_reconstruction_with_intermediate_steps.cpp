@@ -17,13 +17,13 @@
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
+#include <easy3d/core/vertex_group.h>
 #include <easy3d/fileio/point_cloud_io.h>
 #include <easy3d/fileio/surface_mesh_io.h>
 #include <easy3d/util/color.h>
 
 #include <method/face_selection.h>
 #include <method/hypothesis_generator.h>
-#include <method/vertex_group.h>
 
 #include <algorithm>
 #include <iostream>
@@ -50,7 +50,7 @@ int main(int argc, char **argv)
 
     // step 1: refine planes
     std::cout << "refining planes..." << std::endl;
-    const std::vector<VertexGroup*>& groups = vertex_groups(point_cloud.get());
+    const std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(point_cloud.get());
     if (groups.empty()) {
         std::cerr << "planar segments do not exist" << std::endl;
         return EXIT_FAILURE;

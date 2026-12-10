@@ -1,25 +1,23 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
 
 
 #include <method/reconstruction.h>
 #include <method/face_selection.h>
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
-#include <method/vertex_group.h>
+#include <easy3d/core/vertex_group.h>
 
 #include <iostream>
 
@@ -33,7 +31,7 @@ easy3d::SurfaceMesh* reconstruct(
 )
 {
     // step 1: refine planes
-    const std::vector<VertexGroup*>& groups = vertex_groups(point_cloud);
+    const std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(point_cloud);
     if (groups.empty()) {
         std::cerr << "planar segments do not exist" << std::endl;
         return nullptr;

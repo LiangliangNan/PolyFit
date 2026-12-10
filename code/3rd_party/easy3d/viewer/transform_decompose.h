@@ -25,8 +25,8 @@
  \endcond */
 
 
-#ifndef EASY_TRANSFORM_DECOMPOSE_H
-#define EASY_TRANSFORM_DECOMPOSE_H
+#ifndef EASY3D_TRANSFORM_DECOMPOSE_H
+#define EASY3D_TRANSFORM_DECOMPOSE_H
 
 
 #include <easy3d/core/types.h>
@@ -89,4 +89,4 @@ namespace easy3d {
 
 
 
-#endif  // EASY_TRANSFORM_DECOMPOSE_H
+#endif  // EASY3D_TRANSFORM_DECOMPOSE_H

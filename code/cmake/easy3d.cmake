@@ -3,8 +3,9 @@
 # sources and the include directory of the 'code' folder (the headers are included as
 # <easy3d/...> and <3rd_party/...>).
 #
-# Of the 'algo' module, only the 2D Delaunay triangulation is built: the other algorithms
-# need libraries that are not part of this copy.
+# Of the 'algo' module, only the 2D Delaunay triangulation, the alpha shape mesh built on it
+# and the kd-tree search are built: the other algorithms need libraries that are not part of
+# this copy.
 
 set(EASY3D_DIR ${POLYFIT_3RD_PARTY_DIR}/easy3d)
 
@@ -79,11 +80,15 @@ else ()
 endif ()
 
 # ------------------------------------------------------------------------------
-# algo: the 2D Delaunay triangulation, which uses 'triangle'
+# algo: the 2D Delaunay triangulation, which uses 'triangle', the alpha shape mesh
+# built on it, and the kd-tree search
 
 add_library(easy3d_algo STATIC
+    ${EASY3D_DIR}/algo/alpha_shape_mesh.cpp
     ${EASY3D_DIR}/algo/delaunay.cpp
     ${EASY3D_DIR}/algo/delaunay_2d.cpp
+    ${EASY3D_DIR}/algo/kdtree/kdTree.cpp
+    ${EASY3D_DIR}/algo/kdtree_search.cpp
     )
 set_target_properties(easy3d_algo PROPERTIES FOLDER "3rd_party/easy3d")
 target_include_directories(easy3d_algo PUBLIC ${POLYFIT_CODE_DIR} ${POLYFIT_3RD_PARTY_DIR})

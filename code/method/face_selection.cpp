@@ -1,25 +1,23 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
 
 
 #include <method/face_selection.h>
-#include <method/method_global.h>
-#include <method/geometry.h>
 #include <method/hypothesis_generator.h>
+#include <method/method_global.h>
 
+#include <easy3d/algo/geometry.h>
 #include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
 
@@ -65,7 +63,7 @@ namespace {
         easy3d::vec3 result(0.0f, 0.0f, 0.0f);
         for (auto h : mesh->halfedges(v)) {
             if (!mesh->is_boundary(h))
-                result += Geom::facet_normal(mesh, mesh->face(h));
+                result += easy3d::geom::facet_normal(mesh, mesh->face(h));
         }
         return easy3d::normalize(result);
     }
@@ -74,8 +72,8 @@ namespace {
     // A face of the model, remembered before the mesh is created again.
     struct FaceRecord {
         std::vector<unsigned int>   vertices;   // the indices of the vertices of the mesh
-        VertexGroup*                group;
-        Plane3d*                    plane;
+        easy3d::VertexGroup*                group;
+        easy3d::Plane3*             plane;
         double                      point_num;
         double                      area;
         double                      covered_area;
@@ -136,8 +134,8 @@ namespace {
                 new_normals[nv] = normal_values[v.idx()];
         }
 
-        auto group = mesh->face_property<VertexGroup*>(Method::facet_attrib_supporting_vertex_group, nullptr);
-        auto plane = mesh->face_property<Plane3d*>(SUPPORTING_PLANE, nullptr);
+        auto group = mesh->face_property<easy3d::VertexGroup*>(Method::facet_attrib_supporting_vertex_group, nullptr);
+        auto plane = mesh->face_property<easy3d::Plane3*>(SUPPORTING_PLANE, nullptr);
         auto point_num = mesh->face_property<double>(Method::facet_attrib_supporting_point_num, 0.0);
         auto area = mesh->face_property<double>(Method::facet_attrib_facet_area, 0.0);
         auto covered_area = mesh->face_property<double>(Method::facet_attrib_covered_area, 0.0);
@@ -214,7 +212,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
     if (cloud_ == nullptr || model_ == nullptr)
 		return false;
 
-	facet_attrib_supporting_vertex_group_ = model_->get_face_property<VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
+	facet_attrib_supporting_vertex_group_ = model_->get_face_property<easy3d::VertexGroup*>(Method::facet_attrib_supporting_vertex_group);
 	if (!facet_attrib_supporting_vertex_group_) {
 		LOG(ERROR) << "attribute " << Method::facet_attrib_supporting_vertex_group << " doesn't exist";
 		return false;
@@ -237,9 +235,9 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 
     auto adjacency = generator->extract_adjacency(model_);
 
-	edge_source_planes_ = model_->get_halfedge_property< std::set<Plane3d*> >(EDGE_SOURCE_PLANES);
-	vertex_source_planes_ = model_->get_vertex_property< std::set<Plane3d*> >(VERTEX_SOURCE_PLANES);
-	facet_attrib_supporting_plane_ = model_->get_face_property<Plane3d*>(SUPPORTING_PLANE);
+	edge_source_planes_ = model_->get_halfedge_property< std::set<easy3d::Plane3*> >(EDGE_SOURCE_PLANES);
+	vertex_source_planes_ = model_->get_vertex_property< std::set<easy3d::Plane3*> >(VERTEX_SOURCE_PLANES);
+	facet_attrib_supporting_plane_ = model_->get_face_property<easy3d::Plane3*>(SUPPORTING_PLANE);
 	if (!facet_attrib_supporting_plane_) {
 		LOG(ERROR) << "attribute " << SUPPORTING_PLANE << " doesn't exist";
 		return false;
@@ -386,11 +384,11 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 
 		for (std::size_t j = 0; j < fan.size(); ++j) {
 			easy3d::SurfaceMesh::Face f1 = model_->face(fan[j]);
-			Plane3d* plane1 = facet_attrib_supporting_plane_[f1];
+			easy3d::Plane3* plane1 = facet_attrib_supporting_plane_[f1];
 			std::size_t fid1 = facet_indices[f1];
 			for (std::size_t k = j + 1; k < fan.size(); ++k) {
 				easy3d::SurfaceMesh::Face f2 = model_->face(fan[k]);
-				Plane3d* plane2 = facet_attrib_supporting_plane_[f2];
+				easy3d::Plane3* plane2 = facet_attrib_supporting_plane_[f2];
 				std::size_t fid2 = facet_indices[f2];
 
 				if (plane1 != plane2) {

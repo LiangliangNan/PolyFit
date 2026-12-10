@@ -1,41 +1,43 @@
-// Title:   kdTree.h
-// Created: Thu Sep 25 14:29:38 2003
-// Authors: Richard Keiser, Oliver Knoll, Mark Pauly, Matthias Zwicker
-//
-// Copyright (c) 2001, 2002, 2003 Computer Graphics Lab, ETH Zurich
-//
-// This file is part of the Pointshop3D system.
-// See http://www.pointshop3d.com/ for more information.
-//
-// This program is free software; you can redistribute it and/or
-// modify it under the terms of the GNU General Public License as
-// published by the Free Software Foundation; either version 2 of
-// the License, or (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-//
-// You should have received a copy of the GNU General Public
-// License along with this program; if not, write to the Free
-// Software Foundation, Inc., 59 Temple Place - Suite 330, Boston,
-// MA 02111-1307, USA.
-//
-// Contact info@pointshop3d.com if any conditions of this
-// licensing are not clear to you.
-//
+/** \cond LICENSE
+ * Title:   kdTree.h
+ * Created: Thu Sep 25 14:29:38 2003
+ * Authors: Richard Keiser, Oliver Knoll, Mark Pauly, Matthias Zwicker
+ *
+ * Copyright (c) 2001, 2002, 2003 Computer Graphics Lab, ETH Zurich
+ *
+ * This file is part of the Pointshop3D system.
+ * See http://www.pointshop3d.com/ for more information.
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation; either version 2 of
+ * the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program; if not, write to the Free
+ * Software Foundation, Inc., 59 Temple Place - Suite 330, Boston,
+ * MA 02111-1307, USA.
+ *
+ * Contact info@pointshop3d.com if any conditions of this
+ * licensing are not clear to you.
+ \endcond */
 
-#ifndef __kdtree_H_
-#define __kdtree_H_
 
-#include <method/kdtree/vector2D.h>
-#include <method/kdtree/vector3D.h>
-#include <method/kdtree/PriorityQueue.h>
+#ifndef EASY3D_ALGO_KDTREE_KD_TREE_H
+#define EASY3D_ALGO_KDTREE_KD_TREE_H
+
+#include <easy3d/algo/kdtree/vector2D.h>
+#include <easy3d/algo/kdtree/vector3D.h>
+#include <easy3d/algo/kdtree/PriorityQueue.h>
 #include <vector>
 
 
-namespace kdtree  {
+namespace easy3d {
 
 
 #define SQR(x) (x*x)
@@ -46,6 +48,9 @@ namespace kdtree  {
 
 
 
+	/**
+	 * @brief A point of the kd-tree: its position and its index in the input.
+	 */
 	typedef struct kdTreePoint {
 		Vector3D	pos;
 		int			index;
@@ -53,6 +58,9 @@ namespace kdtree  {
 
 
 
+	/**
+	 * @brief A face of the bounding box of a node, in the plane form ax + by + cz + d = 0.
+	 */
 	class KdBoxFace {
 	public:
 		// v[0], v[1], v[2], and v[3] are in CCW order
@@ -69,11 +77,20 @@ namespace kdtree  {
 			d = - Vector3D::dotProduct( v[0], n );
 		}
 
+		/**
+		 * @brief Returns the signed distance from a point to the plane of the face.
+		 */
 		float distanceFromPoint( const Vector3D& vert ) const
 		{
 			return a * vert.x + b * vert.y + c * vert.z + d;
 		}
 
+		/**
+		 * @brief Returns the intersection of the face with a line segment.
+		 * @param vIntersection The intersection point, when the function returns true.
+		 * @param line The two end points of the segment.
+		 * @return False if the segment is parallel to the face, or if it does not reach the face.
+		 */
 		bool intersection( Vector3D& vIntersection, const Vector3D* line ) const
 		{
 			Vector3D dir = line[1] - line[0];
@@ -450,9 +467,9 @@ namespace kdtree  {
 	}
 
 
-}
+}   // namespace easy3d
 
-#endif
+#endif  // EASY3D_ALGO_KDTREE_KD_TREE_H
 
 // Some Emacs-Hints -- please don't remove:
 //

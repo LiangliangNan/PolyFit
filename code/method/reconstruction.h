@@ -1,22 +1,20 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
 
 
-#ifndef _POLYFIT_RECONSTRUCTION_H_
-#define _POLYFIT_RECONSTRUCTION_H_
+#ifndef POLYFIT_RECONSTRUCTION_H
+#define POLYFIT_RECONSTRUCTION_H
 
 #include <method/method_common.h>
 
@@ -34,7 +32,7 @@
  *              Liangliang Nan and Peter Wonka.
  *              PolyFit: Polygonal Surface Reconstruction from Point Clouds.
  *              ICCV 2017.https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * @param point_cloud input point cloud. Its vertex groups (see method/vertex_group.h) are the planar segments.
+ * @param point_cloud input point cloud. Its vertex groups (see easy3d/core/vertex_group.h) are the planar segments.
  * @param solver solver name. Currently, only the Gurobi (requires a license) and SCIP solvers are provided.
  * @param data_fitting weight for data fitting term
  * @param model_coverage weight for model coverage term
@@ -49,4 +47,4 @@ METHOD_API easy3d::SurfaceMesh* reconstruct(
 );
 
 
-#endif
+#endif  // POLYFIT_RECONSTRUCTION_H

@@ -1,43 +1,40 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
+
 
 #include "render_utils.h"
 
 #include <cmath>
 #include <vector>
 
+#include <easy3d/algo/geometry.h>
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
+#include <easy3d/core/vertex_group.h>
 #include <easy3d/fileio/image_io.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/opengl.h>
-
-#include <method/geometry.h>
-#include <method/types.h>
-#include <method/vertex_group.h>
 
 namespace render_utils {
 
     namespace {
 
-        double cross2(const vec2& a, const vec2& b) {
+        double cross2(const easy3d::vec2& a, const easy3d::vec2& b) {
             return a.x * b.y - a.y * b.x;
         }
 
-        bool point_in_triangle(const vec2& p, const vec2& a, const vec2& b, const vec2& c) {
+        bool point_in_triangle(const easy3d::vec2& p, const easy3d::vec2& a, const easy3d::vec2& b, const easy3d::vec2& c) {
             const double d1 = cross2(b - a, p - a);
             const double d2 = cross2(c - b, p - b);
             const double d3 = cross2(a - c, p - c);
@@ -46,22 +43,22 @@ namespace render_utils {
 
         // Divides a planar polygon into triangles (ear clipping). A facet of a PolyFit
         // mesh can be non-convex, so a triangle fan is not enough.
-        void triangulate(const std::vector<vec3>& points, const vec3& normal, std::vector<int>& triangles) {
+        void triangulate(const std::vector<easy3d::vec3>& points, const easy3d::vec3& normal, std::vector<int>& triangles) {
             const int num = static_cast<int>(points.size());
             if (num < 3)
                 return;
 
             // a 2D coordinate system on the plane of the polygon
-            vec3 axis(0.0, 0.0, 1.0);
+            easy3d::vec3 axis(0.0, 0.0, 1.0);
             if (std::abs(normal.z) > 0.9)
-                axis = vec3(1.0, 0.0, 0.0);
-            const vec3 u = normalize(cross(axis, normal));
-            const vec3 w = cross(normal, u);
+                axis = easy3d::vec3(1.0, 0.0, 0.0);
+            const easy3d::vec3 u = normalize(cross(axis, normal));
+            const easy3d::vec3 w = cross(normal, u);
 
-            std::vector<vec2> p(num);
+            std::vector<easy3d::vec2> p(num);
             for (int i = 0; i < num; ++i) {
-                const vec3 d = points[i] - points[0];
-                p[i] = vec2(dot(d, u), dot(d, w));
+                const easy3d::vec3 d = points[i] - points[0];
+                p[i] = easy3d::vec2(dot(d, u), dot(d, w));
             }
 
             double area = 0.0;
@@ -125,12 +122,12 @@ namespace render_utils {
 
         // The normal of a polygon, computed with the Newell method. This is correct for
         // non-convex polygons as well.
-        vec3 polygon_normal(const std::vector<vec3>& points) {
-            vec3 n(0.0, 0.0, 0.0);
+        easy3d::vec3 polygon_normal(const std::vector<easy3d::vec3>& points) {
+            easy3d::vec3 n(0.0, 0.0, 0.0);
             const std::size_t num = points.size();
             for (std::size_t i = 0; i < num; ++i) {
-                const vec3& a = points[i];
-                const vec3& b = points[(i + 1) % num];
+                const easy3d::vec3& a = points[i];
+                const easy3d::vec3& b = points[(i + 1) % num];
                 n.x += (a.y - b.y) * (a.z + b.z);
                 n.y += (a.z - b.z) * (a.x + b.x);
                 n.z += (a.x - b.x) * (a.y + b.y);
@@ -166,7 +163,7 @@ namespace render_utils {
 
         // the points of the vertex groups, with the color of their group
         std::vector<easy3d::vec3> group_points, group_colors;
-        for (auto g : vertex_groups(cloud)) {
+        for (auto g : easy3d::vertex_groups(cloud)) {
             const easy3d::vec3 color = g->color();
             for (unsigned int idx : *g) {
                 if (idx >= points.size())
@@ -209,11 +206,11 @@ namespace render_utils {
         // the surface: triangles with a normal and a color for each vertex
         std::vector<easy3d::vec3> vertices, normals, colors;
         for (auto f : mesh->faces()) {
-            const std::vector<vec3> points = Geom::facet_polygon(mesh, f);
+            const std::vector<easy3d::vec3> points = easy3d::geom::facet_polygon(mesh, f);
             if (points.size() < 3)
                 continue;
 
-            const vec3 n = polygon_normal(points);
+            const easy3d::vec3 n = polygon_normal(points);
             std::vector<int> triangles;
             triangulate(points, n, triangles);
 

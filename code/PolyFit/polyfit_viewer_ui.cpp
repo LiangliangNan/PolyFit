@@ -1,21 +1,20 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
+
 
 // The user interface of PolyFit. It has the same parts as the original Qt
-// application: a tool bar, a side panel with the weights, the scene controls,
+// application: a toolbar, a side panel with the weights, the scene controls,
 // the rendering settings and the log, and a status bar.
 
 #include "polyfit_viewer.h"
@@ -28,6 +27,7 @@
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
+#include <easy3d/core/vertex_group.h>
 #include <easy3d/viewer/camera.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/model.h>
@@ -35,7 +35,6 @@
 #include <3rd_party/glfw/include/GLFW/glfw3.h>
 
 #include <method/method_global.h>
-#include <method/vertex_group.h>
 
 #include "weight_panel.h"
 
@@ -47,7 +46,7 @@ namespace {
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoBringToFrontOnFocus;
 
-    // A vertical line between the groups of the tool bar buttons.
+    // A vertical line between the groups of the toolbar buttons.
     void toolbar_separator() {
         ImGui::SameLine();
         const ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -139,7 +138,7 @@ void PolyFitViewer::draw_toolbar() {
     toolbar_separator();
 
     // the steps of the reconstruction
-    const bool has_groups = point_cloud_ && !vertex_groups(point_cloud_.get()).empty();
+    const bool has_groups = point_cloud_ && !easy3d::vertex_groups(point_cloud_.get()).empty();
 
     // The steps can take long: they run after the frame is drawn, so that they can show
     // their progress.
@@ -405,7 +404,7 @@ void PolyFitViewer::draw_hint_text() {
         return;
 
     // The hints are drawn over the scene, without a window. The draw list works in screen
-    // coordinates, so the text starts below the tool bar.
+    // coordinates, so the text starts below the toolbar.
     ImDrawList* draw_list = ImGui::GetBackgroundDrawList();
     const float x = kPanelWidth + 30.0f;
     const float y = kToolbarHeight + 12.0f;

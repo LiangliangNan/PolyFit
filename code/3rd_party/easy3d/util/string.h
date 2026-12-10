@@ -142,6 +142,19 @@ namespace string {
 	}
 
 	/**
+	 * \brief Converts a value to a string, as a stream would write it
+	 * \details The value is written with the default format of an output stream.
+	 * \param[in] value the value to convert
+	 * \return the text of \p value
+	 */
+	template <typename T>
+	inline std::string to_string(const T& value) {
+		std::ostringstream stream;
+		stream << value;
+		return stream.str();
+	}
+
+	/**
 	 * \brief Adds quotes to a string
 	 * \details Adds character \p quote at the beginning and the end of
 	 * string \p s and returns the resulting string.

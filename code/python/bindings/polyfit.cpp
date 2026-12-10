@@ -19,6 +19,7 @@
 
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
+#include <easy3d/core/vertex_group.h>
 #include <easy3d/fileio/point_cloud_io.h>
 #include <easy3d/fileio/surface_mesh_io.h>
 #include <easy3d/util/color.h>
@@ -27,7 +28,6 @@
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
 #include <method/reconstruction.h>
-#include <method/vertex_group.h>
 
 #include <algorithm>
 #include <array>
@@ -50,19 +50,19 @@ static std::vector<std::array<float, 3>> to_list(const std::vector<easy3d::vec3>
 
 
 
-// Define Python bindings for the VertexGroup class
+// Define Python bindings for the easy3d::VertexGroup class
 void bind_vertex_group(py::module &m) {
-    py::class_<VertexGroup>(m, "VertexGroup")
-            .def("nb_vertice", [](const VertexGroup& g) { return g.size(); }, "Get the number of vertices in the group")
-            .def("size", [](const VertexGroup& g) { return g.size(); }, "Get the number of vertices in the group")
-            .def("label", &VertexGroup::label, "Get the label of the vertex group")
-            .def("set_label", &VertexGroup::set_label, "Set the label of the vertex group")
+    py::class_<easy3d::VertexGroup>(m, "VertexGroup")
+            .def("nb_vertice", [](const easy3d::VertexGroup& g) { return g.size(); }, "Get the number of vertices in the group")
+            .def("size", [](const easy3d::VertexGroup& g) { return g.size(); }, "Get the number of vertices in the group")
+            .def("label", &easy3d::VertexGroup::label, "Get the label of the vertex group")
+            .def("set_label", &easy3d::VertexGroup::set_label, "Set the label of the vertex group")
             // the plane is returned as its four coefficients (a, b, c, d)
-            .def("plane", [](const VertexGroup& g) {
+            .def("plane", [](const easy3d::VertexGroup& g) {
                 const easy3d::Plane3& plane = g.plane();
                 return std::make_tuple(plane.a(), plane.b(), plane.c(), plane.d());
             }, "Get the plane of the vertex group")
-            .def("set_plane", [](VertexGroup& g, double a, double b, double c, double d) {
+            .def("set_plane", [](easy3d::VertexGroup& g, double a, double b, double c, double d) {
                 g.set_plane(easy3d::Plane3(static_cast<float>(a), static_cast<float>(b),
                                            static_cast<float>(c), static_cast<float>(d)));
             }, "Set the plane of the vertex group (a, b, c, d)");
@@ -92,7 +92,7 @@ void bind_point_cloud(py::module &m) {
             }, "Check if normals are available")
             .def("groups", [](easy3d::PointCloud* cloud) {
                 py::list result;
-                for (auto g : vertex_groups(cloud))
+                for (auto g : easy3d::vertex_groups(cloud))
                     result.append(py::cast(g, py::return_value_policy::reference));
                 return result;
             }, "Get the list of vertex groups");

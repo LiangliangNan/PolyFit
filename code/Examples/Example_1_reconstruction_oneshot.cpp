@@ -23,7 +23,6 @@
 
 #include <method/hypothesis_generator.h>
 #include <method/reconstruction.h>
-#include <method/vertex_group.h>
 
 #include <algorithm>
 #include <iostream>

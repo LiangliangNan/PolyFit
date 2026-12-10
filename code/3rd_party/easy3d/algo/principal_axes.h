@@ -25,8 +25,8 @@
  \endcond */
 
 
-#ifndef EASY3D_PRINCIPAL_AXIS_H
-#define EASY3D_PRINCIPAL_AXIS_H
+#ifndef EASY3D_ALGO_PRINCIPAL_AXES_H
+#define EASY3D_ALGO_PRINCIPAL_AXES_H
 
 #include <easy3d/core/types.h>
 
@@ -36,12 +36,13 @@ namespace easy3d {
     /**
     * PrincipalAxes computes the center and inertia axes of
     * a set of 2D or 3D points.
-    * @tparam DIM dimension (must be 2 or 3)
+    * @tparam DIM dimension (must be 2 or 3).
+    * @tparam FT floating point number type, double is recommended (float has too limited precision).
     */
 
     //NOTE: 2D cases has not been tested!!!
 
-    template <int DIM, typename FT>
+    template <int DIM, typename FT = double>
     class PrincipalAxes {
     public:
         PrincipalAxes();
@@ -77,7 +78,7 @@ namespace easy3d {
 
 
 #include <cassert>
-#include <easy3d/core/eigen_solver.h>
+#include <easy3d/algo/eigen_solver.h>
 
 
 namespace easy3d {
@@ -210,5 +211,4 @@ namespace easy3d {
 
 
 
-#endif
-
+#endif // EASY3D_ALGO_PRINCIPAL_AXES_H

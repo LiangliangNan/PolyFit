@@ -8,13 +8,11 @@ project(${PROJECT_NAME})
 set(${PROJECT_NAME}_HEADERS
     box.h
     constant.h
-    eigen_solver.h
     graph.h
     line.h
     mat.h
     plane.h
     point_cloud.h
-    principal_axes.h
     properties.h
     quat.h
     random.h

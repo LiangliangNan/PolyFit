@@ -26,8 +26,8 @@
 
 
 
-#ifndef EASY_VERTEX_ARRAY_OBJECT_H
-#define EASY_VERTEX_ARRAY_OBJECT_H
+#ifndef EASY3D_VERTEX_ARRAY_OBJECT_H
+#define EASY3D_VERTEX_ARRAY_OBJECT_H
 
 #include <easy3d/viewer/opengl.h>
 
@@ -121,4 +121,4 @@ namespace easy3d {
 }
 
 
-#endif  // EASY_VERTEX_ARRAY_OBJECT_H
+#endif  // EASY3D_VERTEX_ARRAY_OBJECT_H

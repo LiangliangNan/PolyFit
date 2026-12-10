@@ -1,21 +1,20 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
 
-#ifndef _PLANE_MERGER_H_
-#define _PLANE_MERGER_H_
+
+#ifndef POLYFIT_PLANE_MERGER_H
+#define POLYFIT_PLANE_MERGER_H
 
 #include <method/method_common.h>
 
@@ -44,17 +43,31 @@
 class METHOD_API PlaneMerger
 {
 public:
-    // 'model' is the reconstructed model (e.g., the result of FaceSelection::optimize()).
+    /**
+     * @brief Creates the merger for a model.
+     * @param model The reconstructed model (e.g., the result of FaceSelection::optimize()).
+     *      It is not modified.
+     */
     explicit PlaneMerger(easy3d::SurfaceMesh* model);
+
+    /**
+     * @brief Destroys the merger. The model is not deleted.
+     */
     ~PlaneMerger();
 
-    // Returns the merged model. The caller owns the returned model.
-    // Returns nullptr if the merging fails.
+    /**
+     * @brief Merges the faces that lie on the same plane.
+     * @return The merged model, which the caller owns, or nullptr if the merging fails.
+     */
     easy3d::SurfaceMesh* merge();
 
-    // A vertex on a straight boundary is removed. A vertex is on a straight boundary if its
-    // distance to the segment between its two neighbors is smaller than 'eps'.
-    // If 'eps' <= 0, a value relative to the size of the model is used (this is the default).
+    /**
+     * @brief Sets the distance under which a vertex is on a straight boundary.
+     * @details A vertex on a straight boundary is removed. It is on a straight boundary when
+     *      its distance to the segment between its two neighbors is smaller than 'eps'.
+     * @param eps The distance. A value of 0 or less lets the merger use a value relative to the
+     *      size of the model, which is the default.
+     */
     void set_collinearity_tolerance(double eps) { epsilon_ = eps; }
 
 private:
@@ -62,4 +75,4 @@ private:
     double epsilon_;
 };
 
-#endif
+#endif  // POLYFIT_PLANE_MERGER_H

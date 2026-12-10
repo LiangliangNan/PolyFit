@@ -1,18 +1,17 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
+
 
 #include "polyfit_viewer.h"
 
@@ -21,22 +20,25 @@
 #include <fstream>
 #include <iostream>
 #include <map>
-#include <random>
-#include <sstream>
 #include <stack>
 
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
 
+#include <easy3d/algo/geometry.h>
 #include <easy3d/core/point_cloud.h>
+#include <easy3d/core/random.h>
 #include <easy3d/core/surface_mesh.h>
+#include <easy3d/core/types.h>
+#include <easy3d/core/vertex_group.h>
 #include <easy3d/fileio/point_cloud_io.h>
 #include <easy3d/fileio/surface_mesh_io.h>
-#include <easy3d/util/color.h>
 #include <easy3d/util/dialogs.h>
 #include <easy3d/util/file_system.h>
+#include <easy3d/util/logging.h>
 #include <easy3d/util/stop_watch.h>
+#include <easy3d/util/string.h>
 #include <easy3d/viewer/camera.h>
 #include <easy3d/viewer/drawable.h>
 #include <easy3d/viewer/opengl.h>
@@ -47,142 +49,19 @@
 #include <3rd_party/glfw/include/GLFW/glfw3.h>
 
 #include <method/face_selection.h>
-#include <method/geometry.h>
 #include <method/hypothesis_generator.h>
 #include <method/method_global.h>
-#include <method/vertex_group.h>
 
 #include "render_utils.h"
 
 
 namespace {
-
-    std::string lowercase_extension(const std::string& file_name) {
-        return easy3d::file_system::extension(file_name, true);
-    }
-
-    std::string base_name(const std::string& file_name) {
-        const std::size_t pos = file_name.find_last_of('.');
-        return (pos == std::string::npos) ? file_name : file_name.substr(0, pos);
-    }
-
-    std::string simple_name(const std::string& file_name) {
-        const std::size_t pos = file_name.find_last_of("/\\");
-        return (pos == std::string::npos) ? file_name : file_name.substr(pos + 1);
-    }
-
     bool imgui_wants_mouse() {
         return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
     }
-
     bool imgui_wants_keyboard() {
         return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureKeyboard;
     }
-
-    // a text of a value, as a stream would write it
-    template <typename T>
-    std::string text(const T& value) {
-        std::ostringstream stream;
-        stream << value;
-        return stream.str();
-    }
-
-    template <typename T>
-    T truncate_digits(const T& value, int num_digits) {
-        const T factor = static_cast<T>(std::pow(10.0, num_digits));
-        const long long digits = static_cast<long long>((value < 0) ? (value * factor - 0.5) : (value * factor + 0.5));
-        return static_cast<T>(digits) / factor;
-    }
-
-    easy3d::vec3 random_color() {
-        static std::mt19937 generator(std::random_device{}());
-        std::uniform_real_distribution<float> distribution(0.3f, 1.0f);
-        return easy3d::vec3(distribution(generator), distribution(generator), distribution(generator));
-    }
-
-    // The number of the planar regions of a model: the faces of a region lie on one plane and
-    // are connected to each other.
-    int count_planar_components(const easy3d::SurfaceMesh* mesh) {
-        if (!mesh)
-            return 0;
-
-        std::vector<int> component(mesh->faces_size(), -1);
-        int current = 0;
-        for (auto f : mesh->faces()) {
-            if (component[f.idx()] != -1)
-                continue;
-
-            std::stack<easy3d::SurfaceMesh::Face> stack;
-            stack.push(f);
-            while (!stack.empty()) {
-                const easy3d::SurfaceMesh::Face top = stack.top();
-                stack.pop();
-                if (component[top.idx()] != -1)
-                    continue;
-                component[top.idx()] = current;
-
-                const easy3d::vec3 n_top = Geom::facet_normal(mesh, top);
-                for (auto h : mesh->halfedges(top)) {
-                    const easy3d::SurfaceMesh::Face neighbour = mesh->face(mesh->opposite_halfedge(h));
-                    if (!neighbour.is_valid() || component[neighbour.idx()] != -1)
-                        continue;
-                    const easy3d::vec3 n_neighbour = Geom::facet_normal(mesh, neighbour);
-                    const float error = std::abs(easy3d::dot(n_top, n_neighbour)) - 1.0f;
-                    if (std::abs(error) < 1e-5f)
-                        stack.push(neighbour);
-                }
-            }
-            ++current;
-        }
-        return current;
-    }
-
-    // The algorithms write their messages to the standard output or to the standard error.
-    // This buffer collects them, so that the log panel shows them, as the original
-    // application did.
-    class LogCapture : public std::streambuf {
-    public:
-        LogCapture(std::string& text, bool& scroll, std::ostream& log_file)
-            : text_(text), scroll_(scroll), log_file_(log_file) {}
-
-    protected:
-        int_type overflow(int_type c) override {
-            if (c == traits_type::eof())
-                return traits_type::not_eof(c);
-            const char ch = static_cast<char>(c);
-            if (ch == '\n')
-                flush_line();
-            else
-                line_ += ch;
-            return c;
-        }
-
-        int sync() override {
-            flush_line();
-            return 0;
-        }
-
-    private:
-        void flush_line() {
-            if (line_.empty())
-                return;
-            text_ += line_ + "\n";
-            log_file_ << line_ << "\n" << std::flush;
-            line_.clear();
-
-            // keep the log short
-            const std::size_t max_length = 20000;
-            if (text_.size() > max_length)
-                text_ = text_.substr(text_.size() - max_length);
-            scroll_ = true;
-        }
-
-        std::string& text_;
-        bool& scroll_;
-        std::ostream& log_file_;
-        std::string line_;
-    };
-
 } // namespace
 
 
@@ -240,9 +119,9 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
     camera()->setType(easy3d::Camera::PERSPECTIVE);
     camera()->setViewDirection(easy3d::vec3(0.0f, 1.0f, 0.0f));
 
-    default_fitting_ = truncate_digits(Method::weight_data_fitting, 3);
-    default_coverage_ = truncate_digits(Method::weight_model_coverage, 3);
-    default_complexity_ = truncate_digits(Method::weight_model_complexity, 3);
+    default_fitting_ = easy3d::geom::truncate_digits(Method::weight_data_fitting, 3);
+    default_coverage_ = easy3d::geom::truncate_digits(Method::weight_model_coverage, 3);
+    default_complexity_ = easy3d::geom::truncate_digits(Method::weight_model_complexity, 3);
     reset_weights();
 
     hint_text_ = "To start, click 'Open' to load a point cloud.";
@@ -252,7 +131,7 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
 
     // The algorithms report their messages on the standard output and on the standard error.
     // The log panel shows them.
-    log_capture_ = new LogCapture(log_text_, log_scroll_to_bottom_, log_file_);
+    log_capture_ = new easy3d::LogCapture(log_text_, log_scroll_to_bottom_, log_file_);
     old_cout_buffer_ = std::cout.rdbuf(log_capture_);
     old_cerr_buffer_ = std::cerr.rdbuf(log_capture_);
 }
@@ -368,7 +247,7 @@ void PolyFitViewer::clear_data() {
 
     if (point_cloud_) {
         // the vertex groups belong to the point cloud
-        std::vector<VertexGroup*>& groups = vertex_groups(point_cloud_.get());
+        std::vector<easy3d::VertexGroup*>& groups = easy3d::vertex_groups(point_cloud_.get());
         for (auto g : groups)
             delete g;
         groups.clear();
@@ -397,7 +276,7 @@ void PolyFitViewer::clear_data() {
 
 
 void PolyFitViewer::draw() {
-    // The tool bar, the side panel and the status bar cover a part of the window. The scene
+    // The toolbar, the side panel and the status bar cover a part of the window. The scene
     // is drawn only in the area that is left.
     int win_w = 0, win_h = 0;
     glfwGetWindowSize(window_, &win_w, &win_h);
@@ -656,6 +535,43 @@ void PolyFitViewer::update_status() {
     num_points_ = point_cloud_ ? static_cast<int>(point_cloud_->n_vertices()) : 0;
     num_candidate_faces_ = hypothesis_mesh_ ? static_cast<int>(hypothesis_mesh_->n_faces()) : 0;
 
+    // The number of the planar regions of a model: the faces of a region lie on one plane and
+    // are connected to each other.
+    auto count_planar_components = [](const easy3d::SurfaceMesh* mesh) {
+        if (!mesh)
+            return 0;
+
+        std::vector<int> component(mesh->faces_size(), -1);
+        int current = 0;
+        for (auto f : mesh->faces()) {
+            if (component[f.idx()] != -1)
+                continue;
+
+            std::stack<easy3d::SurfaceMesh::Face> stack;
+            stack.push(f);
+            while (!stack.empty()) {
+                const easy3d::SurfaceMesh::Face top = stack.top();
+                stack.pop();
+                if (component[top.idx()] != -1)
+                    continue;
+                component[top.idx()] = current;
+
+                const easy3d::vec3 n_top = easy3d::geom::facet_normal(mesh, top);
+                for (auto h : mesh->halfedges(top)) {
+                    const easy3d::SurfaceMesh::Face neighbour = mesh->face(mesh->opposite_halfedge(h));
+                    if (!neighbour.is_valid() || component[neighbour.idx()] != -1)
+                        continue;
+                    const easy3d::vec3 n_neighbour = easy3d::geom::facet_normal(mesh, neighbour);
+                    const float error = std::abs(easy3d::dot(n_top, n_neighbour)) - 1.0f;
+                    if (std::abs(error) < 1e-5f)
+                        stack.push(neighbour);
+                }
+            }
+            ++current;
+        }
+        return current;
+    };
+
     // the number of planar faces, not the number of the original face candidates
     num_final_faces_ = optimized_mesh_ ? count_planar_components(optimized_mesh_) : 0;
 }
@@ -735,7 +651,7 @@ void PolyFitViewer::open_file_dialog() {
 
 
 bool PolyFitViewer::open_file(const std::string& file_name) {
-    const std::string ext = lowercase_extension(file_name);
+    const std::string ext = easy3d::file_system::extension(file_name, true);
 
     if (ext == "obj") {
         easy3d::SurfaceMesh* mesh = easy3d::SurfaceMeshIO::load(file_name);
@@ -752,7 +668,7 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
         update_status();
         fit_screen();
 
-        set_title("PolyFit - " + simple_name(file_name));
+        set_title("PolyFit - " + easy3d::file_system::simple_name(file_name));
         set_status("File loaded");
         return true;
     }
@@ -768,7 +684,7 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
     HypothesisGenerator::build_vertex_groups(point_cloud_.get());
 
     // the default names of the files to save
-    const std::string base = base_name(file_name);
+    const std::string base = easy3d::file_system::name_less_extension(file_name);
     hypothesis_mesh_file_ = base + "-hypo.obj";
     optimized_mesh_file_ = base + "-result.obj";
 
@@ -786,7 +702,7 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
     hint_text_2nd_.clear();
     show_mouse_hint_ = true;
 
-    set_title("PolyFit - " + simple_name(file_name));
+    set_title("PolyFit - " + easy3d::file_system::simple_name(file_name));
     set_status("File loaded");
     return true;
 }
@@ -822,7 +738,7 @@ void PolyFitViewer::save_mesh(easy3d::SurfaceMesh* mesh, std::string& file_name,
 
 
 void PolyFitViewer::snapshot_screen() {
-    std::string default_name = optimized_mesh_file_.empty() ? "snapshot" : base_name(optimized_mesh_file_);
+    std::string default_name = optimized_mesh_file_.empty()         ? "snapshot" : easy3d::file_system::name_less_extension(optimized_mesh_file_);
     default_name += ".png";
 
     const std::string file_name = easy3d::dialog::save("Please choose a file name", default_name, {"*.png", "*.bmp"});
@@ -857,7 +773,7 @@ void PolyFitViewer::refine_planes() {
         add_log("- point cloud does not exist\n");
         return;
     }
-    if (vertex_groups(point_cloud_.get()).empty()) {
+    if (easy3d::vertex_groups(point_cloud_.get()).empty()) {
         add_log("- planar segments do not exist\n");
         return;
     }
@@ -891,7 +807,7 @@ void PolyFitViewer::generate_hypothesis() {
         add_log("- please refine the planes first\n");
         return;
     }
-    if (vertex_groups(point_cloud_.get()).empty()) {
+    if (easy3d::vertex_groups(point_cloud_.get()).empty()) {
         add_log("- planar segments do not exist\n");
         return;
     }
@@ -901,13 +817,13 @@ void PolyFitViewer::generate_hypothesis() {
     easy3d::StopWatch w;
     hypothesis_mesh_ = hypothesis_->generate();
     if (hypothesis_mesh_) {
-        add_log("- done. " + text(w.elapsed_seconds()) + " sec.\n");
+        add_log("- done. " + string::to_string(w.elapsed_seconds()) + " sec.\n");
 
         auto color = hypothesis_mesh_->get_face_property<easy3d::vec3>("f:color");
         if (!color)
             color = hypothesis_mesh_->face_property<easy3d::vec3>("color");
         for (auto f : hypothesis_mesh_->faces())
-            color[f] = random_color();
+            color[f] = easy3d::random_color();
 
         render_.show_point_set = false;
         render_.show_segments = false;

@@ -1,24 +1,21 @@
-/* ---------------------------------------------------------------------------
+/** \cond LICENSE
  * Copyright (C) 2017 Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of PolyFit. If it is useful in your research/work,
  * I would be grateful if you show your appreciation by citing it:
- *
- *     Liangliang Nan and Peter Wonka.
- *     PolyFit: Polygonal Surface Reconstruction from Point Clouds.
- *     ICCV 2017.
- *
- *  For more information:
- *  https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
- * ---------------------------------------------------------------------------
- */
+ * ------------------------------------------------------------------
+ *      Liangliang Nan and Peter Wonka.
+ *      PolyFit: Polygonal Surface Reconstruction from Point Clouds.
+ *      ICCV 2017.
+ *      https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
+ * ------------------------------------------------------------------
+ \endcond */
 
 
 #include <method/plane_merger.h>
-#include <method/geometry.h>
-#include <method/types.h>
 
+#include <easy3d/algo/geometry.h>
 #include <easy3d/core/types.h>
 #include <easy3d/util/logging.h>
 
@@ -42,23 +39,23 @@ namespace {
     // (u, w, normal) is a right-handed system, so a counter-clockwise loop has the direction of
     // the plane normal.
     struct Frame {
-        vec3 origin;
-        vec3 u;
-        vec3 w;
+        easy3d::vec3 origin;
+        easy3d::vec3 u;
+        easy3d::vec3 w;
     };
 
     // A planar region: the faces lying on the same plane.
     struct Region {
         std::vector<Facet>  facets;
-        vec3                normal;     // unit normal of the plane
+        easy3d::vec3        normal;     // unit normal of the plane
         Frame               frame;
     };
 
     // A closed loop of the boundary of a planar region.
     struct BoundaryLoop {
-        std::vector<Vertex> vertices;
-        std::vector<vec2>   points;     // the loop in the 2D system of the plane
-        bool                is_hole;
+        std::vector<Vertex>         vertices;
+        std::vector<easy3d::vec2>   points;     // the loop in the 2D system of the plane
+        bool                        is_hole;
     };
 
     // A polygon of the output model (one closed loop without holes).
@@ -80,13 +77,13 @@ namespace {
     }
 
 
-    Frame make_frame(const vec3& normal, const vec3& origin) {
+    Frame make_frame(const easy3d::vec3& normal, const easy3d::vec3& origin) {
         Frame frame;
         frame.origin = origin;
 
-        vec3 axis(0.0, 0.0, 1.0);
+        easy3d::vec3 axis(0.0, 0.0, 1.0);
         if (std::abs(normal.z) > 0.9)
-            axis = vec3(1.0, 0.0, 0.0);
+            axis = easy3d::vec3(1.0, 0.0, 0.0);
 
         frame.u = normalize(cross(axis, normal));
         frame.w = cross(normal, frame.u);
@@ -94,23 +91,23 @@ namespace {
     }
 
 
-    vec2 project(const Frame& frame, const vec3& p) {
-        const vec3 d = p - frame.origin;
-        return vec2(dot(d, frame.u), dot(d, frame.w));
+    easy3d::vec2 project(const Frame& frame, const easy3d::vec3& p) {
+        const easy3d::vec3 d = p - frame.origin;
+        return easy3d::vec2(dot(d, frame.u), dot(d, frame.w));
     }
 
 
-    double cross2(const vec2& a, const vec2& b) {
+    double cross2(const easy3d::vec2& a, const easy3d::vec2& b) {
         return a.x * b.y - a.y * b.x;
     }
 
 
-    double signed_area(const std::vector<vec2>& polygon) {
+    double signed_area(const std::vector<easy3d::vec2>& polygon) {
         double area = 0.0;
         const std::size_t num = polygon.size();
         for (std::size_t i = 0; i < num; ++i) {
-            const vec2& p = polygon[i];
-            const vec2& q = polygon[(i + 1) % num];
+            const easy3d::vec2& p = polygon[i];
+            const easy3d::vec2& q = polygon[(i + 1) % num];
             area += p.x * q.y - q.x * p.y;
         }
         return 0.5 * area;
@@ -120,10 +117,10 @@ namespace {
     // true if the open segments (a, b) and (c, d) cross. Two segments that are closer than
     // 'eps' do not cross: a boundary often has two nearly collinear edges with a small step
     // between them, and such edges must not be reported as a crossing.
-    bool properly_intersect(const vec2& a, const vec2& b, const vec2& c, const vec2& d,
+    bool properly_intersect(const easy3d::vec2& a, const easy3d::vec2& b, const easy3d::vec2& c, const easy3d::vec2& d,
                             double eps) {
-        const vec2 ab = b - a;
-        const vec2 cd = d - c;
+        const easy3d::vec2 ab = b - a;
+        const easy3d::vec2 cd = d - c;
         const double lab = length(ab);
         const double lcd = length(cd);
         if (lab < 1e-30 || lcd < 1e-30)
@@ -140,15 +137,15 @@ namespace {
     }
 
 
-    bool point_in_polygon(const vec2& p, const std::vector<vec2>& polygon) {
+    bool point_in_polygon(const easy3d::vec2& p, const std::vector<easy3d::vec2>& polygon) {
         bool inside = false;
         const std::size_t num = polygon.size();
         if (num < 3)
             return false;
 
         for (std::size_t i = 0, j = num - 1; i < num; j = i++) {
-            const vec2& a = polygon[i];
-            const vec2& b = polygon[j];
+            const easy3d::vec2& a = polygon[i];
+            const easy3d::vec2& b = polygon[j];
             if (((a.y > p.y) != (b.y > p.y)) &&
                 (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x))
                 inside = !inside;
@@ -158,7 +155,7 @@ namespace {
 
 
     // true if the polygon has no self-intersection
-    bool is_simple(const std::vector<vec2>& polygon, double eps) {
+    bool is_simple(const std::vector<easy3d::vec2>& polygon, double eps) {
         const std::size_t num = polygon.size();
         if (num < 3)
             return false;
@@ -176,8 +173,8 @@ namespace {
     }
 
 
-    double distance_to_segment(const vec3& p, const vec3& a, const vec3& b) {
-        vec3 ab = b - a;
+    double distance_to_segment(const easy3d::vec3& p, const easy3d::vec3& a, const easy3d::vec3& b) {
+        easy3d::vec3 ab = b - a;
         double len2 = dot(ab, ab);
         if (len2 < 1e-30)
             return length(p - a);
@@ -193,12 +190,12 @@ namespace {
 
     // The result is perpendicular to the polygon and its length is twice the polygon area
     // (Newell's method). It follows the orientation of the points.
-    vec3 polygon_normal(const std::vector<vec3>& polygon) {
-        vec3 n(0.0, 0.0, 0.0);
+    easy3d::vec3 polygon_normal(const std::vector<easy3d::vec3>& polygon) {
+        easy3d::vec3 n(0.0, 0.0, 0.0);
         const std::size_t num = polygon.size();
         for (std::size_t i = 0; i < num; ++i) {
-            const vec3& p = polygon[i];
-            const vec3& q = polygon[(i + 1) % num];
+            const easy3d::vec3& p = polygon[i];
+            const easy3d::vec3& q = polygon[(i + 1) % num];
             n.x += (p.y - q.y) * (p.z + q.z);
             n.y += (p.z - q.z) * (p.x + q.x);
             n.z += (p.x - q.x) * (p.y + q.y);
@@ -209,7 +206,7 @@ namespace {
 
     // The bridge from the outer loop to the hole lies inside the region if it crosses no
     // boundary edge and its midpoint is inside the outer loop and outside all holes.
-    bool bridge_is_valid(const vec2& a, const vec2& b,
+    bool bridge_is_valid(const easy3d::vec2& a, const easy3d::vec2& b,
                          const BoundaryLoop& outer,
                          const std::vector<BoundaryLoop>& holes,
                          double eps) {
@@ -218,21 +215,21 @@ namespace {
             return false;
 
         for (std::size_t i = 0; i < outer.points.size(); ++i) {
-            const vec2& p = outer.points[i];
-            const vec2& q = outer.points[(i + 1) % outer.points.size()];
+            const easy3d::vec2& p = outer.points[i];
+            const easy3d::vec2& q = outer.points[(i + 1) % outer.points.size()];
             if (properly_intersect(a, b, p, q, eps))
                 return false;
         }
         for (std::size_t k = 0; k < holes.size(); ++k) {
             for (std::size_t i = 0; i < holes[k].points.size(); ++i) {
-                const vec2& p = holes[k].points[i];
-                const vec2& q = holes[k].points[(i + 1) % holes[k].points.size()];
+                const easy3d::vec2& p = holes[k].points[i];
+                const easy3d::vec2& q = holes[k].points[(i + 1) % holes[k].points.size()];
                 if (properly_intersect(a, b, p, q, eps))
                     return false;
             }
         }
 
-        const vec2 mid = a + (b - a) * 0.5;
+        const easy3d::vec2 mid = a + (b - a) * 0.5;
         if (!point_in_polygon(mid, outer.points))
             return false;
         for (std::size_t k = 0; k < holes.size(); ++k) {
@@ -266,7 +263,7 @@ namespace {
 
     // Checks a piece and makes it counter-clockwise (the direction of the plane normal).
     bool make_piece(const Piece& piece, const Frame& frame, const easy3d::SurfaceMesh* mesh,
-                    double eps, std::vector<vec2>& points, Piece& result) {
+                    double eps, std::vector<easy3d::vec2>& points, Piece& result) {
         if (piece.size() < 3)
             return false;
 
@@ -352,7 +349,7 @@ namespace {
                 build_piece(outer, first.outer, second.outer, hole, second.hole, first.hole, piece_a);
                 build_piece(outer, second.outer, first.outer, hole, first.hole, second.hole, piece_b);
 
-                std::vector<vec2> points_a, points_b;
+                std::vector<easy3d::vec2> points_a, points_b;
                 Piece valid_a, valid_b;
                 if (!make_piece(piece_a, frame, mesh, eps, points_a, valid_a))
                     continue;
@@ -443,11 +440,11 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
     // vertex, so the faces are connected and the boundary of each plane can be traced.
     std::map<std::tuple<long, long, long>, std::vector<unsigned int> > grid;
     std::vector<Vertex>           welded_vertex;   // one representative vertex per position
-    std::vector<vec3>             welded_point;
+    std::vector<easy3d::vec3>             welded_point;
     std::map<Vertex, unsigned int> weld_id;
 
     for (auto it : model_->vertices()) {
-        const vec3& p = model_->position(it);
+        const easy3d::vec3& p = model_->position(it);
         const long cx = long(std::floor(p.x / eps));
         const long cy = long(std::floor(p.y / eps));
         const long cz = long(std::floor(p.z / eps));
@@ -536,7 +533,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
 
     // The hypothesis generator stores the supporting plane of each face in this attribute.
     // If it does not exist (e.g., a model read from a file), we use the geometry of the faces.
-    auto facet_plane = model_->get_face_property<Plane3d*>("FacetSupportingPlane");
+    auto facet_plane = model_->get_face_property<easy3d::Plane3*>("FacetSupportingPlane");
     const bool has_plane_attribute = static_cast<bool>(facet_plane);
 
     std::map<const void*, std::size_t> plane_to_region;
@@ -557,7 +554,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
             }
         }
         else { // use the geometry of the face
-            const vec3 n = Geom::facet_normal(model_, f);
+            const easy3d::vec3 n = easy3d::geom::facet_normal(model_, f);
             const double offset = dot(n, model_->position(model_->to_vertex(model_->halfedge(f))));
             for (std::size_t k = 0; k < regions.size(); ++k) {
                 if (dot(n, regions[k].normal) > 1.0 - 1e-4) {
@@ -583,9 +580,9 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
 
     // the normal of a plane is the average normal of its faces (weighted by the area)
     for (std::size_t i = 0; i < regions.size(); ++i) {
-        vec3 n(0.0, 0.0, 0.0);
+        easy3d::vec3 n(0.0, 0.0, 0.0);
         for (std::size_t j = 0; j < regions[i].facets.size(); ++j)
-            n += polygon_normal(Geom::facet_polygon(model_, regions[i].facets[j]));
+            n += polygon_normal(easy3d::geom::facet_polygon(model_, regions[i].facets[j]));
         regions[i].normal = normalize(n);
         regions[i].frame = make_frame(regions[i].normal,
                                       model_->position(model_->to_vertex(model_->halfedge(regions[i].facets.front()))));
@@ -762,7 +759,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
 
                 double actual = 0.0;
                 for (std::size_t k = 0; k < pieces.size(); ++k) {
-                    std::vector<vec2> points;
+                    std::vector<easy3d::vec2> points;
                     for (std::size_t j = 0; j < pieces[k].size(); ++j)
                         points.push_back(project(regions[r].frame, model_->position(pieces[k][j])));
                     actual += std::abs(signed_area(points));
@@ -793,9 +790,9 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
             if (num < 3)
                 continue;
             for (std::size_t j = 0; j < num; ++j) {
-                const vec3& p = model_->position(piece[j]);
-                const vec3& prev = model_->position(piece[(j + num - 1) % num]);
-                const vec3& next = model_->position(piece[(j + 1) % num]);
+                const easy3d::vec3& p = model_->position(piece[j]);
+                const easy3d::vec3& prev = model_->position(piece[(j + num - 1) % num]);
+                const easy3d::vec3& next = model_->position(piece[(j + 1) % num]);
                 if (distance_to_segment(p, prev, next) > eps)
                     corners.insert(piece[j]);
             }
@@ -811,7 +808,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
 
     std::vector<Piece>   polygon_vertices;
     std::vector<easy3d::vec3> polygon_colors;
-    std::vector<vec3>    polygon_normals;
+    std::vector<easy3d::vec3>    polygon_normals;
     std::size_t num_faces_kept = 0;
 
     for (std::size_t r = 0; r < regions.size(); ++r) {
@@ -871,7 +868,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
 
             polygon_vertices.push_back(face);
             polygon_colors.push_back(has_color ? facet_color[f] : easy3d::vec3(1.0f, 1.0f, 1.0f));
-            polygon_normals.push_back(Geom::facet_normal(model_, f));
+            polygon_normals.push_back(easy3d::geom::facet_normal(model_, f));
             ++num_faces_kept;
         }
     }
@@ -940,7 +937,7 @@ easy3d::SurfaceMesh* PlaneMerger::merge() {
     for (auto h : result->halfedges())
         sharp[h] = true;
 
-    // The normal of a polygon is the normal of its plane. Geom::facet_normal() can give the
+    // The normal of a polygon is the normal of its plane. easy3d::geom::facet_normal() can give the
     // opposite direction for a non-convex polygon, so the normals are set at creation (above).
 
     LOG(INFO) << "faces on the same plane merged: "

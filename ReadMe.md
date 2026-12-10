@@ -63,14 +63,15 @@ You can also build PolyFit from the source code (Python users see [here](./code/
   
   - Option 3: Use CMake-Gui to generate project files for your favorite IDE. Then load the project to your IDE and build it. For Windows users: your IDE must be set for `x64`.
   
-  Don't have any experience with C/C++ programming? Have a look at [How to build PolyFit step by step](./code/How_to_build.md).
+  Don't have any experience with C/C++ programming? Have a look at [How to build PolyFit step by step](./docs/How_to_build.md).
 
 * Package PolyFit
 
   [code/PolyFit/deploy/package_polyfit.py](./code/PolyFit/deploy/package_polyfit.py) copies the built application, the
   libraries it loads and its resources into a package that runs without the build tree. The system libraries stay out.
-  - macOS: an `.app` bundle, plus a `.dmg` with an `/Applications` link when you add `--dmg`. Details are in
-    [How to deploy PolyFit on macOS](./code/PolyFit/deploy/How_to_deploy_for_mac.txt).
+  - macOS: an `.app` bundle, plus a `.dmg` with an `/Applications` link when you add `--dmg`.
+  - The details for the three platforms and for the Python module are in
+    [How to deploy PolyFit](./docs/How_to_deploy.md).
   - Linux: a folder with the executable, `lib/` and `resources/`. `patchelf` sets the library search path.
   - Windows: a folder with the executable, the DLLs of the build, the Visual C++ runtime (`msvcp140.dll`,
     `vcruntime140.dll`, ...) and `resources/`. The package starts on a machine that never installed the Microsoft Visual

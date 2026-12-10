@@ -33,7 +33,6 @@
 #include <easy3d/fileio/translator.h>
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/random.h>
-#include <easy3d/util/color.h>
 #include <easy3d/util/logging.h>
 
 /*

@@ -26,6 +26,7 @@
 
 
 #include <easy3d/viewer/viewer.h>
+#include <easy3d/util/logging.h>
 
 #include <thread>
 #include <chrono>
@@ -182,9 +183,9 @@ namespace easy3d {
     #endif
 
 #if 1
-        std::cout << "OpenGL version requested: " << gl_major << "." << gl_minor << std::endl;
-        std::cout << "Supported OpenGL version: " << glGetString(GL_VERSION) << std::endl;
-        std::cout << "Supported GLSL version:   " << glGetString(GL_SHADING_LANGUAGE_VERSION) << std::endl;
+        LOG(INFO) << "OpenGL version requested: " << gl_major << "." << gl_minor;
+        LOG(INFO) << "Supported OpenGL version: " << glGetString(GL_VERSION);
+        LOG(INFO) << "Supported GLSL version:   " << glGetString(GL_SHADING_LANGUAGE_VERSION);
 #endif
 
         glGetIntegerv(GL_SAMPLES, &samples_);
