@@ -54,6 +54,7 @@ x64
 3rd_QGLViewer/GeneratedFiles
 PolyFit/GeneratedFiles
 PolyFit/PolyFit.log
+/PolyFit.log
 PolyFit/PolyFit.vcxproj.user
 *.user
 .idea

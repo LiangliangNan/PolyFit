@@ -137,11 +137,13 @@ namespace {
         return current;
     }
 
-    // The algorithms write their messages to the standard error. This buffer collects them,
-    // so that the log panel shows them, as the original application did.
+    // The algorithms write their messages to the standard output or to the standard error.
+    // This buffer collects them, so that the log panel shows them, as the original
+    // application did.
     class LogCapture : public std::streambuf {
     public:
-        explicit LogCapture(std::string& text, bool& scroll) : text_(text), scroll_(scroll) {}
+        LogCapture(std::string& text, bool& scroll, std::ostream& log_file)
+            : text_(text), scroll_(scroll), log_file_(log_file) {}
 
     protected:
         int_type overflow(int_type c) override {
@@ -165,6 +167,7 @@ namespace {
             if (line_.empty())
                 return;
             text_ += line_ + "\n";
+            log_file_ << line_ << "\n" << std::flush;
             line_.clear();
 
             // keep the log short
@@ -176,6 +179,7 @@ namespace {
 
         std::string& text_;
         bool& scroll_;
+        std::ostream& log_file_;
         std::string line_;
     };
 
@@ -185,7 +189,7 @@ namespace {
 PolyFitViewer* PolyFitViewer::progress_viewer_ = nullptr;
 
 
-PolyFitViewer::PolyFitViewer()
+PolyFitViewer::PolyFitViewer(const std::string& log_file)
     : hypothesis_mesh_(nullptr)
     , optimized_mesh_(nullptr)
     , hypothesis_(nullptr)
@@ -215,7 +219,9 @@ PolyFitViewer::PolyFitViewer()
     , show_mouse_hint_(false)
     , busy_(false)
     , last_pump_(0.0)
+    , log_file_name_(log_file)
     , log_capture_(nullptr)
+    , old_cout_buffer_(nullptr)
     , old_cerr_buffer_(nullptr)
     , imgui_initialized_(false)
 {
@@ -241,18 +247,25 @@ PolyFitViewer::PolyFitViewer()
 
     hint_text_ = "To start, click 'Open' to load a point cloud.";
 
-    // The algorithms report their messages on the standard error. The log panel shows them.
-    log_capture_ = new LogCapture(log_text_, log_scroll_to_bottom_);
+    // The log of this run goes to the log panel and to the log file. A new run starts a new file.
+    log_file_.open(log_file_name_, std::ios::out | std::ios::trunc);
+
+    // The algorithms report their messages on the standard output and on the standard error.
+    // The log panel shows them.
+    log_capture_ = new LogCapture(log_text_, log_scroll_to_bottom_, log_file_);
+    old_cout_buffer_ = std::cout.rdbuf(log_capture_);
     old_cerr_buffer_ = std::cerr.rdbuf(log_capture_);
 }
 
 
 PolyFitViewer::~PolyFitViewer() {
-    // the standard error is the standard error again, in case cleanup() was not called
+    // the standard streams are the standard streams again, in case cleanup() was not called
     if (log_capture_) {
+        std::cout.rdbuf(old_cout_buffer_);
         std::cerr.rdbuf(old_cerr_buffer_);
         delete log_capture_;
         log_capture_ = nullptr;
+        old_cout_buffer_ = nullptr;
         old_cerr_buffer_ = nullptr;
     }
 }
@@ -327,11 +340,13 @@ void PolyFitViewer::cleanup() {
     hypothesis_model_ = nullptr;
     result_model_ = nullptr;
 
-    // the standard error is the standard error again
+    // the standard streams are the standard streams again
     if (log_capture_) {
+        std::cout.rdbuf(old_cout_buffer_);
         std::cerr.rdbuf(old_cerr_buffer_);
         delete log_capture_;
         log_capture_ = nullptr;
+        old_cout_buffer_ = nullptr;
         old_cerr_buffer_ = nullptr;
     }
 }
@@ -655,6 +670,7 @@ void PolyFitViewer::set_status(const std::string& msg, double seconds) {
 
 void PolyFitViewer::add_log(const std::string& msg) {
     log_text_ += msg;
+    log_file_ << msg << std::flush;
     // keep the log short
     const std::size_t max_length = 20000;
     if (log_text_.size() > max_length)

@@ -18,6 +18,8 @@
 #include <ctime>
 #include <iostream>
 
+#include <easy3d/util/file_system.h>
+
 #include "polyfit_viewer.h"
 
 
@@ -26,7 +28,10 @@ int main(int argc, char** argv) {
 
     int result = EXIT_SUCCESS;
     try {
-        PolyFitViewer viewer;
+        // The viewer changes the working directory to the Resources folder of the bundle, so the
+        // name of the log file is made here, in the directory the application was started from.
+        const std::string log_file = easy3d::file_system::current_working_directory() + "/PolyFit.log";
+        PolyFitViewer viewer(log_file);
         if (argc > 1)
             viewer.open_file(argv[1]);
         viewer.run();

@@ -17,6 +17,7 @@
 #ifndef POLYFIT_VIEWER_H
 #define POLYFIT_VIEWER_H
 
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
@@ -47,7 +48,9 @@ namespace easy3d {
 //  - a status bar with the numbers of points and faces and the progress.
 class PolyFitViewer : public easy3d::Viewer {
 public:
-    PolyFitViewer();
+    // The log messages of the run also go to 'log_file'. The working directory is the Resources
+    // folder of the application bundle when the viewer starts, so the caller passes the name.
+    explicit PolyFitViewer(const std::string& log_file);
     ~PolyFitViewer();
 
     // ---- easy3d::Viewer ----
@@ -213,9 +216,14 @@ private:
     bool busy_;
     double last_pump_;
 
-    // The messages of the algorithms are written to the standard error. This buffer collects
-    // them, so that the log panel shows them.
+    // The log panel also writes this file, so that the details of a run can be read after it.
+    const std::string log_file_name_;
+    std::ofstream log_file_;
+
+    // The messages of the algorithms are written to the standard output or to the standard
+    // error. This buffer collects them, so that the log panel and the log file show them.
     std::streambuf* log_capture_;
+    std::streambuf* old_cout_buffer_;
     std::streambuf* old_cerr_buffer_;
 
     // the icons of the tool bar
