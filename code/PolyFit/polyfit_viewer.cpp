@@ -85,7 +85,6 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
 #else
     , solver_index_(0)
 #endif
-    , optimization_ready_(false)
     , show_about_(false)
     , num_points_(0)
     , num_candidate_faces_(0)
@@ -238,7 +237,6 @@ void PolyFitViewer::clear_data() {
         hypothesis_ = nullptr;
     }
 
-    optimization_ready_ = false;
     num_points_ = 0;
     num_candidate_faces_ = 0;
     num_final_faces_ = 0;
@@ -736,6 +734,17 @@ void PolyFitViewer::refine_planes() {
         return;
     }
 
+    // The candidate faces of a previous run do not describe these planes: a new Hypothesis must
+    // come first, then new confidences.
+    if (hypothesis_model_) {
+        delete_model(hypothesis_model_);
+        hypothesis_model_ = nullptr;
+    }
+    if (hypothesis_mesh_) {
+        delete hypothesis_mesh_;
+        hypothesis_mesh_ = nullptr;
+    }
+
     if (hypothesis_) {
         delete hypothesis_;
         hypothesis_ = nullptr;
@@ -775,6 +784,15 @@ void PolyFitViewer::generate_hypothesis() {
     LOG(INFO) << "generating plane hypothesis...";
 
     easy3d::StopWatch w;
+    // the new candidate faces have no confidences yet
+    if (hypothesis_model_) {
+        delete_model(hypothesis_model_);
+        hypothesis_model_ = nullptr;
+    }
+    if (hypothesis_mesh_) {
+        delete hypothesis_mesh_;
+        hypothesis_mesh_ = nullptr;
+    }
     hypothesis_mesh_ = hypothesis_->generate();
     if (hypothesis_mesh_) {
         LOG(INFO) << "done. " << w.elapsed_seconds() << " sec.";
@@ -821,7 +839,8 @@ void PolyFitViewer::compute_confidences() {
 
     hypothesis_->compute_confidences(hypothesis_mesh_, false);
 
-    optimization_ready_ = hypothesis_->ready_for_optimization(hypothesis_mesh_);
+    if (!hypothesis_->ready_for_optimization(hypothesis_mesh_))
+        LOG(WARNING) << "the candidate faces are not complete: refine the planes and generate the hypothesis again";
 
     render_.show_candidates = true;
     render_.per_face_color = true;
@@ -845,7 +864,7 @@ void PolyFitViewer::optimize() {
         LOG(WARNING) << "face hypothesis do not exist";
         return;
     }
-    if (!optimization_ready_) {
+    if (!hypothesis_->ready_for_optimization(hypothesis_mesh_)) {
         LOG(WARNING) << "please generate quality measures first";
         return;
     }

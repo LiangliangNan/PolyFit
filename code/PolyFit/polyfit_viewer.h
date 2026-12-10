@@ -272,7 +272,6 @@ private:
     float default_coverage_;
     float default_complexity_;
     int solver_index_;
-    bool optimization_ready_;
     bool show_about_;
 
     int num_points_;

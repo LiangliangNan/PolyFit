@@ -34,6 +34,7 @@
 
 #include <3rd_party/glfw/include/GLFW/glfw3.h>
 
+#include <method/hypothesis_generator.h>
 #include <method/method_global.h>
 
 #include "weight_panel.h"
@@ -140,8 +141,9 @@ void PolyFitViewer::draw_toolbar() {
     // the steps of the reconstruction
     const bool has_groups = point_cloud_ && !easy3d::vertex_groups(point_cloud_.get()).empty();
 
-    // The steps can take long: they run after the frame is drawn, so that they can show
-    // their progress.
+    // Each button is enabled only when the result of the step before it exists, and every step
+    // deletes the results of the steps after it. The steps can take long: they run after the
+    // frame is drawn, so that they can show their progress.
     if (icons::button("##refine", icon_refine_, "Refine", has_groups))
         pending_action_ = [this] { refine_planes(); };
 
@@ -154,7 +156,8 @@ void PolyFitViewer::draw_toolbar() {
         pending_action_ = [this] { compute_confidences(); };
 
     ImGui::SameLine();
-    if (icons::button("##optimization", icon_optimization_, "Optimization", optimization_ready_))
+    if (icons::button("##optimization", icon_optimization_, "Optimization",
+                      hypothesis_mesh_ && hypothesis_ && hypothesis_->ready_for_optimization(hypothesis_mesh_)))
         pending_action_ = [this] { optimize(); };
 
     toolbar_separator();

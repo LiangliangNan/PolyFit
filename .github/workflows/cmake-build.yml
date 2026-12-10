@@ -5,6 +5,17 @@
 # Copyright (C) 2022 Liangliang Nan <liangliang.nan@gmail.com>
 #
 # Licensed under GNU LGPL.3, see LICENCE file
+#
+# The runner images are pinned, not 'latest': a package must run on machines older
+# than the runner that made it.
+#   - ubuntu-22.04: the binary needs the C library of that image (glibc 2.35). A
+#     24.04 or 26.04 runner would need glibc 2.39 or newer, and the package would
+#     not start on Ubuntu 22.04 or Debian 12. The image retires in April 2027.
+#   - macos-26: one binary for Apple Silicon and Intel Macs (see
+#     CMAKE_OSX_ARCHITECTURES below), with the oldest deployment target that
+#     Apple Silicon allows (macOS 11.0).
+#   - windows-2022: its tools make a program for Windows 10 and newer. The Visual
+#     C++ runtime is copied into the package, so no redistributable is needed.
 ##############################################################################
 name: Build and Package PolyFit
 
@@ -26,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-2022, ubuntu-latest, macos-latest]
+        platform: [windows-2022, ubuntu-22.04, macos-26]
         build_type: [Debug, Release]
     runs-on: ${{ matrix.platform }}
 
@@ -51,11 +62,21 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ninja
 
-      - name: Configure (Linux & macOS)
-        if: runner.os != 'Windows'
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DPOLYFIT_BUILD_PYTHON_BINDINGS=OFF
+
+      # The runner is an Apple Silicon machine: without these architectures the
+      # package would not start on an Intel Mac.
+      - name: Configure (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
             -DPOLYFIT_BUILD_PYTHON_BINDINGS=OFF
 
       # Windows steps use bash, the shell of the runner, so one set of commands works.
