@@ -15,6 +15,9 @@ tags are in brackets. This file lists the major changes only: the full history i
   - CI on Windows, Ubuntu 22.04 and macOS 26, with a package for each system. The macOS
     package runs on Apple Silicon and on Intel Macs (macOS 11 or newer). The Ubuntu rows
     start on Ubuntu 22.04, Debian 12 and other systems of that age.
+  - FaceSelection::optimize() returns true or false. The examples show a message and a hint when they fail.
+  - The candidate faces are saved with the right file name.
+  - Small fixes and documentation.
   - code/PolyFit/deploy/package_polyfit.py makes a package that runs without the build
     tree: an .app bundle and a .dmg on macOS, a folder on Linux and on Windows.
   - The messages go to the log panel and to the file PolyFit.log next to the program.
@@ -62,16 +65,11 @@ tags are in brackets. This file lists the major changes only: the full history i
     the code signature of a library invalid, and on arm64 macOS a process that loads such a
     library is killed. Without the new step, the Python module stopped at import when it copied a
     library from outside the project.
-
-2026-12-09
-  - Work on the new code base: the Polygonalizer, and a FaceSelection::optimize() that
-    returns true or false. The examples show a message and a hint when they fail.
-
-2026-12-04
-  - The candidate faces are saved with the right file name.
-
-2026-11-25 to 2026-12-03
-  - Small fixes and documentation.
+  - SCIP now uses a smaller quota of strong branching LP iterations ("branching/relpscost/
+    sbiterquot" 0.3, the default is 0.5). Strong branching was the largest cost of the solve. The
+    21 test models are about 6% faster in total (190.7 s to 178.8 s), and the faces, the merged
+    faces and the signed volume stay the same. 0.05, 0.1 and 0.2 were tried too: they are all
+    close, and 0.3 was the best on the model that takes the most time.
 
 2025-04-16
   - The LICENSE file is always in the package, and a build warning of the wheel is fixed.
