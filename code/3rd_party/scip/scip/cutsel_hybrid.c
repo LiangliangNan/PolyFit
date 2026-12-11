@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -31,8 +31,6 @@
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-
-#include <assert.h>
 
 #include "scip/scip_cutsel.h"
 #include "scip/scip_cut.h"
@@ -111,7 +109,7 @@ SCIP_Real scoring(
          SCIP_Real efficacy;
 
          if( intsupportweight > 0.0 )
-            intsupport = intsupportweight * SCIPgetRowNumIntCols(scip, cuts[i]) / (SCIP_Real) SCIProwGetNNonz(cuts[i]);
+            intsupport = intsupportweight * SCIPgetRowNumIntCols(scip, cuts[i])  / (SCIP_Real) SCIProwGetNNonz(cuts[i]);
          else
             intsupport = 0.0;
 
@@ -278,7 +276,8 @@ SCIP_DECL_CUTSELCOPY(cutselCopyHybrid)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(cutsel != NULL);
-   assert(strcmp(SCIPcutselGetName(cutsel), CUTSEL_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPcutselGetName(cutsel), CUTSEL_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of cut selector */
    SCIP_CALL( SCIPincludeCutselHybrid(scip) );
@@ -348,16 +347,12 @@ SCIP_DECL_CUTSELSELECT(cutselSelectHybrid)
    cutseldata = SCIPcutselGetData(cutsel);
    assert(cutseldata != NULL);
 
+   SCIP_Real minortho = cutseldata->minortho;
    if( root )
-   {
-      maxparall = 1.0 - cutseldata->minorthoroot;
-      goodmaxparall = MAX(0.5, 1.0 - cutseldata->minorthoroot);
-   }
-   else
-   {
-      maxparall = 1.0 - cutseldata->minortho;
-      goodmaxparall = MAX(0.5, 1.0 - cutseldata->minortho);
-   }
+      minortho = cutseldata->minorthoroot;
+
+   maxparall = 1.0 - minortho;
+   goodmaxparall = MAX(0.5, 1.0 - minortho);
 
    SCIP_CALL( SCIPselectCutsHybrid(scip, cuts, forcedcuts, cutseldata->randnumgen, cutseldata->goodscore, cutseldata->badscore,
          goodmaxparall, maxparall, cutseldata->dircutoffdistweight, cutseldata->efficacyweight,
@@ -436,7 +431,7 @@ SCIP_RETCODE SCIPincludeCutselHybrid(
  *
  *  This is the selection method of the hybrid cut selector which uses a weighted sum of the
  *  efficacy, parallelism, directed cutoff distance, and the integral support.
- *  The input cuts array gets resorted s.t the selected cuts come first and the remaining
+ *  The input cuts array gets re-sorted s.t the selected cuts come first and the remaining
  *  ones are the end.
  */
 SCIP_RETCODE SCIPselectCutsHybrid(
@@ -505,13 +500,13 @@ SCIP_RETCODE SCIPselectCutsHybrid(
 
       /* if the best cut of the remaining cuts is considered bad, we discard it and all remaining cuts */
       if( scores[0] < badscore )
-         goto TERMINATE;
+         break;
 
       ++(*nselectedcuts);
 
       /* if the maximal number of cuts was selected, we can stop here */
       if( *nselectedcuts == maxselectedcuts )
-         goto TERMINATE;
+         break;
 
       /* move the pointers to the next position and filter the remaining cuts to enforce the maximum parallelism constraint */
       ++cuts;
@@ -521,7 +516,6 @@ SCIP_RETCODE SCIPselectCutsHybrid(
       ncuts = filterWithParallelism(selectedcut, cuts, scores, ncuts, goodscore, goodmaxparall, maxparall);
    }
 
-TERMINATE:
    SCIPfreeBufferArray(scip, &scoresptr);
 
    return SCIP_OKAY;

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -32,12 +32,9 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <assert.h>
-#include <string.h>
-
 #include "scip/sepa_minor.h"
 #include "scip/cons_nonlinear.h"
-#include "scip/nlpi_ipopt.h"
+#include "scip/lapack_calls.h"
 
 #define SEPA_NAME              "minor"
 #define SEPA_DESC              "separator to ensure that 2x2 principal minors of X - xx' are positive semi-definite"
@@ -537,7 +534,7 @@ SCIP_RETCODE getEigenValues(
    eigenvecs[8] = yy;
 
    /* use LAPACK to compute the eigenvalues and eigenvectors */
-   if( SCIPcallLapackDsyevIpopt(TRUE, 3, eigenvecs, eigenvals) != SCIP_OKAY )
+   if( SCIPlapackComputeEigenvalues(SCIPbuffer(scip), TRUE, 3, eigenvecs, eigenvals) != SCIP_OKAY )
    {
       SCIPdebugMsg(scip, "Failed to compute eigenvalues and eigenvectors of augmented quadratic form matrix.\n");
       *success = FALSE;
@@ -718,7 +715,8 @@ SCIP_DECL_SEPACOPY(sepaCopyMinor)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaMinor(scip) );
@@ -815,7 +813,7 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpMinor)
    int ncalls;
 
    /* need routine to compute eigenvalues/eigenvectors */
-   if( !SCIPisIpoptAvailableIpopt() )
+   if( ! SCIPlapackIsAvailable() )
       return SCIP_OKAY;
 
    sepadata = SCIPsepaGetData(sepa);
@@ -848,7 +846,7 @@ SCIP_DECL_SEPAEXECSOL(sepaExecsolMinor)
    int ncalls;
 
    /* need routine to compute eigenvalues/eigenvectors */
-   if( !SCIPisIpoptAvailableIpopt() )
+   if( ! SCIPlapackIsAvailable() )
       return SCIP_OKAY;
 
    sepadata = SCIPsepaGetData(sepa);

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -82,7 +82,7 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define HEUR_NAME               "undercover"
 #define HEUR_DESC               "solves a sub-CIP determined by a set covering approach"
@@ -124,7 +124,10 @@
 #define DEFAULT_LOCKSROUNDING   TRUE         /**< shall LP values for integer vars be rounded according to locks? */
 #define DEFAULT_ONLYCONVEXIFY   FALSE        /**< should we only fix/dom.red. variables creating nonconvexity? */
 #define DEFAULT_POSTNLP         TRUE         /**< should the NLP heuristic be called to polish a feasible solution? */
+#define DEFAULT_COVERAND        TRUE         /**< should and constraints be covered (or just copied)? */
 #define DEFAULT_COVERBD         FALSE        /**< should bounddisjunction constraints be covered (or just copied)? */
+#define DEFAULT_COVERIND        FALSE        /**< should indicator constraints be covered (or just copied)? */
+#define DEFAULT_COVERNL         TRUE         /**< should nonlinear constraints be covered (or just copied)? */
 #define DEFAULT_REUSECOVER      FALSE        /**< shall the cover be re-used if a conflict was added after an infeasible subproblem? */
 #define DEFAULT_COPYCUTS        TRUE         /**< should all active cuts from the cutpool of the original scip be copied
                                               *   to constraints of the subscip
@@ -182,7 +185,10 @@ struct SCIP_HeurData
    SCIP_Bool             nlpfailed;          /**< has solving the NLP relaxation failed? */
    SCIP_Bool             onlyconvexify;      /**< should we only fix/dom.red. variables creating nonconvexity? */
    SCIP_Bool             postnlp;            /**< should the NLP heuristic be called to polish a feasible solution? */
+   SCIP_Bool             coverand;           /**< should and constraints be covered (or just copied)? */
    SCIP_Bool             coverbd;            /**< should bounddisjunction constraints be covered (or just copied)? */
+   SCIP_Bool             coverind;           /**< should indicator constraints be covered (or just copied)? */
+   SCIP_Bool             covernl;            /**< should nonlinear constraints be covered (or just copied)? */
    SCIP_Bool             reusecover;         /**< shall the cover be re-used if a conflict was added after an infeasible subproblem? */
    SCIP_Bool             copycuts;           /**< should all active cuts from cutpool be copied to constraints in
                                               *   subproblem? */
@@ -482,7 +488,10 @@ SCIP_RETCODE createCoveringProblem(
    SCIP_VAR**            coveringvars,       /**< array to store the covering problem's variables */
    SCIP_Bool             globalbounds,       /**< should global bounds on variables be used instead of local bounds at focus node? */
    SCIP_Bool             onlyconvexify,      /**< should we only fix/dom.red. variables creating nonconvexity? */
+   SCIP_Bool             coverand,           /**< should and constraints be covered (or just copied)? */
    SCIP_Bool             coverbd,            /**< should bounddisjunction constraints be covered (or just copied)? */
+   SCIP_Bool             coverind,           /**< should indicator constraints be covered (or just copied)? */
+   SCIP_Bool             covernl,            /**< should nonlinear constraints be covered (or just copied)? */
    char                  coveringobj,        /**< objective function of the covering problem */
    SCIP_Bool*            success             /**< pointer to store whether the problem was created successfully */
    )
@@ -513,6 +522,7 @@ SCIP_RETCODE createCoveringProblem(
    /* create problem data structure */
    (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_covering", SCIPgetProbName(scip));
    SCIP_CALL( SCIPcreateProb(coveringscip, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL) );
+   SCIPsetSubscipDepth(coveringscip, SCIPgetSubscipDepth(scip) + 1);
 
    /* allocate and initialize to zero counter arrays for weighted objectives */
    SCIP_CALL( SCIPallocBufferArray(scip, &consmarker, nvars) );
@@ -560,7 +570,7 @@ SCIP_RETCODE createCoveringProblem(
 
    /* go through all AND constraints in the original problem */
    conshdlr = SCIPfindConshdlr(scip, "and");
-   if( conshdlr != NULL )
+   if( conshdlr != NULL && coverand )
    {
       int c;
 
@@ -732,7 +742,7 @@ SCIP_RETCODE createCoveringProblem(
             /* create covering constraint */
             (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_covering", SCIPconsGetName(andcons));
             SCIP_CALL( SCIPcreateConsLinear(coveringscip, &coveringcons, name, ntofix, coveringconsvars, coveringconsvals,
-                  (SCIP_Real)(ntofix - 2), SCIPinfinity(coveringscip),
+                  (SCIP_Real)(ntofix - 1), SCIPinfinity(coveringscip),
                   TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE ) );
 
             if( coveringcons == NULL )
@@ -895,7 +905,7 @@ SCIP_RETCODE createCoveringProblem(
 
    /* go through all indicator constraints in the original problem; fix the binary variable */
    conshdlr = SCIPfindConshdlr(scip, "indicator");
-   if( conshdlr != NULL )
+   if( conshdlr != NULL && coverind )
    {
       int c;
 
@@ -969,7 +979,7 @@ SCIP_RETCODE createCoveringProblem(
     * this. if more specific information is accessible from expr constrains, then this can be improved
     */
    conshdlr = SCIPfindConshdlr(scip, "nonlinear");
-   if( conshdlr != NULL )
+   if( conshdlr != NULL && covernl )
    {
       int c;
 
@@ -1064,19 +1074,19 @@ SCIP_RETCODE createCoveringProblem(
 
  TERMINATE:
    SCIPstatistic(
-      {
-	 int nnonzs;
-	 nnonzs = 0;
-	 for( i = 0; i < nvars; ++i)
-	    nnonzs += termcounter[i];
-	 SCIPstatisticPrintf("UCstats nnz/var: %9.6f\n", nnonzs/(SCIP_Real)nvars);
-	 nnonzs = 0;
-	 for( i = 0; i < nvars; ++i)
-	    if( conscounter[i] > 0 )
-	       nnonzs++;
-	 SCIPstatisticPrintf("UCstats nlvars: %6d\n", nnonzs);
-      }
-      );
+   {
+      int nnonzs;
+      nnonzs = 0;
+      for( i = 0; i < nvars; ++i)
+         nnonzs += termcounter[i];
+      SCIPstatisticPrintf("UCstats nnz/var: %9.6f\n", nnonzs/(SCIP_Real)nvars);
+      nnonzs = 0;
+      for( i = 0; i < nvars; ++i)
+         if( conscounter[i] > 0 )
+            nnonzs++;
+      SCIPstatisticPrintf("UCstats nlvars: %6d\n", nnonzs);
+   }
+   );
 
    /* free counter arrays for weighted objectives */
    SCIPfreeBufferArray(scip, &termcounter);
@@ -1197,7 +1207,7 @@ SCIP_RETCODE forbidCover(
    SCIPfreeBufferArray(scip, &consvars);
 
    /* if proven infeasible, we do not even add the constraint; otherwise we add and release the constraint if created
-    * successfully 
+    * successfully
     */
    if( !(*infeas) && cons != NULL )
    {
@@ -1585,7 +1595,7 @@ SCIP_RETCODE getFixingValue(
          int i;
 
          /* restore bounds at start of probing, since otherwise, if in backtrack mode, NLP solver becomes most likely
-          * locally infeasible 
+          * locally infeasible
           */
          SCIP_CALL( SCIPstartDiveNLP(scip) );
 
@@ -1910,6 +1920,10 @@ SCIP_RETCODE solveSubproblem(
    if( !SCIPisParamFixed(subscip, "heuristics/shiftandpropagate/freq") )
    {
       SCIP_CALL( SCIPsetIntParam(subscip, "heuristics/shiftandpropagate/freq", -1) );
+   }
+   if( !SCIPisParamFixed(subscip, "heuristics/zeroobj/freq") )
+   {
+      SCIP_CALL( SCIPsetIntParam(subscip, "heuristics/zeroobj/freq", -1) );
    }
 
    /* forbid recursive call of undercover heuristic */
@@ -2353,7 +2367,7 @@ SCIP_RETCODE fixAndPropagate(
          fixingvals[i] = val;
 
          /* statistics */
-         if( SCIPvarGetType(vars[idx]) == SCIP_VARTYPE_CONTINUOUS )
+         if( !SCIPvarIsIntegral(vars[idx]) )
             (*nfixedconts)++;
          else
             (*nfixedints)++;
@@ -2433,7 +2447,7 @@ SCIP_RETCODE SCIPapplyUndercover(
    heurdata->nlpsolved = FALSE;
 
    /* if solving the NLP relaxation has failed too often in previous runs, or NLP and NLP solver is not available, we do
-    * not even try 
+    * not even try
     */
    heurdata->nlpfailed = heurdata->nnlpfails >= MAXNLPFAILS || !SCIPisNLPConstructed(scip) || SCIPgetNNlpis(scip) == 0;
 
@@ -2485,7 +2499,8 @@ SCIP_RETCODE SCIPapplyUndercover(
    SCIP_CALL( SCIPincludeDefaultPlugins(coveringscip) );
    SCIP_CALL( SCIPallocBufferArray(scip, &coveringvars, nvars) );
    SCIP_CALL( createCoveringProblem(scip, coveringscip, coveringvars, heurdata->globalbounds, heurdata->onlyconvexify,
-         heurdata->coverbd, heurdata->coveringobj, &success) );
+         heurdata->coverand, heurdata->coverbd, heurdata->coverind, heurdata->covernl, heurdata->coveringobj,
+         &success) );
 
    if( !success )
    {
@@ -2807,7 +2822,8 @@ SCIP_DECL_HEURCOPY(heurCopyUndercover)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurUndercover(scip) );
@@ -2901,25 +2917,30 @@ SCIP_DECL_HEURINITSOL(heurInitsolUndercover)
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, &heurdata->nlconshdlrs, 4) );/*lint !e506*/
    h = 0;
 
-   heurdata->nlconshdlrs[h] = SCIPfindConshdlr(scip, "and");
-   if( heurdata->nlconshdlrs[h] != NULL )
-      h++;
-
-   heurdata->nlconshdlrs[h] = SCIPfindConshdlr(scip, "nonlinear");
-   if( heurdata->nlconshdlrs[h] != NULL )
-      h++;
-
+   if( heurdata->coverand )
+   {
+      heurdata->nlconshdlrs[h] = SCIPfindConshdlr(scip, "and");
+      if( heurdata->nlconshdlrs[h] != NULL )
+         h++;
+   }
    if( heurdata->coverbd )
    {
       heurdata->nlconshdlrs[h] = SCIPfindConshdlr(scip, "bounddisjunction");
       if( heurdata->nlconshdlrs[h] != NULL )
          h++;
    }
-
-   heurdata->nlconshdlrs[h] = SCIPfindConshdlr(scip, "indicator");
-   if( heurdata->nlconshdlrs[h] != NULL )
-      h++;
-
+   if( heurdata->coverind )
+   {
+      heurdata->nlconshdlrs[h] = SCIPfindConshdlr(scip, "indicator");
+      if( heurdata->nlconshdlrs[h] != NULL )
+         h++;
+   }
+   if( heurdata->covernl )
+   {
+      heurdata->nlconshdlrs[h] = SCIPfindConshdlr(scip, "nonlinear");
+      if( heurdata->nlconshdlrs[h] != NULL )
+         h++;
+   }
    heurdata->nnlconshdlrs = h;
    assert( heurdata->nnlconshdlrs <= 4 );
 
@@ -2936,7 +2957,8 @@ SCIP_DECL_HEUREXITSOL(heurExitsolUndercover)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic's data */
    heurdata = SCIPheurGetData(heur);
@@ -3042,7 +3064,7 @@ SCIP_DECL_HEUREXEC(heurExecUndercover)
    }
 
    /* go through all nlrows and check for general nonlinearities */
-   if( SCIPisNLPConstructed(scip) )
+   if( !run && SCIPisNLPConstructed(scip) )
    {
       SCIP_NLROW** nlrows;
       int nnlrows;
@@ -3220,9 +3242,21 @@ SCIP_RETCODE SCIPincludeHeurUndercover(
          "should the NLP heuristic be called to polish a feasible solution?",
          &heurdata->postnlp, FALSE, DEFAULT_POSTNLP, NULL, NULL) );
 
+   SCIP_CALL( SCIPaddBoolParam(scip, "heuristics/" HEUR_NAME "/coverand",
+         "should and constraints be covered (or just copied)?",
+         &heurdata->coverand, TRUE, DEFAULT_COVERAND, NULL, NULL) );
+
    SCIP_CALL( SCIPaddBoolParam(scip, "heuristics/" HEUR_NAME "/coverbd",
          "should bounddisjunction constraints be covered (or just copied)?",
          &heurdata->coverbd, TRUE, DEFAULT_COVERBD, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddBoolParam(scip, "heuristics/" HEUR_NAME "/coverind",
+         "should indicator constraints be covered (or just copied)?",
+         &heurdata->coverind, TRUE, DEFAULT_COVERIND, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddBoolParam(scip, "heuristics/" HEUR_NAME "/covernl",
+         "should nonlinear constraints be covered (or just copied)?",
+         &heurdata->covernl, TRUE, DEFAULT_COVERNL, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip, "heuristics/" HEUR_NAME "/copycuts",
          "should all active cuts from cutpool be copied to constraints in subproblem?",
@@ -3248,7 +3282,10 @@ SCIP_RETCODE computeCoverUndercover(
    SCIP_Real             objlimit,           /**< objective limit: upper bound on coversize */
    SCIP_Bool             globalbounds,       /**< should global bounds on variables be used instead of local bounds at focus node? */
    SCIP_Bool             onlyconvexify,      /**< should we only fix/dom.red. variables creating nonconvexity? */
+   SCIP_Bool             coverand,           /**< should and constraints be covered (or just copied)? */
    SCIP_Bool             coverbd,            /**< should bounddisjunction constraints be covered (or just copied)? */
+   SCIP_Bool             coverind,           /**< should indicator constraints be covered (or just copied)? */
+   SCIP_Bool             covernl,            /**< should nonlinear constraints be covered (or just copied)? */
    char                  coveringobj,        /**< objective function of the covering problem ('b'ranching status,
                                               *   influenced nonlinear 'c'onstraints/'t'erms, 'd'omain size, 'l'ocks,
                                               *   'm'in of up/down locks, 'u'nit penalties, constraint 'v'iolation) */
@@ -3271,7 +3308,8 @@ SCIP_RETCODE computeCoverUndercover(
    SCIP_CALL( SCIPallocBufferArray(scip, &coveringvars, nvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &coverinds, nvars) );
 
-   SCIP_CALL( createCoveringProblem(scip, coveringscip, coveringvars, globalbounds, onlyconvexify, coverbd, coveringobj, success) );
+   SCIP_CALL( createCoveringProblem(scip, coveringscip, coveringvars, globalbounds, onlyconvexify,
+         coverand, coverbd, coverind, covernl, coveringobj, success) );
 
    if( *success )
    {
@@ -3324,7 +3362,10 @@ SCIP_RETCODE SCIPcomputeCoverUndercover(
    SCIP_Real             objlimit,           /**< objective limit: upper bound on coversize */
    SCIP_Bool             globalbounds,       /**< should global bounds on variables be used instead of local bounds at focus node? */
    SCIP_Bool             onlyconvexify,      /**< should we only fix/dom.red. variables creating nonconvexity? */
+   SCIP_Bool             coverand,           /**< should and constraints be covered (or just copied)? */
    SCIP_Bool             coverbd,            /**< should bounddisjunction constraints be covered (or just copied)? */
+   SCIP_Bool             coverind,           /**< should indicator constraints be covered (or just copied)? */
+   SCIP_Bool             covernl,            /**< should nonlinear constraints be covered (or just copied)? */
    char                  coveringobj,        /**< objective function of the covering problem ('b'ranching status,
                                               *   influenced nonlinear 'c'onstraints/'t'erms, 'd'omain size, 'l'ocks,
                                               *   'm'in of up/down locks, 'u'nit penalties, constraint 'v'iolation) */
@@ -3344,8 +3385,9 @@ SCIP_RETCODE SCIPcomputeCoverUndercover(
    SCIP_CALL( SCIPcreate(&coveringscip) );
 
    retcode = computeCoverUndercover(scip, coveringscip, coversize, cover,
-         timelimit, memorylimit, objlimit,
-         globalbounds, onlyconvexify, coverbd, coveringobj, success);
+      timelimit, memorylimit, objlimit,
+      globalbounds, onlyconvexify, coverand, coverbd, coverind, covernl,
+      coveringobj, success);
 
    /* free the covering problem scip instance before reacting on potential errors */
    SCIP_CALL( SCIPfree(&coveringscip) );

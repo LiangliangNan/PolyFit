@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -32,8 +32,6 @@
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-
-#include <string.h>
 
 #include "scip/expr_value.h"
 #include "scip/expr_log.h"
@@ -188,9 +186,9 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyLog)
    assert(child != NULL);
 
    /* check for value expression */
-   if( SCIPisExprValue(scip, child) )
+   /* TODO better handling of non-positive value? */
+   if( SCIPisExprValue(scip, child) && SCIPisPositive(scip, SCIPgetValueExprValue(child)) )
    {
-      /* TODO how to handle a non-positive value? */
       assert(SCIPgetValueExprValue(child) > 0.0);
 
       SCIP_CALL( SCIPcreateExprValue(scip, simplifiedexpr, log(SCIPgetValueExprValue(child)), ownercreate,
@@ -373,7 +371,6 @@ SCIP_DECL_EXPRESTIMATE(estimateLog)
    assert(scip != NULL);
    assert(expr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
    assert(coefs != NULL);
    assert(constant != NULL);
    assert(islocal != NULL);
@@ -381,6 +378,8 @@ SCIP_DECL_EXPRESTIMATE(estimateLog)
    assert(*branchcand == TRUE);
    assert(success != NULL);
    assert(refpoint != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    lb = localbounds[0].inf;
    ub = localbounds[0].sup;
@@ -434,7 +433,8 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesLog)
    assert(scip != NULL);
    assert(expr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    /* get expression data */
    child = SCIPexprGetChildren(expr)[0];

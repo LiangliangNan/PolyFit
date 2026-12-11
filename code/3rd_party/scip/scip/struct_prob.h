@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -50,6 +50,9 @@ struct SCIP_Prob
    SCIP_Real             objoffset;          /**< objective offset from bound shifting and fixing (fixed vars result) */
    SCIP_Real             objscale;           /**< scalar applied to objective function; external objective value is
                                               *   extobj = objsense * objscale * (intobj + objoffset) */
+   SCIP_RATIONAL*        objoffsetexact;     /**< exact objective offset from bound shifting and fixing (fixed vars result) */
+   SCIP_RATIONAL*        objscaleexact;      /**< exact scalar applied to objective function; external objective value is
+                                              *   extobjexact = objsense * objscaleexact * (intobjexact + objoffsetexact) */
    SCIP_Real             objlim;             /**< objective limit as external value (original problem space) */
    SCIP_Real             dualbound;          /**< dual bound as external value (original problem space) which is given or update during presolving */
    char*                 name;               /**< problem name */
@@ -66,11 +69,14 @@ struct SCIP_Prob
    SCIP_VAR**            deletedvars;        /**< array to temporarily store deleted variables */
    SCIP_HASHTABLE*       consnames;          /**< hash table storing constraints' names */
    SCIP_CONS**           conss;              /**< array with constraints of the problem */
+   SCIP_CONS**           origcheckconss;     /**< array to store original constraints sorted w.r.t. check priority (or NULL) */
    int                   varssize;           /**< available slots in vars array */
    int                   nvars;              /**< number of active variables in the problem (used slots in vars array) */
    int                   nbinvars;           /**< number of binary variables */
    int                   nintvars;           /**< number of general integer variables */
-   int                   nimplvars;          /**< number of implicit integer variables */
+   int                   nbinimplvars;       /**< number of binary implicit integer variables */
+   int                   nintimplvars;       /**< number of integer implicit integer variables */
+   int                   ncontimplvars;      /**< number of continuous implicit integer variables */
    int                   ncontvars;          /**< number of continuous variables */
    int                   ncolvars;           /**< number of variables with attached column information */
    int                   fixedvarssize;      /**< available slots in fixedvars array */
@@ -88,6 +94,7 @@ struct SCIP_Prob
    SCIP_Bool             transformed;        /**< TRUE iff problem is the transformed problem */
    SCIP_Bool             nlpenabled;         /**< marks whether an NLP relaxation should be constructed */
    SCIP_Bool             permuted;           /**< TRUE iff the problem is already permuted */
+   SCIP_Bool             consschecksorted;   /**< TRUE if the constraints are sorted according to check priority */
    SCIP_Bool             conscompression;    /**< TRUE for problems for which constraint compression on a set of fixed variables is desired */
 };
 

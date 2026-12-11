@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -32,13 +32,14 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <string.h>
 #include <stddef.h>
 
 #include "scip/expr_sum.h"
 #include "scip/expr_value.h"
 #include "scip/expr_product.h"
 #include "scip/expr_exp.h"
+#include "scip/expr_pow.h"
+#include "symmetry/struct_symmetry.h"
 
 #define EXPRHDLR_NAME         "sum"
 #define EXPRHDLR_DESC         "summation with coefficients and a constant"
@@ -535,6 +536,38 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySum)
    return SCIP_OKAY;
 }
 
+/** expression callback to get information for symmetry detection */
+static
+SCIP_DECL_EXPRGETSYMDATA(getSymDataSum)
+{  /*lint --e{715}*/
+   SCIP_EXPRDATA* exprdata;
+   int i;
+
+   assert(scip != NULL);
+   assert(expr != NULL);
+
+   exprdata = SCIPexprGetData(expr);
+   assert(exprdata != NULL);
+
+   SCIP_CALL( SCIPallocBlockMemory(scip, symdata) );
+
+   (*symdata)->nconstants = 1;
+   (*symdata)->ncoefficients = exprdata->coefssize;
+
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(*symdata)->constants, 1) );
+   (*symdata)->constants[0] = exprdata->constant;
+
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(*symdata)->coefficients, exprdata->coefssize) );
+   for( i = 0; i < exprdata->coefssize; ++i )
+      (*symdata)->coefficients[i] = exprdata->coefficients[i];
+
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(*symdata)->children, exprdata->coefssize) );
+   for( i = 0; i < exprdata->coefssize; ++i )
+      (*symdata)->children[i] = SCIPexprGetChildren(expr)[i];
+
+   return SCIP_OKAY;
+}
+
 /** compares two sum expressions
  *
  *  The order of two sum expressions is a lexicographical order on the terms.
@@ -686,7 +719,7 @@ SCIP_DECL_EXPRPRINT(printSum)
          /* print constant, if nonzero */
          if( exprdata->constant != 0.0 )
          {
-            SCIPinfoMessage(scip, file, "%g", exprdata->constant);
+            SCIPinfoMessage(scip, file, "%.15g", exprdata->constant);
          }
          break;
       }
@@ -714,7 +747,7 @@ SCIP_DECL_EXPRPRINT(printSum)
          else
          {
             /* force "+" sign on positive coefficient if not the first term */
-            SCIPinfoMessage(scip, file, (exprdata->constant != 0.0 || currentchild > 0) ? "%+g*" : "%g*", coef);
+            SCIPinfoMessage(scip, file, (exprdata->constant != 0.0 || currentchild > 0) ? "%+.15g*" : "%.15g*", coef);
          }
 
          break;
@@ -872,11 +905,11 @@ SCIP_DECL_EXPRINITESTIMATES(initEstimatesSum)
 #endif
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
-
    assert(coefs[0] != NULL);
    assert(constant != NULL);
    assert(nreturned != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    exprdata = SCIPexprGetData(expr);
    assert(exprdata != NULL);
@@ -896,10 +929,11 @@ SCIP_DECL_EXPRESTIMATE(estimateSum)
 
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
    assert(islocal != NULL);
    assert(success != NULL);
    assert(branchcand != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    exprdata = SCIPexprGetData(expr);
    assert(exprdata != NULL);
@@ -1028,20 +1062,23 @@ SCIP_DECL_EXPRINTEGRALITY(integralitySum)
 
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(isintegral != NULL);
+   assert(integrality != NULL);
 
    exprdata = SCIPexprGetData(expr);
    assert(exprdata != NULL);
 
    /**! [SnippetExprIntegralitySum] */
-   *isintegral = EPSISINT(exprdata->constant, 0.0); /*lint !e835*/
+   *integrality = EPSISINT(exprdata->constant, 0.0) ? SCIP_IMPLINTTYPE_STRONG : SCIP_IMPLINTTYPE_NONE; /*lint !e835 */
 
-   for( i = 0; i < SCIPexprGetNChildren(expr) && *isintegral; ++i )
+   for( i = 0; i < SCIPexprGetNChildren(expr) && *integrality != SCIP_IMPLINTTYPE_NONE; ++i )
    {
       SCIP_EXPR* child = SCIPexprGetChildren(expr)[i];
       assert(child != NULL);
 
-      *isintegral = EPSISINT(exprdata->coefficients[i], 0.0) && SCIPexprIsIntegral(child); /*lint !e835*/
+      if( EPSISINT(exprdata->coefficients[i], 0.0) ) /*lint !e835*/
+         *integrality = MIN(*integrality, SCIPexprGetIntegrality(child)); /*lint !e666*/
+      else
+         *integrality = SCIP_IMPLINTTYPE_NONE;
    }
    /**! [SnippetExprIntegralitySum] */
 
@@ -1071,6 +1108,7 @@ SCIP_RETCODE SCIPincludeExprhdlrSum(
    SCIPexprhdlrSetCurvature(exprhdlr, curvatureSum);
    SCIPexprhdlrSetMonotonicity(exprhdlr, monotonicitySum);
    SCIPexprhdlrSetIntegrality(exprhdlr, integralitySum);
+   SCIPexprhdlrSetGetSymdata(exprhdlr, getSymDataSum);
 
    return SCIP_OKAY;
 }
@@ -1158,6 +1196,356 @@ void SCIPmultiplyByConstantExprSum(
    for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
       exprdata->coefficients[i] *= constant;
    exprdata->constant *= constant;
+}
+
+/** constructs the expanded product of two sum expressions */
+SCIP_RETCODE SCIPmultiplyBySumExprSum(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_EXPR**           product,            /**< buffer where to store multiplied sums (expanded as sum) */
+   SCIP_EXPR*            factor1,            /**< first sum */
+   SCIP_EXPR*            factor2,            /**< second sum */
+   SCIP_Bool             simplify,           /**< whether to simplify created terms and sum */
+   SCIP_DECL_EXPR_OWNERCREATE((*ownercreate)), /**< function to call to create ownerdata */
+   void*                 ownercreatedata     /**< data to pass to ownercreate */
+   )
+{
+   SCIP_Real constant1;
+   SCIP_Real constant2;
+   int nchildren1;
+   int nchildren2;
+   int i1;
+   int i2;
+
+   assert(scip != NULL);
+   assert(product != NULL);
+   assert(factor1 != NULL);
+   assert(SCIPisExprSum(scip, factor1));
+   assert(factor2 != NULL);
+   assert(SCIPisExprSum(scip, factor2));
+
+   constant1 = SCIPgetConstantExprSum(factor1);
+   constant2 = SCIPgetConstantExprSum(factor2);
+   nchildren1 = SCIPexprGetNChildren(factor1);
+   nchildren2 = SCIPexprGetNChildren(factor2);
+
+   /* TODO might be nice to integrate more with simplify and construct a simplified sum right away */
+
+   SCIP_CALL( SCIPcreateExprSum(scip, product, 0, NULL, NULL, constant1 * constant2, ownercreate, ownercreatedata) );
+
+   /* first add constant1 * factor2
+    * constant * constant2 already added above
+    */
+   if( constant1 != 0.0 )
+   {
+      for( i2 = 0; i2 < nchildren2; ++i2 )
+      {
+         SCIP_CALL( SCIPappendExprSumExpr(scip, *product, SCIPexprGetChildren(factor2)[i2], constant1 * SCIPgetCoefsExprSum(factor2)[i2]) );
+      }
+   }
+
+   for( i1 = 0; i1 < nchildren1; ++i1 )
+   {
+      SCIP_EXPR* child1;
+      SCIP_EXPR* child2;
+      SCIP_Real coef1;
+      SCIP_Real coef2;
+
+      coef1 = SCIPgetCoefsExprSum(factor1)[i1];
+      child1 = SCIPexprGetChildren(factor1)[i1];
+
+      if( constant2 != 0.0 )
+      {
+         /* add coef1 * child1 * constant2 */
+         SCIP_CALL( SCIPappendExprSumExpr(scip, *product, child1, coef1 * constant2) );
+      }
+
+      for( i2 = 0; i2 < nchildren2; ++i2 )
+      {
+         /* add coef1 * child1 * coef2 * child2 */
+         SCIP_EXPR* termprod;
+         SCIP_EXPR* termprodsimplified;
+         SCIP_EXPR* termfactors[2];
+
+         coef2 = SCIPgetCoefsExprSum(factor2)[i2];
+         child2 = SCIPexprGetChildren(factor2)[i2];
+
+         /* create child1 * child2 expr */
+         termfactors[0] = child1;
+         termfactors[1] = child2;
+         SCIP_CALL( SCIPcreateExprProduct(scip, &termprod, 2, termfactors, 1.0, NULL, NULL) );
+
+         if( simplify )
+         {
+            SCIP_Bool changed;
+            SCIP_Bool infeasible;
+
+            /* simplify child1*child2 */
+            SCIP_CALL( SCIPsimplifyExpr(scip, termprod, &termprodsimplified, &changed, &infeasible, ownercreate, ownercreatedata) );
+            assert(!infeasible);  /* simplify of products should never be infeasible */
+            SCIP_CALL( SCIPreleaseExpr(scip, &termprod) );
+         }
+         else
+            termprodsimplified = termprod;
+
+         /* append to product */
+         SCIP_CALL( SCIPappendExprSumExpr(scip, *product, termprodsimplified, coef1 * coef2) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &termprodsimplified) );
+      }
+   }
+
+   if( simplify )
+   {
+      SCIP_EXPR* prodsimplified;
+      SCIP_Bool changed;
+      SCIP_Bool infeasible;
+
+      SCIP_CALL( SCIPsimplifyExpr(scip, *product, &prodsimplified, &changed, &infeasible, ownercreate, ownercreatedata) );
+      assert(!infeasible);
+      SCIP_CALL( SCIPreleaseExpr(scip, product) );
+      *product = prodsimplified;
+   }
+
+   return SCIP_OKAY;
+}
+
+/** constructs the expanded power of a sum expression
+ *
+ * @attention The number of terms in the expansion grows exponential with the exponent. Be aware of what you wish for.
+ */
+SCIP_RETCODE SCIPpowerExprSum(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_EXPR**           result,             /**< buffer where to store expanded power of sum */
+   SCIP_EXPR*            base,               /**< sum */
+   int                   exponent,           /**< exponent > 1 */
+   SCIP_Bool             simplify,           /**< whether to simplify created terms and sum */
+   SCIP_DECL_EXPR_OWNERCREATE((*ownercreate)), /**< function to call to create ownerdata */
+   void*                 ownercreatedata     /**< data to pass to ownercreate */
+   )
+{
+   /* for sum_i alpha_i expr_i  and exponent p, this constructs
+   *   sum_{beta} (p over beta) prod_i (alpha_i expr_i)^beta_i   over all multiindex beta such that sum_i beta_i = p
+   * See also https://en.wikipedia.org/wiki/Multinomial_theorem
+   * Calculation of multinomials adapted from https://github.com/m-j-w/MultinomialSeries.jl
+   *
+   * TODO might be nice to integrate more with simplify and construct a simplified sum right away
+   */
+
+   SCIP_EXPR** children;
+   SCIP_EXPR*** childrenpower;
+   SCIP_Real* coefs;
+   SCIP_Real constant;
+   SCIP_Bool haveconst;
+   int nchildren;
+   int nterms;
+   int* factorials;
+   int* beta;
+   int betapos;
+   int restsum;
+   int multinomialcoef;
+   int i;
+
+   SCIP_EXPR* newterm;
+   SCIP_Real newtermcoef;
+
+   assert(scip != NULL);
+   assert(result != NULL);
+   assert(base != NULL);
+   assert(exponent > 1);
+   assert(SCIPisExprSum(scip, base));
+   assert(exponent > 1.0);
+
+   children = SCIPexprGetChildren(base);
+   nchildren = SCIPexprGetNChildren(base);
+   coefs = SCIPgetCoefsExprSum(base);
+   constant = SCIPgetConstantExprSum(base);
+   haveconst = constant != 0.0;
+   nterms = nchildren + (haveconst ? 1 : 0);
+
+#ifdef SCIP_DEBUG
+   SCIPinfoMessage(scip, NULL, "expanding (");
+   SCIPprintExpr(scip, base, NULL);
+   SCIPinfoMessage(scip, NULL, ")^%d\n", exponent);
+#endif
+
+   SCIP_CALL( SCIPcreateExprSum(scip, result, 0, NULL, NULL, 0.0, ownercreate, ownercreatedata) );
+
+   SCIP_CALL( SCIPallocClearBufferArray(scip, &beta, nterms) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &factorials, exponent+1) );
+
+   /* precompute factorials k!, k = 0...exponent */
+   factorials[0] = 1;
+   for( i = 1; i <= exponent; ++i )
+     factorials[i] = factorials[i-1] * i;
+
+   /* precompute children^k, k=1..exponent */
+   SCIP_CALL( SCIPallocBufferArray(scip, &childrenpower, nchildren) );
+   for( i = 0; i < nchildren; ++i )
+   {
+      int k;
+      SCIP_CALL( SCIPallocBufferArray(scip, &childrenpower[i], exponent+1) );
+      childrenpower[i][1] = children[i];
+      for( k = 2; k <= exponent; ++k )
+      {
+         SCIP_CALL( SCIPcreateExprPow(scip, &childrenpower[i][k], children[i], (SCIP_Real)k, NULL, NULL) );
+         if( simplify )
+         {
+            SCIP_Bool changed;
+            SCIP_Bool infeasible;
+            SCIP_EXPR* simplified;
+
+            SCIP_CALL( SCIPsimplifyExpr(scip, childrenpower[i][k], &simplified, &changed, &infeasible, ownercreate, ownercreatedata) );
+            assert(!infeasible);
+            SCIP_CALL( SCIPreleaseExpr(scip, &childrenpower[i][k]) );
+            childrenpower[i][k] = simplified;
+         }
+      }
+   }
+
+   /* first multinomial is (exponent,0,0,...) */
+   beta[0] = exponent;
+   betapos = 0;
+   do
+   {
+      /* compute multinomial coef exponent! /  (beta[0]! * ... * beta[nterms-1]!) */
+      multinomialcoef = factorials[exponent];
+      for( i = 0; i < nterms; ++i )
+      {
+         assert(beta[i] >= 0);
+         assert(beta[i] <= exponent);
+         multinomialcoef /= factorials[beta[i]];
+      }
+
+      SCIPdebugMsg(scip, "multinomial (");
+      for( i = 0; i < nterms; ++i )
+         SCIPdebugPrintf("%d ", beta[i]);
+      SCIPdebugPrintf(")  with coef %d\n", multinomialcoef);
+
+      /* construct new term for expanded sum */
+      SCIP_CALL( SCIPcreateExprProduct(scip, &newterm, 0, NULL, 1.0, ownercreate, ownercreatedata) );
+      newtermcoef = multinomialcoef;
+      for( i = 0; i < nterms; ++i )
+      {
+         if( beta[i] == 0 )
+            continue;
+
+         if( i == nterms-1 && haveconst )
+         {
+            /* if constant term, then update newtermcoef */
+            newtermcoef *= pow(constant, (double)beta[i]);
+            continue;
+         }
+
+         /* alpha_i^beta_i */
+         newtermcoef *= pow(coefs[i], (double)beta[i]);
+
+         /* expr_i^beta_i*/
+         SCIP_CALL( SCIPappendExprChild(scip, newterm, childrenpower[i][beta[i]]) );
+      }
+
+      /* append newterm to sum */
+      switch( SCIPexprGetNChildren(newterm) )
+      {
+         case 0:
+         {
+            /* no factor in product, so it is a constant -> update constant in sum */
+            SCIPsetConstantExprSum(*result, SCIPgetConstantExprSum(*result) + newtermcoef);
+            break;
+         }
+
+         case 1:
+         {
+            /* only one factor in product -> add this factor itself to sum */
+            SCIP_CALL( SCIPappendExprSumExpr(scip, *result, SCIPexprGetChildren(newterm)[0], newtermcoef) );
+            break;
+         }
+
+         default:
+         {
+            if( simplify )
+            {
+               /* simplify product */
+               SCIP_Bool changed;
+               SCIP_Bool infeasible;
+               SCIP_EXPR* simplified;
+
+               SCIP_CALL( SCIPsimplifyExpr(scip, newterm, &simplified, &changed, &infeasible, ownercreate, ownercreatedata) );
+               assert(!infeasible);
+               SCIP_CALL( SCIPreleaseExpr(scip, &newterm) );
+               newterm = simplified;
+            }
+
+            /* append new term to sum */
+            SCIP_CALL( SCIPappendExprSumExpr(scip, *result, newterm, newtermcoef) );
+            break;
+         }
+      }
+      SCIP_CALL( SCIPreleaseExpr(scip, &newterm) );
+
+      /* determine next beta */
+      while( beta[betapos] == 0 )
+         --betapos;
+
+      if( betapos == nterms-1 )
+      {
+         do
+         {
+            if( betapos == 0 )
+               goto TERMINATE;
+            --betapos;
+         }
+         while( beta[betapos] == 0 );
+
+         restsum = 0;
+         for( i = betapos+1; i < nterms; ++i )
+         {
+            restsum += beta[i];
+            beta[i] = 0;
+         }
+         beta[betapos+1] = restsum;
+      }
+
+      if( beta[betapos] > 0 )
+      {
+         --beta[betapos];
+         ++beta[++betapos];
+      }
+   }
+   while( TRUE );  /*lint !e506*/
+
+ TERMINATE:
+
+   if( simplify )
+   {
+      SCIP_Bool changed;
+      SCIP_Bool infeasible;
+      SCIP_EXPR* simplified;
+
+      SCIP_CALL( SCIPsimplifyExpr(scip, *result, &simplified, &changed, &infeasible, ownercreate, ownercreatedata) );
+      assert(!infeasible);
+      SCIP_CALL( SCIPreleaseExpr(scip, result) );
+      *result = simplified;
+   }
+
+   for( i = nchildren-1; i >= 0; --i )
+   {
+      int k;
+      for( k = exponent; k >= 2; --k )
+      {
+         SCIP_CALL( SCIPreleaseExpr(scip, &childrenpower[i][k]) );
+      }
+      SCIPfreeBufferArray(scip, &childrenpower[i]);
+   }
+   SCIPfreeBufferArray(scip, &childrenpower);
+   SCIPfreeBufferArray(scip, &factorials);
+   SCIPfreeBufferArray(scip, &beta);
+
+#ifdef SCIP_DEBUG
+   SCIPinfoMessage(scip, NULL, "-> ");
+   SCIPprintExpr(scip, *result, NULL);
+   SCIPinfoMessage(scip, NULL, "\n");
+#endif
+
+   return SCIP_OKAY;
 }
 
 /* from pub_expr.h */

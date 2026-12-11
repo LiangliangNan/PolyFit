@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -148,9 +148,16 @@ void SCIPexprhdlrSetReverseProp(
 /** set the estimation callbacks of an expression handler */
 SCIP_EXPORT
 void SCIPexprhdlrSetEstimate(
-   SCIP_EXPRHDLR*        exprhdlr,                /**< expression handler */
+   SCIP_EXPRHDLR*        exprhdlr,           /**< expression handler */
    SCIP_DECL_EXPRINITESTIMATES((*initestimates)), /**< initial estimators callback (can be NULL) */
-   SCIP_DECL_EXPRESTIMATE((*estimate))            /**< estimator callback (can be NULL) */
+   SCIP_DECL_EXPRESTIMATE((*estimate))       /**< estimator callback (can be NULL) */
+);
+
+/** set the symmetry information callback of an expression handler */
+SCIP_EXPORT
+void SCIPexprhdlrSetGetSymdata(
+   SCIP_EXPRHDLR*        exprhdlr,           /**< expression handler */
+   SCIP_DECL_EXPRGETSYMDATA((*getsymdata))   /**< get symmetry data callback (can be NULL) */
 );
 
 /** gives the name of an expression handler */
@@ -234,6 +241,12 @@ SCIP_Bool SCIPexprhdlrHasMonotonicity(
 /** returns whether expression handler implements the reverse propagation callback */
 SCIP_EXPORT
 SCIP_Bool SCIPexprhdlrHasReverseProp(
+   SCIP_EXPRHDLR*        exprhdlr            /**< expression handler */
+   );
+
+/** return whether expression handler implements the symmetry data callback */
+SCIP_EXPORT
+SCIP_Bool SCIPexprhdlrHasGetSymData(
    SCIP_EXPRHDLR*        exprhdlr            /**< expression handler */
    );
 
@@ -360,6 +373,7 @@ SCIP_Longint SCIPexprhdlrGetNSimplifications(
 #define SCIPexprhdlrSetSimplify(exprhdlr, simplify_)         (exprhdlr)->simplify = simplify_
 #define SCIPexprhdlrSetReverseProp(exprhdlr, reverseprop_)   (exprhdlr)->reverseprop = reverseprop_
 #define SCIPexprhdlrSetEstimate(exprhdlr, initestimates_, estimate_) do { (exprhdlr)->initestimates = initestimates_; (exprhdlr)->estimate = estimate_; } while (FALSE)
+#define SCIPexprhdlrSetGetSymdata(exprhdlr, getsymdata_)     (exprhdlr)->getsymdata = getsymdata_
 #define SCIPexprhdlrGetName(exprhdlr)              (exprhdlr)->name
 #define SCIPexprhdlrGetDescription(exprhdlr)       (exprhdlr)->desc
 #define SCIPexprhdlrGetPrecedence(exprhdlr)        (exprhdlr)->precedence
@@ -479,7 +493,7 @@ SCIP_Longint SCIPexprGetEvalTag(
  */
 SCIP_EXPORT
 SCIP_Real SCIPexprGetDerivative(
-   SCIP_EXPR*     expr              /**< expression */
+   SCIP_EXPR*            expr                /**< expression */
    );
 
 /** gives the value of directional derivative from the last evaluation of a directional derivative of expression
@@ -489,7 +503,7 @@ SCIP_Real SCIPexprGetDerivative(
  */
 SCIP_EXPORT
 SCIP_Real SCIPexprGetDot(
-   SCIP_EXPR*     expr              /**< expression */
+   SCIP_EXPR*            expr                /**< expression */
    );
 
 /** gives the value of directional derivative from the last evaluation of a directional derivative of derivative
@@ -499,7 +513,7 @@ SCIP_Real SCIPexprGetDot(
  */
 SCIP_EXPORT
 SCIP_Real SCIPexprGetBardot(
-   SCIP_EXPR*     expr              /**< expression */
+   SCIP_EXPR*            expr                /**< expression */
    );
 
 /** returns the difftag stored in an expression
@@ -558,7 +572,13 @@ void SCIPexprSetCurvature(
    SCIP_EXPRCURV         curvature           /**< curvature of the expression */
    );
 
-/** returns whether an expression is integral */
+/** returns implied integrality of an expression */
+SCIP_EXPORT
+SCIP_IMPLINTTYPE SCIPexprGetIntegrality(
+   SCIP_EXPR*            expr                /**< expression */
+   );
+
+/** returns whether an expression is integral, i.e. whether the integrality flag is not equal to SCIP_IMPLINTTYPE_NONE */
 SCIP_EXPORT
 SCIP_Bool SCIPexprIsIntegral(
    SCIP_EXPR*            expr                /**< expression */
@@ -568,7 +588,7 @@ SCIP_Bool SCIPexprIsIntegral(
 SCIP_EXPORT
 void SCIPexprSetIntegrality(
    SCIP_EXPR*            expr,               /**< expression */
-   SCIP_Bool             isintegral          /**< integrality of the expression */
+   SCIP_IMPLINTTYPE      integrality         /**< integrality level of the expression */
    );
 
 /** @} */
@@ -675,8 +695,9 @@ SCIP_Bool SCIPexprAreQuadraticExprsVariables(
 #define SCIPexprSetActivity(expr, activity_, activitytag_) do { (expr)->activity = activity_; (expr)->activitytag = activitytag_; } while (FALSE)
 #define SCIPexprGetCurvature(expr)                (expr)->curvature
 #define SCIPexprSetCurvature(expr, curvature_)    (expr)->curvature = curvature_
-#define SCIPexprIsIntegral(expr)                  (expr)->isintegral
-#define SCIPexprSetIntegrality(expr, isintegral_) expr->isintegral = isintegral_
+#define SCIPexprGetIntegrality(expr)              (expr)->integrality
+#define SCIPexprIsIntegral(expr)                  ((expr)->integrality != SCIP_IMPLINTTYPE_NONE)
+#define SCIPexprSetIntegrality(expr, integrality_)   (expr)->integrality = integrality_
 #define SCIPexprAreQuadraticExprsVariables(expr)  (expr)->quaddata->allexprsarevars
 #endif
 
@@ -941,7 +962,7 @@ SCIP_EXPRITER_USERDATA SCIPexpriterGetExprUserData(
  */
 SCIP_EXPORT
 void SCIPexpriterSetCurrentUserData(
-   SCIP_EXPRITER*         iterator,          /**< expression iterator */
+   SCIP_EXPRITER*        iterator,           /**< expression iterator */
    SCIP_EXPRITER_USERDATA userdata           /**< data to be stored */
    );
 
@@ -951,8 +972,8 @@ void SCIPexpriterSetCurrentUserData(
  */
 SCIP_EXPORT
 void SCIPexpriterSetExprUserData(
-   SCIP_EXPRITER*         iterator,          /**< expression iterator */
-   SCIP_EXPR*             expr,              /**< expression where to set iterator data */
+   SCIP_EXPRITER*        iterator,           /**< expression iterator */
+   SCIP_EXPR*            expr,               /**< expression where to set iterator data */
    SCIP_EXPRITER_USERDATA userdata           /**< data to be stored in current child */
    );
 
@@ -962,7 +983,7 @@ void SCIPexpriterSetExprUserData(
  */
 SCIP_EXPORT
 void SCIPexpriterSetChildUserData(
-   SCIP_EXPRITER*         iterator,          /**< expression iterator */
+   SCIP_EXPRITER*        iterator,           /**< expression iterator */
    SCIP_EXPRITER_USERDATA userdata           /**< data to be stored in current child */
    );
 

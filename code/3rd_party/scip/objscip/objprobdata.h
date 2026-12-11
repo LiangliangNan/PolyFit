@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -112,7 +112,7 @@ public:
       *deleteobject = FALSE;
 
       return SCIP_OKAY;
-   }      
+   }
 
    /** destructor of user problem data to free transformed user data (called when transformed problem is freed)
     *
@@ -168,15 +168,15 @@ public:
     *  recursion.
     *
     *  possible return values for *result:
-    *  - SCIP_DIDNOTRUN  : the copying process was not performed 
+    *  - SCIP_DIDNOTRUN  : the copying process was not performed
     *  - SCIP_SUCCESS    : the copying process was successfully performed
     */ /*lint -e715*/
    virtual SCIP_RETCODE scip_copy(
       SCIP*              scip,               /**< SCIP data structure */
       SCIP*              sourcescip,         /**< source SCIP main data structure */
-      SCIP_HASHMAP*      varmap,             /**< a hashmap which stores the mapping of source variables to corresponding 
+      SCIP_HASHMAP*      varmap,             /**< a hashmap which stores the mapping of source variables to corresponding
                                               *   target variables */
-      SCIP_HASHMAP*      consmap,            /**< a hashmap which stores the mapping of source contraints to corresponding 
+      SCIP_HASHMAP*      consmap,            /**< a hashmap which stores the mapping of source contraints to corresponding
                                               *   target constraints */
       ObjProbData**      objprobdata,        /**< pointer to store the copied problem data object */
       SCIP_Bool          global,             /**< create a global or a local copy? */
@@ -198,7 +198,7 @@ public:
  *
  *  The method should be called in one of the following ways:
  *
- *   1. The user is resposible of deleting the object:
+ *   1. The user is responsible of deleting the object:
  *       SCIP_CALL( SCIPcreate(&scip) );
  *       ...
  *       MyProbData* myprobdata = new MyProbData(...);

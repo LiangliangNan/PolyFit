@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -60,11 +60,14 @@ struct SCIP_Cons
    int                   enfoconsspos;       /**< position of constraint in the handler's enfoconss array */
    int                   checkconsspos;      /**< position of constraint in the handler's checkconss array */
    int                   propconsspos;       /**< position of constraint in the handler's propconss array */
+   int                   confconsspos;       /**< position of constraint in the conflict store */
    int                   nlockspos[NLOCKTYPES]; /**< array of times, the constraint locked rounding of its variables */
    int                   nlocksneg[NLOCKTYPES]; /**< array of times, the constraint locked vars for the constraint's negation */
    int                   activedepth;        /**< depth level of constraint activation (-2: inactive, -1: problem constraint) */
    int                   validdepth;         /**< depth level where constraint is valid (-1: equals activedepth) */
    int                   nuses;              /**< number of times, this constraint is referenced */
+   int                   nupgradelocks;      /**< number of times, a constraint is locked against an upgrade
+                                              *   (e.g. linear -> logicor), 0 means a constraint can be upgraded */
    unsigned int          initial:1;          /**< TRUE iff LP relaxation of constraint should be in initial LP, if possible */
    unsigned int          separate:1;         /**< TRUE iff constraint should be separated during LP processing */
    unsigned int          enforce:1;          /**< TRUE iff constraint should be enforced during node processing */
@@ -104,8 +107,6 @@ struct SCIP_Cons
    unsigned int          updateactfocus:1;   /**< TRUE iff delayed constraint activation happened at focus node */
    unsigned int          updatemarkpropagate:1;/**< TRUE iff constraint has to be marked to be propagated in update phase */
    unsigned int          updateunmarkpropagate:1;/**< TRUE iff constraint has to be unmarked to be propagated in update phase */
-   unsigned int          nupgradelocks:28;   /**< number of times, a constraint is locked against an upgrade
-                                              *   (e.g. linear -> logicor), 0 means a constraint can be upgraded */
 #ifndef NDEBUG
    SCIP*                 scip;               /**< SCIP data structure */
 #endif
@@ -184,8 +185,10 @@ struct SCIP_Conshdlr
    SCIP_DECL_CONSGETVARS ((*consgetvars));   /**< constraint get variables method */
    SCIP_DECL_CONSGETNVARS((*consgetnvars));  /**< constraint get number of variable method */
    SCIP_DECL_CONSGETDIVEBDCHGS((*consgetdivebdchgs)); /**< constraint handler diving solution enforcement method */
+   SCIP_DECL_CONSGETPERMSYMGRAPH((*consgetpermsymgraph)); /**< constraint get permutation symmetry detection graph method */
+   SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH((*consgetsignedpermsymgraph)); /**< constraint get signed permutation symmetry detection graph method */
    SCIP_CONSHDLRDATA*    conshdlrdata;       /**< constraint handler data */
-   SCIP_CONS**           conss;              /**< array with all transformed constraints, active ones preceed inactive
+   SCIP_CONS**           conss;              /**< array with all transformed constraints, active ones precede inactive
                                               *   ones; a constraint is active if it is global and was not removed
                                               *   during presolving or it was added locally (in that case the local flag
                                               *   is TRUE) and the current node belongs to the corresponding sub tree */
@@ -278,6 +281,7 @@ struct SCIP_Conshdlr
    SCIP_Bool             sepalpwasdelayed;   /**< was the LP separation method delayed at the last call? */
    SCIP_Bool             sepasolwasdelayed;  /**< was the SOL separation method delayed at the last call? */
    SCIP_Bool             propwasdelayed;     /**< was the propagation method delayed at the last call? */
+   SCIP_Bool             exact;              /**< is constraint handler safe to be used in exact solving mode? */
    SCIP_Bool             initialized;        /**< is constraint handler initialized? */
    SCIP_Bool             duringsepa;         /**< is the constraint handler currently performing separation? */
    SCIP_Bool             duringprop;         /**< is the constraint handler currently performing propagation? */

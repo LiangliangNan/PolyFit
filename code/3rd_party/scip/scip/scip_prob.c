@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -66,6 +66,7 @@
 #include "scip/reader.h"
 #include "scip/reopt.h"
 #include "scip/scip_cons.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_message.h"
@@ -77,6 +78,7 @@
 #include "scip/scip_solve.h"
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_timing.h"
+#include "scip/scip_tree.h"
 #include "scip/scip_var.h"
 #include "scip/set.h"
 #include "scip/stat.h"
@@ -400,10 +402,16 @@ SCIP_RETCODE SCIPreadProb(
          SCIP_Real readingtime;
 
          SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_NORMAL,
-            "original problem has %d variables (%d bin, %d int, %d impl, %d cont) and %d constraints\n",
-            scip->origprob->nvars, scip->origprob->nbinvars, scip->origprob->nintvars,
-            scip->origprob->nimplvars, scip->origprob->ncontvars,
-            scip->origprob->nconss);
+               "original problem has %d variables (%d bin, %d int, %d cont) and %d constraints\n",
+               scip->origprob->nvars, scip->origprob->nbinvars + scip->origprob->nbinimplvars, scip->origprob->nintvars
+               + scip->origprob->nintimplvars, scip->origprob->ncontvars + scip->origprob->ncontimplvars,
+               scip->origprob->nconss);
+
+         if( scip->origprob->nbinimplvars > 0 || scip->origprob->nintimplvars > 0 || scip->origprob->ncontimplvars > 0 )
+            SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_NORMAL,
+               "original problem has %d implied integral variables (%d bin, %d int, %d cont)\n",
+               SCIPprobGetNImplVars(scip->origprob), scip->origprob->nbinimplvars, scip->origprob->nintimplvars,
+               scip->origprob->ncontimplvars);
 
          /* in full verbose mode we will also print the number of constraints per constraint handler */
          if( scip->set->disp_verblevel == SCIP_VERBLEVEL_FULL )
@@ -455,7 +463,8 @@ SCIP_RETCODE SCIPreadProb(
             permutevars = scip->set->random_permutevars;
             permutationseed = scip->set->random_permutationseed;
 
-            SCIP_CALL( SCIPpermuteProb(scip, (unsigned int)permutationseed, permuteconss, permutevars, permutevars, permutevars, permutevars) );
+            SCIP_CALL( SCIPpermuteProb(scip, (unsigned int)permutationseed, permuteconss,
+                  permutevars, permutevars, permutevars, permutevars, permutevars, permutevars) );
          }
 
          /* get reading time */
@@ -464,6 +473,10 @@ SCIP_RETCODE SCIPreadProb(
          /* display timing statistics */
          SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_FULL,
             "Reading Time: %.2f\n", readingtime);
+
+         /* add reading time to solving time, if requested */
+         if( scip->set->time_reading )
+            SCIPclockSetTime(scip->stat->solvingtime, readingtime);
       }
       retcode = SCIP_OKAY;
       break;
@@ -478,19 +491,57 @@ SCIP_RETCODE SCIPreadProb(
    /* free buffer array */
    SCIPfreeBufferArray(scip, &tmpfilename);
 
-   /* check if reading time should belong to solving time */
-   if( scip->set->time_reading )
+   return retcode;
+}
+
+/** outputs problem to file stream */
+static
+SCIP_RETCODE printProblem(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_PROB*            prob,               /**< problem data */
+   FILE*                 file,               /**< output file (or NULL for standard output) */
+   const char*           filename,           /**< name of output file, or NULL if not available */
+   const char*           extension,          /**< file format (or NULL for default CIP format) */
+   SCIP_Bool             genericnames        /**< using generic variable and constraint names? */
+   )
+{
+   SCIP_RESULT result;
+   int i;
+   assert(scip != NULL);
+   assert(prob != NULL);
+
+   /* try all readers until one could read the file */
+   result = SCIP_DIDNOTRUN;
+   for( i = 0; i < scip->set->nreaders && result == SCIP_DIDNOTRUN; ++i )
    {
-      SCIP_Real readingtime;
+      SCIP_RETCODE retcode;
 
-      /* get reading time */
-      readingtime = SCIPgetReadingTime(scip);
+      if( extension != NULL )
+         retcode = SCIPreaderWrite(scip->set->readers[i], prob, scip->set, scip->messagehdlr, file, filename, extension, genericnames, &result);
+      else
+         retcode = SCIPreaderWrite(scip->set->readers[i], prob, scip->set, scip->messagehdlr, file, filename, "cip", genericnames, &result);
 
-      /* add reading time to solving time */
-      SCIPclockSetTime(scip->stat->solvingtime, readingtime);
+      /* check for reader errors */
+      if( retcode == SCIP_WRITEERROR )
+         return retcode;
+
+      SCIP_CALL( retcode );
    }
 
-   return retcode;
+   switch( result )
+   {
+   case SCIP_DIDNOTRUN:
+      return SCIP_PLUGINNOTFOUND;
+
+   case SCIP_SUCCESS:
+      return SCIP_OKAY;
+
+   default:
+      assert(i < scip->set->nreaders);
+      SCIPerrorMessage("invalid result code <%d> from reader <%s> writing <%s> format\n",
+         result, SCIPreaderGetName(scip->set->readers[i]), extension);
+      return SCIP_READERROR;
+   }  /*lint !e788*/
 }
 
 /** write original or transformed problem */
@@ -517,10 +568,8 @@ SCIP_RETCODE writeProblem(
    file = NULL;
    tmpfilename = NULL;
 
-   if( filename != NULL &&  filename[0] != '\0' )
+   if( filename != NULL && filename[0] != '\0' )
    {
-      int success;
-
       file = fopen(filename, "w");
       if( file == NULL )
       {
@@ -552,29 +601,113 @@ SCIP_RETCODE writeProblem(
       {
          SCIPmessagePrintWarning(scip->messagehdlr, "filename <%s> has no file extension, select default <cip> format for writing\n", filename);
       }
+   }
 
-      if( transformed )
-         retcode = SCIPprintTransProblem(scip, file, extension != NULL ? extension : fileextension, genericnames);
-      else
-         retcode = SCIPprintOrigProblem(scip, file, extension != NULL ? extension : fileextension, genericnames);
+   retcode = printProblem(scip, transformed ? scip->transprob : scip->origprob, file, filename, extension != NULL ? extension : fileextension, genericnames);
+
+   if( tmpfilename != NULL )
+   {
+      assert(filename != NULL);
+      assert(file != NULL);
 
       BMSfreeMemoryArray(&tmpfilename);
 
-      success = fclose(file);
-      if( success != 0 )
+      if( fclose(file) != 0 )
       {
          SCIPerrorMessage("An error occurred while closing file <%s>\n", filename);
          return SCIP_FILECREATEERROR;
       }
    }
+
+   /* check for write errors */
+   if( retcode == SCIP_WRITEERROR || retcode == SCIP_PLUGINNOTFOUND )
+      return retcode;
    else
    {
-      /* print to stdout */
-      if( transformed )
-         retcode = SCIPprintTransProblem(scip, NULL, extension, genericnames);
-      else
-         retcode = SCIPprintOrigProblem(scip, NULL, extension, genericnames);
+      SCIP_CALL( retcode );
    }
+
+   return SCIP_OKAY;
+}
+
+/** outputs original problem to file stream
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ *
+ *  @pre This method can be called if SCIP is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMING
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ *       - \ref SCIP_STAGE_FREETRANS
+ */
+SCIP_RETCODE SCIPprintOrigProblem(
+   SCIP*                 scip,               /**< SCIP data structure */
+   FILE*                 file,               /**< output file (or NULL for standard output) */
+   const char*           extension,          /**< file format (or NULL for default CIP format)*/
+   SCIP_Bool             genericnames        /**< using generic variable and constraint names? */
+   )
+{
+   SCIP_RETCODE retcode;
+
+   SCIP_CALL( SCIPcheckStage(scip, "SCIPprintOrigProblem", FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE) );
+
+   assert(scip != NULL);
+   assert( scip->origprob != NULL );
+
+   retcode = printProblem(scip, scip->origprob, file, NULL, extension, genericnames);
+
+   /* check for write errors */
+   if( retcode == SCIP_WRITEERROR || retcode == SCIP_PLUGINNOTFOUND )
+      return retcode;
+   else
+   {
+      SCIP_CALL( retcode );
+   }
+
+   return SCIP_OKAY;
+}
+
+/** outputs transformed problem of the current node to file stream
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ *
+ *  @pre This method can be called if SCIP is in one of the following stages:
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ *       - \ref SCIP_STAGE_FREETRANS
+ */
+SCIP_RETCODE SCIPprintTransProblem(
+   SCIP*                 scip,               /**< SCIP data structure */
+   FILE*                 file,               /**< output file (or NULL for standard output) */
+   const char*           extension,          /**< file format (or NULL for default CIP format)*/
+   SCIP_Bool             genericnames        /**< using generic variable and constraint names? */
+   )
+{
+   SCIP_RETCODE retcode;
+
+   SCIP_CALL( SCIPcheckStage(scip, "SCIPprintTransProblem", FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE) );
+
+   assert(scip != NULL);
+   assert(scip->transprob != NULL );
+
+   retcode = printProblem(scip, scip->transprob, file, NULL, extension, genericnames);
 
    /* check for write errors */
    if( retcode == SCIP_WRITEERROR || retcode == SCIP_PLUGINNOTFOUND )
@@ -792,8 +925,10 @@ SCIP_RETCODE SCIPpermuteProb(
    SCIP_Bool             permuteconss,       /**< should the list of constraints in each constraint handler be permuted? */
    SCIP_Bool             permutebinvars,     /**< should the list of binary variables be permuted? */
    SCIP_Bool             permuteintvars,     /**< should the list of integer variables be permuted? */
-   SCIP_Bool             permuteimplvars,    /**< should the list of implicit integer variables be permuted? */
-   SCIP_Bool             permutecontvars     /**< should the list of continuous integer variables be permuted? */
+   SCIP_Bool             permutebinimplvars, /**< should the list of binary implied integral vars be permuted? */
+   SCIP_Bool             permuteintimplvars, /**< should the list of integer implied integral vars be permuted? */
+   SCIP_Bool             permutecontimplvars, /**< should the list of continuous implied integral vars be permuted? */
+   SCIP_Bool             permutecontvars     /**< should the list of continuous variables be permuted? */
    )
 {
    SCIP_VAR** vars;
@@ -801,23 +936,31 @@ SCIP_RETCODE SCIPpermuteProb(
    SCIP_RANDNUMGEN* randnumgen;
    SCIP_Bool permuted;
    int nconshdlrs;
-   int nbinvars;
-   int nintvars;
-   int nimplvars;
    int nvars;
+   int intstart;
+   int binimplstart;
+   int intimplstart;
+   int contimplstart;
+   int contstart;
    int j;
 
    assert(scip != NULL);
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpermuteProb", FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
-   SCIP_CALL( SCIPgetVarsData(scip, &vars, &nvars, &nbinvars, &nintvars, &nimplvars, NULL) );
+   vars = SCIPgetVars(scip);
+   nvars = SCIPgetNVars(scip);
+   assert(vars != NULL || nvars == 0);
 
-   assert(nvars == 0 || vars != NULL);
-   assert(nvars == nbinvars+nintvars+nimplvars+SCIPgetNContVars(scip));
+   intstart = SCIPgetNBinVars(scip);
+   binimplstart = intstart + SCIPgetNIntVars(scip);
+   intimplstart = binimplstart + SCIPgetNBinImplVars(scip);
+   contimplstart = intimplstart + SCIPgetNIntImplVars(scip);
+   contstart = contimplstart + SCIPgetNContImplVars(scip);
+   assert(nvars == contstart + SCIPgetNContVars(scip));
 
    conshdlrs = SCIPgetConshdlrs(scip);
    nconshdlrs = SCIPgetNConshdlrs(scip);
-   assert(nconshdlrs == 0 || conshdlrs != NULL);
+   assert(conshdlrs != NULL || nconshdlrs == 0);
 
    /* create a random number generator */
    SCIP_CALL( SCIPcreateRandom(scip, &randnumgen, randseed, TRUE) );
@@ -879,46 +1022,70 @@ SCIP_RETCODE SCIPpermuteProb(
    /* permute binary variables */
    if( permutebinvars && !SCIPprobIsPermuted(scip->origprob) )
    {
-      SCIPrandomPermuteArray(randnumgen, (void**)vars, 0, nbinvars);
+      SCIPrandomPermuteArray(randnumgen, (void**)vars, 0, intstart);
 
       /* readjust the mapping of variables to array positions */
-      for( j = 0; j < nbinvars; ++j )
+      for( j = 0; j < intstart; ++j )
          vars[j]->probindex = j;
 
       permuted = TRUE;
    }
 
-   /* permute general integer variables */
+   /* permute integer variables */
    if( permuteintvars && !SCIPprobIsPermuted(scip->origprob) )
    {
-      SCIPrandomPermuteArray(randnumgen, (void**)vars, nbinvars, nbinvars+nintvars);
+      SCIPrandomPermuteArray(randnumgen, (void**)vars, intstart, binimplstart);
 
       /* readjust the mapping of variables to array positions */
-      for( j = nbinvars; j < nbinvars+nintvars; ++j )
+      for( j = intstart; j < binimplstart; ++j )
          vars[j]->probindex = j;
 
       permuted = TRUE;
    }
 
-   /* permute general integer variables */
-   if( permuteimplvars && !SCIPprobIsPermuted(scip->origprob) )
+   /* permute binary implied integral variables */
+   if( permutebinimplvars && !SCIPprobIsPermuted(scip->origprob) )
    {
-      SCIPrandomPermuteArray(randnumgen, (void**)vars, nbinvars+nintvars, nbinvars+nintvars+nimplvars);
+      SCIPrandomPermuteArray(randnumgen, (void**)vars, binimplstart, intimplstart);
 
       /* readjust the mapping of variables to array positions */
-      for( j = nbinvars+nintvars; j < nbinvars+nintvars+nimplvars; ++j )
+      for( j = binimplstart; j < intimplstart; ++j )
          vars[j]->probindex = j;
 
       permuted = TRUE;
    }
 
-   /* permute general integer variables */
+   /* permute integer implied integral variables */
+   if( permuteintimplvars && !SCIPprobIsPermuted(scip->origprob) )
+   {
+      SCIPrandomPermuteArray(randnumgen, (void**)vars, intimplstart, contimplstart);
+
+      /* readjust the mapping of variables to array positions */
+      for( j = intimplstart; j < contimplstart; ++j )
+         vars[j]->probindex = j;
+
+      permuted = TRUE;
+   }
+
+   /* permute continuous implied integral variables */
+   if( permutecontimplvars && !SCIPprobIsPermuted(scip->origprob) )
+   {
+      SCIPrandomPermuteArray(randnumgen, (void**)vars, contimplstart, contstart);
+
+      /* readjust the mapping of variables to array positions */
+      for( j = contimplstart; j < contstart; ++j )
+         vars[j]->probindex = j;
+
+      permuted = TRUE;
+   }
+
+   /* permute continuous variables */
    if( permutecontvars && !SCIPprobIsPermuted(scip->origprob) )
    {
-      SCIPrandomPermuteArray(randnumgen, (void**)vars, nbinvars+nintvars+nimplvars, nvars);
+      SCIPrandomPermuteArray(randnumgen, (void**)vars, contstart, nvars);
 
       /* readjust the mapping of variables to array positions */
-      for( j = nbinvars+nintvars+nimplvars; j < nvars; ++j )
+      for( j = contstart; j < nvars; ++j )
          vars[j]->probindex = j;
 
       permuted = TRUE;
@@ -1281,8 +1448,29 @@ SCIP_RETCODE SCIPaddObjoffset(
    SCIP_CALL( SCIPcheckStage(scip, "SCIPaddObjoffset", FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
    SCIPprobAddObjoffset(scip->transprob, addval);
-   SCIP_CALL( SCIPprimalUpdateObjoffset(scip->primal, SCIPblkmem(scip), scip->set, scip->stat, scip->eventfilter,
-         scip->eventqueue, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
+   SCIP_CALL( SCIPprimalUpdateObjoffset(scip->primal, SCIPblkmem(scip), scip->set, scip->stat, scip->eventqueue,
+         scip->eventfilter, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
+
+   return SCIP_OKAY;
+}
+
+/** adds offset of objective function to original problem and to all existing solution in original space
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. otherwise a suitable error code is passed. see \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ */
+SCIP_RETCODE SCIPaddOrigObjoffsetExact(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_RATIONAL*        addval              /**< value to add to objective offset */
+   )
+{
+   SCIP_CALL( SCIPcheckStage(scip, "SCIPaddOrigObjoffsetExact", FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+
+   SCIPprobAddObjoffsetExact(scip->origprob, addval);
+   SCIPprimalAddOrigObjoffsetExact(scip->origprimal, scip->set, addval);
 
    return SCIP_OKAY;
 }
@@ -1302,7 +1490,21 @@ SCIP_RETCODE SCIPaddOrigObjoffset(
 {
    SCIP_CALL( SCIPcheckStage(scip, "SCIPaddOrigObjoffset", FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
-   scip->origprob->objoffset += addval;
+   if( SCIPisExact(scip) )
+   {
+      SCIP_RATIONAL* addvalexact;
+
+      SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &addvalexact) );
+
+      SCIPrationalSetReal(addvalexact, addval);
+      SCIP_CALL( SCIPaddOrigObjoffsetExact(scip, addvalexact) );
+
+      SCIPrationalFreeBuffer(SCIPbuffer(scip), &addvalexact);
+
+      return SCIP_OKAY;
+   }
+
+   SCIPprobAddObjoffset(scip->origprob, addval);
    SCIPprimalAddOrigObjoffset(scip->origprimal, scip->set, addval);
 
    return SCIP_OKAY;
@@ -1331,6 +1533,35 @@ SCIP_Real SCIPgetOrigObjoffset(
    SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetOrigObjoffset", FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE) );
 
    return scip->origprob->objoffset;
+}
+
+/** returns the exact objective offset of the original problem
+ *
+ *  DO NOT MODIFY THE POINTER RETURNED BY THIS METHOD
+ *
+ *  @return the exact objective offset of the original problem
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMING
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ */
+SCIP_RATIONAL* SCIPgetOrigObjoffsetExact(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetOrigObjoffsetExact", FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE) );
+
+   assert(SCIPisExact(scip));
+
+   return scip->origprob->objoffsetexact;
 }
 
 /** returns the objective scale of the original problem
@@ -1451,8 +1682,8 @@ SCIP_RETCODE SCIPsetObjlimit(
       }
       SCIPprobSetObjlim(scip->origprob, objlimit);
       SCIPprobSetObjlim(scip->transprob, objlimit);
-      SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter,
-            scip->eventqueue, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
+      SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue,
+            scip->eventfilter, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
       break;
 
    case SCIP_STAGE_TRANSFORMED:
@@ -1469,8 +1700,8 @@ SCIP_RETCODE SCIPsetObjlimit(
       }
       SCIPprobSetObjlim(scip->origprob, objlimit);
       SCIPprobSetObjlim(scip->transprob, objlimit);
-      SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter,
-            scip->eventqueue, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
+      SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue,
+            scip->eventfilter, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
       break;
 
    default:
@@ -1606,7 +1837,7 @@ SCIP_Bool SCIPisObjIntegral(
                break;
 
             /* if variable with non-zero objective value is continuous, the problem's objective value may be fractional */
-            if ( SCIPvarGetType(scip->origprob->vars[v]) == SCIP_VARTYPE_CONTINUOUS )
+            if ( !SCIPvarIsIntegral(scip->origprob->vars[v]) )
                break;
          }
       }
@@ -1692,6 +1923,18 @@ SCIP_RETCODE SCIPaddVar(
       return SCIP_OKAY;
    }
 
+   /* exact variable data should be available if and only if exact solving is turned on */
+   if( SCIPisExact(scip) && !SCIPvarIsExact(var) )
+   {
+      SCIPerrorMessage("cannot add variable without exact data while exact solving is enabled\n");
+      return SCIP_INVALIDDATA;
+   }
+   else if( !SCIPisExact(scip) && SCIPvarIsExact(var) )
+   {
+      SCIPerrorMessage("cannot add variable with exact data while exact solving is disabled\n");
+      return SCIP_INVALIDDATA;
+   }
+
    switch( scip->set->stage )
    {
    case SCIP_STAGE_PROBLEM:
@@ -1701,7 +1944,7 @@ SCIP_RETCODE SCIPaddVar(
          return SCIP_INVALIDDATA;
       }
       SCIP_CALL( SCIPprobAddVar(scip->origprob, scip->mem->probmem, scip->set, scip->lp, scip->branchcand,
-            scip->eventfilter, scip->eventqueue, var) );
+            scip->eventqueue, scip->eventfilter, var) );
       return SCIP_OKAY;
 
    case SCIP_STAGE_TRANSFORMING:
@@ -1722,7 +1965,7 @@ SCIP_RETCODE SCIPaddVar(
          return SCIP_INVALIDDATA;
       }
       SCIP_CALL( SCIPprobAddVar(scip->transprob, scip->mem->probmem, scip->set, scip->lp,
-            scip->branchcand, scip->eventfilter, scip->eventqueue, var) );
+            scip->branchcand, scip->eventqueue, scip->eventfilter, var) );
       return SCIP_OKAY;
 
    default:
@@ -1769,7 +2012,7 @@ SCIP_RETCODE SCIPaddPricedVar(
          return SCIP_INVALIDDATA;
       }
       SCIP_CALL( SCIPprobAddVar(scip->transprob, scip->mem->probmem, scip->set, scip->lp,
-            scip->branchcand, scip->eventfilter, scip->eventqueue, var) );
+            scip->branchcand, scip->eventqueue, scip->eventfilter, var) );
    }
 
    /* add variable to pricing storage */
@@ -1784,16 +2027,16 @@ SCIP_RETCODE SCIPaddPricedVar(
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
  *
+ *  @warning The variable is not deleted from the constraints when in SCIP_STAGE_PROBLEM.  In this stage, it is the
+ *           user's responsibility to ensure the variable has been removed from all constraints or the constraints
+ *           deleted.
+ *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
  *       - \ref SCIP_STAGE_TRANSFORMING
  *       - \ref SCIP_STAGE_TRANSFORMED
  *       - \ref SCIP_STAGE_PRESOLVING
  *       - \ref SCIP_STAGE_FREETRANS
- *
- *  @warning The variable is not deleted from the constraints when in SCIP_STAGE_PROBLEM.  In this stage, it is the
- *           user's responsibility to ensure the variable has been removed from all constraints or the constraints
- *           deleted.
  */
 SCIP_RETCODE SCIPdelVar(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -1868,8 +2111,6 @@ SCIP_RETCODE SCIPdelVar(
  *       - \ref SCIP_STAGE_SOLVING
  *       - \ref SCIP_STAGE_SOLVED
  *       - \ref SCIP_STAGE_EXITSOLVE
- *
- *  @note Variables in the vars array are ordered: binaries first, then integers, implicit integers and continuous last.
  */
 SCIP_RETCODE SCIPgetVarsData(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -1877,7 +2118,7 @@ SCIP_RETCODE SCIPgetVarsData(
    int*                  nvars,              /**< pointer to store number of variables or NULL if not needed */
    int*                  nbinvars,           /**< pointer to store number of binary variables or NULL if not needed */
    int*                  nintvars,           /**< pointer to store number of integer variables or NULL if not needed */
-   int*                  nimplvars,          /**< pointer to store number of implicit integral vars or NULL if not needed */
+   int*                  nimplvars,          /**< pointer to store number of implied integral vars or NULL if not needed */
    int*                  ncontvars           /**< pointer to store number of continuous variables or NULL if not needed */
    )
 {
@@ -1895,7 +2136,7 @@ SCIP_RETCODE SCIPgetVarsData(
       if( nintvars != NULL )
          *nintvars = scip->origprob->nintvars;
       if( nimplvars != NULL )
-         *nimplvars = scip->origprob->nimplvars;
+         *nimplvars = SCIPprobGetNImplVars(scip->origprob);
       if( ncontvars != NULL )
          *ncontvars = scip->origprob->ncontvars;
       return SCIP_OKAY;
@@ -1918,7 +2159,7 @@ SCIP_RETCODE SCIPgetVarsData(
       if( nintvars != NULL )
          *nintvars = scip->transprob->nintvars;
       if( nimplvars != NULL )
-         *nimplvars = scip->transprob->nimplvars;
+         *nimplvars = SCIPprobGetNImplVars(scip->transprob);
       if( ncontvars != NULL )
          *ncontvars = scip->transprob->ncontvars;
       return SCIP_OKAY;
@@ -1933,6 +2174,18 @@ SCIP_RETCODE SCIPgetVarsData(
  *
  *  @return array with active problem variables
  *
+ *  @note Variables in the array are grouped in following order:
+ *        - binaries
+ *        - integers
+ *        - implied integral binaries
+ *        - implied integral integers
+ *        - implied integral continuous
+ *        - continuous
+ *
+ *  @warning Modifying a variable status (e.g. with SCIPfixVar(), SCIPaggregateVars(), and SCIPmultiaggregateVar())
+ *           or a variable type (e.g. with SCIPchgVarType() and SCIPchgVarImplType())
+ *           may invalidate or resort the data array.
+ *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
  *       - \ref SCIP_STAGE_TRANSFORMED
@@ -1944,13 +2197,6 @@ SCIP_RETCODE SCIPgetVarsData(
  *       - \ref SCIP_STAGE_SOLVING
  *       - \ref SCIP_STAGE_SOLVED
  *       - \ref SCIP_STAGE_EXITSOLVE
- *
- *  @note Variables in the array are ordered: binaries first, then integers, implicit integers and continuous last.
- *
- *  @warning If your are using the methods which add or change bound of variables (e.g., SCIPchgVarType(), SCIPfixVar(),
- *           SCIPaggregateVars(), and SCIPmultiaggregateVar()), it can happen that the internal variable array (which is
- *           accessed via this method) gets resized and/or resorted. This can invalid the data pointer which is returned
- *           by this method.
  */
 SCIP_VAR** SCIPgetVars(
    SCIP*                 scip                /**< SCIP data structure */
@@ -2030,6 +2276,8 @@ int SCIPgetNVars(
  *
  *  @return the number of binary active problem variables
  *
+ *  @note This function does not count binary variables which are implied integral.
+ *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
  *       - \ref SCIP_STAGE_TRANSFORMED
@@ -2075,6 +2323,8 @@ int SCIPgetNBinVars(
  *
  *  @return the number of integer active problem variables
  *
+ *  @note This function does not count integer variables which are implied integral.
+ *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
  *       - \ref SCIP_STAGE_TRANSFORMED
@@ -2116,9 +2366,11 @@ int SCIPgetNIntVars(
    }  /*lint !e788*/
 }
 
-/** gets number of implicit integer active problem variables
+/** gets number of implied integral active problem variables
  *
- *  @return the number of implicit integer active problem variables
+ *  @return the number of implied integral active problem variables
+ *
+ *  @note This function counts binary, integer, and continuous variables which are implied integral.
  *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
@@ -2141,7 +2393,7 @@ int SCIPgetNImplVars(
    switch( scip->set->stage )
    {
    case SCIP_STAGE_PROBLEM:
-      return scip->origprob->nimplvars;
+      return SCIPprobGetNImplVars(scip->origprob);
 
    case SCIP_STAGE_TRANSFORMED:
    case SCIP_STAGE_INITPRESOLVE:
@@ -2152,7 +2404,7 @@ int SCIPgetNImplVars(
    case SCIP_STAGE_SOLVING:
    case SCIP_STAGE_SOLVED:
    case SCIP_STAGE_EXITSOLVE:
-      return scip->transprob->nimplvars;
+      return SCIPprobGetNImplVars(scip->transprob);
 
    default:
       SCIPerrorMessage("invalid SCIP stage <%d>\n", scip->set->stage);
@@ -2161,9 +2413,146 @@ int SCIPgetNImplVars(
    }  /*lint !e788*/
 }
 
+/** gets number of binary implied integral active problem variables
+ *
+ *  @return the number of binary implied integral active problem variables
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ */
+int SCIPgetNBinImplVars(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetNBinImplVars", FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE) );
+
+   switch( scip->set->stage )
+   {
+      case SCIP_STAGE_PROBLEM:
+         return scip->origprob->nbinimplvars;
+
+      case SCIP_STAGE_TRANSFORMED:
+      case SCIP_STAGE_INITPRESOLVE:
+      case SCIP_STAGE_PRESOLVING:
+      case SCIP_STAGE_EXITPRESOLVE:
+      case SCIP_STAGE_PRESOLVED:
+      case SCIP_STAGE_INITSOLVE:
+      case SCIP_STAGE_SOLVING:
+      case SCIP_STAGE_SOLVED:
+      case SCIP_STAGE_EXITSOLVE:
+         return scip->transprob->nbinimplvars;
+
+      default:
+         SCIPerrorMessage("invalid SCIP stage <%d>\n", scip->set->stage);
+         SCIPABORT();
+         return 0; /*lint !e527*/
+   }  /*lint !e788*/
+}
+
+/** gets number of integer implied integral active problem variables
+ *
+ *  @return the number of integer implied integral active problem variables
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ */
+int SCIPgetNIntImplVars(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetNIntImplVars", FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE) );
+
+   switch( scip->set->stage )
+   {
+      case SCIP_STAGE_PROBLEM:
+         return scip->origprob->nintimplvars;
+
+      case SCIP_STAGE_TRANSFORMED:
+      case SCIP_STAGE_INITPRESOLVE:
+      case SCIP_STAGE_PRESOLVING:
+      case SCIP_STAGE_EXITPRESOLVE:
+      case SCIP_STAGE_PRESOLVED:
+      case SCIP_STAGE_INITSOLVE:
+      case SCIP_STAGE_SOLVING:
+      case SCIP_STAGE_SOLVED:
+      case SCIP_STAGE_EXITSOLVE:
+         return scip->transprob->nintimplvars;
+
+      default:
+         SCIPerrorMessage("invalid SCIP stage <%d>\n", scip->set->stage);
+         SCIPABORT();
+         return 0; /*lint !e527*/
+   }  /*lint !e788*/
+}
+
+/** gets number of continuous implied integral active problem variables
+ *
+ *  @return the number of continuous implied integral active problem variables
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ */
+int SCIPgetNContImplVars(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetNContImplVars", FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE) );
+
+   switch( scip->set->stage )
+   {
+      case SCIP_STAGE_PROBLEM:
+         return scip->origprob->ncontimplvars;
+
+      case SCIP_STAGE_TRANSFORMED:
+      case SCIP_STAGE_INITPRESOLVE:
+      case SCIP_STAGE_PRESOLVING:
+      case SCIP_STAGE_EXITPRESOLVE:
+      case SCIP_STAGE_PRESOLVED:
+      case SCIP_STAGE_INITSOLVE:
+      case SCIP_STAGE_SOLVING:
+      case SCIP_STAGE_SOLVED:
+      case SCIP_STAGE_EXITSOLVE:
+         return scip->transprob->ncontimplvars;
+
+      default:
+         SCIPerrorMessage("invalid SCIP stage <%d>\n", scip->set->stage);
+         SCIPABORT();
+         return 0; /*lint !e527*/
+   }  /*lint !e788*/
+}
+
 /** gets number of continuous active problem variables
  *
  *  @return the number of continuous active problem variables
+ *
+ *  @note This function does not count continuous variables which are implied integral.
  *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
@@ -2205,7 +2594,6 @@ int SCIPgetNContVars(
       return 0; /*lint !e527*/
    }  /*lint !e788*/
 }
-
 
 /** gets number of active problem variables with a non-zero objective coefficient
  *
@@ -2368,7 +2756,7 @@ SCIP_RETCODE SCIPgetOrigVarsData(
    int*                  nvars,              /**< pointer to store number of variables or NULL if not needed */
    int*                  nbinvars,           /**< pointer to store number of binary variables or NULL if not needed */
    int*                  nintvars,           /**< pointer to store number of integer variables or NULL if not needed */
-   int*                  nimplvars,          /**< pointer to store number of implicit integral vars or NULL if not needed */
+   int*                  nimplvars,          /**< pointer to store number of implied integral vars or NULL if not needed */
    int*                  ncontvars           /**< pointer to store number of continuous variables or NULL if not needed */
    )
 {
@@ -2383,18 +2771,28 @@ SCIP_RETCODE SCIPgetOrigVarsData(
    if( nintvars != NULL )
       *nintvars = scip->origprob->nintvars;
    if( nimplvars != NULL )
-      *nimplvars = scip->origprob->nimplvars;
+      *nimplvars = SCIPprobGetNImplVars(scip->origprob);
    if( ncontvars != NULL )
       *ncontvars = scip->origprob->ncontvars;
 
    return SCIP_OKAY;
 }
 
-/** gets array with original problem variables; data may become invalid after
- *  a call to SCIPchgVarType()
+/** gets array with original problem variables
  *
- *  @return an array with original problem variables; data may become invalid after
- *          a call to SCIPchgVarType()
+ *  @return array with original problem variables
+ *
+ *  @note Variables in the array are grouped in following order:
+ *        - binaries
+ *        - integers
+ *        - implied integral binaries
+ *        - implied integral integers
+ *        - implied integral continuous
+ *        - continuous
+ *
+ *  @warning Modifying the variable number (e.g. with SCIPaddVar() and SCIPdelVar())
+ *           or a variable type (e.g. with SCIPchgVarType() and SCIPchgVarImplType())
+ *           may invalidate or resort the data array.
  *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
@@ -2450,6 +2848,8 @@ int SCIPgetNOrigVars(
  *
  *  @return the number of binary variables in the original problem
  *
+ *  @note This function does not count binary variables which are implied integral.
+ *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
  *       - \ref SCIP_STAGE_TRANSFORMING
@@ -2477,6 +2877,8 @@ int SCIPgetNOrigBinVars(
  *
  *  @return the number of integer variables in the original problem
  *
+ *  @note This function does not count integer variables which are implied integral.
+ *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
  *       - \ref SCIP_STAGE_TRANSFORMING
@@ -2500,9 +2902,11 @@ int SCIPgetNOrigIntVars(
    return scip->origprob->nintvars;
 }
 
-/** gets number of implicit integer variables in the original problem
+/** gets number of implied integral variables in the original problem
  *
- *  @return the number of implicit integer variables in the original problem
+ *  @return the number of implied integral variables in the original problem
+ *
+ *  @note This function counts binary, integer, and continuous variables which are implied integral.
  *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
@@ -2524,12 +2928,95 @@ int SCIPgetNOrigImplVars(
 {
    SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetNOrigImplVars", FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE) );
 
-   return scip->origprob->nimplvars;
+   return SCIPprobGetNImplVars(scip->origprob);
+}
+
+/** gets number of binary implied integral variables in the original problem
+ *
+ *  @return the number of binary implied integral variables in the original problem
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMING
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ *       - \ref SCIP_STAGE_FREETRANS
+ */
+int SCIPgetNOrigBinImplVars(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetNOrigBinImplVars", FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE) );
+
+   return scip->origprob->nbinimplvars;
+}
+
+/** gets number of integer implied integral variables in the original problem
+ *
+ *  @return the number of integer implied integral variables in the original problem
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMING
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ *       - \ref SCIP_STAGE_FREETRANS
+ */
+int SCIPgetNOrigIntImplVars(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetNOrigIntImplVars", FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE) );
+
+   return scip->origprob->nintimplvars;
+}
+
+/** gets number of continuous implied integral variables in the original problem
+ *
+ *  @return the number of continuous implied integral variables in the original problem
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMING
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ *       - \ref SCIP_STAGE_FREETRANS
+ */
+int SCIPgetNOrigContImplVars(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetNOrigContImplVars", FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE) );
+
+   return scip->origprob->ncontimplvars;
 }
 
 /** gets number of continuous variables in the original problem
  *
  *  @return the number of continuous variables in the original problem
+ *
+ *  @note This function does not count continuous variables which are implied integral.
  *
  *  @pre This method can be called if @p scip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
@@ -2605,7 +3092,6 @@ int SCIPgetNTotalVars(
    }  /*lint !e788*/
 }
 
-
 /** gets variables of the original or transformed problem along with the numbers of different variable types;
  *  the returned problem space (original or transformed) corresponds to the given solution;
  *  data may become invalid after calls to SCIPchgVarType(), SCIPfixVar(), SCIPaggregateVars(), and
@@ -2632,7 +3118,9 @@ SCIP_RETCODE SCIPgetSolVarsData(
    int*                  nvars,              /**< pointer to store number of variables or NULL if not needed */
    int*                  nbinvars,           /**< pointer to store number of binary variables or NULL if not needed */
    int*                  nintvars,           /**< pointer to store number of integer variables or NULL if not needed */
-   int*                  nimplvars,          /**< pointer to store number of implicit integral vars or NULL if not needed */
+   int*                  nbinimplvars,       /**< pointer to store number of binary implied integral vars or NULL if not needed */
+   int*                  nintimplvars,       /**< pointer to store number of integer implied integral vars or NULL if not needed */
+   int*                  ncontimplvars,      /**< pointer to store number of continuous implied integral vars or NULL if not needed */
    int*                  ncontvars           /**< pointer to store number of continuous variables or NULL if not needed */
    )
 {
@@ -2648,8 +3136,12 @@ SCIP_RETCODE SCIPgetSolVarsData(
          *nbinvars = scip->origprob->nbinvars;
       if( nintvars != NULL )
          *nintvars = scip->origprob->nintvars;
-      if( nimplvars != NULL )
-         *nimplvars = scip->origprob->nimplvars;
+      if( nbinimplvars != NULL )
+         *nbinimplvars = scip->origprob->nbinimplvars;
+      if( nintimplvars != NULL )
+         *nintimplvars = scip->origprob->nintimplvars;
+      if( ncontimplvars != NULL )
+         *ncontimplvars = scip->origprob->ncontimplvars;
       if( ncontvars != NULL )
          *ncontvars = scip->origprob->ncontvars;
    }
@@ -2663,8 +3155,12 @@ SCIP_RETCODE SCIPgetSolVarsData(
          *nbinvars = scip->transprob->nbinvars;
       if( nintvars != NULL )
          *nintvars = scip->transprob->nintvars;
-      if( nimplvars != NULL )
-         *nimplvars = scip->transprob->nimplvars;
+      if( nbinimplvars != NULL )
+         *nbinimplvars = scip->transprob->nbinimplvars;
+      if( nintimplvars != NULL )
+         *nintimplvars = scip->transprob->nintimplvars;
+      if( ncontimplvars != NULL )
+         *ncontimplvars = scip->transprob->ncontimplvars;
       if( ncontvars != NULL )
          *ncontvars = scip->transprob->ncontvars;
    }
@@ -2780,9 +3276,24 @@ SCIP_RETCODE SCIPaddCons(
    SCIP_CONS*            cons                /**< constraint to add */
    )
 {
+   SCIP_Bool isconsexact;
+
    assert(cons != NULL);
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPaddCons", FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE) );
+
+   /* exact constraints should be added if and only if exact solving is turned on */
+   isconsexact = SCIPconshdlrIsExact((SCIPconsGetHdlr(cons)));
+   if( SCIPisExact(scip) && !isconsexact )
+   {
+      SCIPerrorMessage("cannot add inexact constraint while exact solving is enabled\n");
+      return SCIP_INVALIDDATA;
+   }
+   else if( !SCIPisExact(scip) && isconsexact )
+   {
+      SCIPerrorMessage("cannot add exact constraint while exact solving is disabled\n");
+      return SCIP_INVALIDDATA;
+   }
 
    switch( scip->set->stage )
    {
@@ -2833,6 +3344,64 @@ SCIP_RETCODE SCIPaddCons(
    }  /*lint !e788*/
 }
 
+/** adds constraint to the problem and upgrades conflict in the conflict store; if oldcons is valid globally, newcons
+ *  is added to the global problem; otherwise it is added to the local subproblem of the current node
+ *
+ *  @note must only be called once for both constraints
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ *
+ *  @pre this method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_PROBLEM
+ *       - \ref SCIP_STAGE_TRANSFORMED
+ *       - \ref SCIP_STAGE_INITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_EXITSOLVE
+ *
+ *  @note this method will release the upgraded constraint
+ */
+SCIP_RETCODE SCIPaddConsUpgrade(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS*            oldcons,            /**< underlying constraint to upgrade */
+   SCIP_CONS**           newcons             /**< upgraded constraint to add */
+   )
+{
+   assert(scip != NULL);
+   assert(scip->mem != NULL);
+   assert(oldcons != NULL);
+   assert(newcons != NULL);
+   assert(*newcons != NULL);
+   assert(SCIPconsGetNUpgradeLocks(oldcons) == 0);
+   assert(SCIPconsIsGlobal(oldcons) || SCIPconsGetValidDepth(oldcons) == SCIPconsGetActiveDepth(oldcons));
+
+   /* add problem constraint */
+   if( SCIPconsIsGlobal(oldcons) )
+   {
+      SCIP_CALL( SCIPaddCons(scip, *newcons) );
+   }
+   else
+   {
+      SCIP_CALL( SCIPaddConsLocal(scip, *newcons, NULL) );
+   }
+
+   /* upgrade conflict constraint */
+   if( SCIPconsIsConflict(oldcons) )
+   {
+      SCIP_CALL( SCIPconflictstoreUpgradeConflict(scip->conflictstore, scip->mem->probmem, scip->set,
+            oldcons, *newcons) );
+   }
+
+   /* release upgraded constraint */
+   SCIP_CALL( SCIPreleaseCons(scip, newcons) );
+
+   return SCIP_OKAY;
+}
+
 /** globally removes constraint from all subproblems; removes constraint from the constraint set change data of the
  *  node, where it was added, or from the problem, if it was a problem constraint
  *
@@ -2855,7 +3424,7 @@ SCIP_RETCODE SCIPdelCons(
 {
    assert(cons != NULL);
 
-   SCIP_CALL( SCIPcheckStage(scip, "SCIPdelCons", FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE) );
+   SCIP_CALL( SCIPcheckStage(scip, "SCIPdelCons", FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE) );
 
    switch( scip->set->stage )
    {
@@ -2867,6 +3436,7 @@ SCIP_RETCODE SCIPdelCons(
       /* only added constraints can be removed in (de-)initialization process of presolving, otherwise the reduction
        * might be wrong
        */
+   case SCIP_STAGE_TRANSFORMED:
    case SCIP_STAGE_INITPRESOLVE:
    case SCIP_STAGE_EXITPRESOLVE:
       assert(SCIPconsIsAdded(cons));
@@ -3236,8 +3806,8 @@ int SCIPgetNCheckConss(
 SCIP_RETCODE SCIPaddConflict(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_NODE*            node,               /**< node to add conflict (or NULL if global) */
-   SCIP_CONS*            cons,               /**< constraint representing the conflict */
-   SCIP_NODE*            validnode,          /**< node at whichaddConf the constraint is valid (or NULL) */
+   SCIP_CONS**           cons,               /**< constraint representing the conflict */
+   SCIP_NODE*            validnode,          /**< node at which the constraint is valid (or NULL) */
    SCIP_CONFTYPE         conftype,           /**< type of the conflict */
    SCIP_Bool             iscutoffinvolved    /**< is a cutoff bound involved in this conflict */
    )
@@ -3246,11 +3816,14 @@ SCIP_RETCODE SCIPaddConflict(
 
    assert(scip != NULL);
    assert(cons != NULL);
+   assert(*cons != NULL);
    assert(scip->conflictstore != NULL);
    assert(conftype != SCIP_CONFTYPE_BNDEXCEEDING || iscutoffinvolved);
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPaddConflict", FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE) );
 
+   /* mark constraint to be a conflict */
+   SCIP_CALL( SCIPconsMarkConflict(*cons) );
    if( iscutoffinvolved )
       primalbound = SCIPgetCutoffbound(scip);
    else
@@ -3259,25 +3832,22 @@ SCIP_RETCODE SCIPaddConflict(
    /* add a global conflict */
    if( node == NULL )
    {
-      SCIP_CALL( SCIPaddCons(scip, cons) );
+      SCIP_CALL( SCIPaddCons(scip, *cons) );
    }
    /* add a local conflict */
    else
    {
-      SCIP_CALL( SCIPaddConsNode(scip, node, cons, validnode) );
+      SCIP_CALL( SCIPaddConsNode(scip, node, *cons, validnode) );
    }
 
    if( node == NULL || SCIPnodeGetType(node) != SCIP_NODETYPE_PROBINGNODE )
    {
       /* add the conflict to the conflict store */
       SCIP_CALL( SCIPconflictstoreAddConflict(scip->conflictstore, scip->mem->probmem, scip->set, scip->stat, scip->tree,
-            scip->transprob, scip->reopt, cons, conftype, iscutoffinvolved, primalbound) );
+            scip->transprob, scip->reopt, *cons, conftype, iscutoffinvolved, primalbound) );
    }
 
-   /* mark constraint to be a conflict */
-   SCIPconsMarkConflict(cons);
-
-   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, cons) );
 
    return SCIP_OKAY;
 }
@@ -3335,10 +3905,25 @@ SCIP_RETCODE SCIPaddConsNode(
    SCIP_NODE*            validnode           /**< node at which the constraint is valid, or NULL */
    )
 {
+   SCIP_Bool isconsexact;
+
    assert(cons != NULL);
    assert(node != NULL);
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPaddConsNode", FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE) );
+
+   /* exact constraints should be added if and only if exact solving is turned on */
+   isconsexact = SCIPconshdlrIsExact((SCIPconsGetHdlr(cons)));
+   if( SCIPisExact(scip) && !isconsexact )
+   {
+      SCIPerrorMessage("cannot add inexact constraint while exact solving is enabled\n");
+      return SCIP_INVALIDDATA;
+   }
+   else if( !SCIPisExact(scip) && isconsexact )
+   {
+      SCIPerrorMessage("cannot add exact constraint while exact solving is disabled\n");
+      return SCIP_INVALIDDATA;
+   }
 
    if( validnode != NULL )
    {
@@ -3731,8 +4316,10 @@ SCIP_RETCODE SCIPupdateLocalLowerbound(
    return SCIP_OKAY;
 }
 
-/** if given value is tighter (larger for minimization, smaller for maximization) than the node's dual bound,
- *  sets the node's dual bound to the new value
+/** if given value is tighter (higher for minimization, lower for maximization) than the node's dual bound, sets the
+ *  node's dual bound to the new value.
+ *
+ *  @note must not be used on a leaf because the node priority queue remains untouched
  *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
@@ -3753,8 +4340,10 @@ SCIP_RETCODE SCIPupdateNodeDualbound(
    return SCIP_OKAY;
 }
 
-/** if given value is larger than the node's lower bound (in transformed problem), sets the node's lower bound
- *  to the new value
+/** if given value is higher than the node's lower bound (in transformed problem), sets the node's lower bound to the
+ *  new value.
+ *
+ *  @note must not be used on a leaf because the node priority queue remains untouched
  *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
@@ -3770,19 +4359,19 @@ SCIP_RETCODE SCIPupdateNodeLowerbound(
 {
    SCIP_CALL( SCIPcheckStage(scip, "SCIPupdateNodeLowerbound", FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE) );
 
-   SCIPnodeUpdateLowerbound(node, scip->stat, scip->set, scip->tree, scip->transprob, scip->origprob, newbound);
-
-   /* if lowerbound exceeds the cutoffbound the node will be marked to be cutoff
+   /* if lowerbound exceeds the cutoffbound, the node will be marked to be cutoff instead
     *
-    * If the node is an inner node (,not a child node,) we need to cutoff the node manually if we exceed the
-    * cutoffbound. This is only relevant if a user updates the lower bound; in the main solving process of SCIP the
-    * lowerbound is only changed before branching and the given node is always a child node. Therefore, we only check
-    * for a cutoff here in the user function instead of in SCIPnodeUpdateLowerbound().
+    * If the node is an inner node (not a child node) we need to cutoff the node manually if we exceed the cutoffbound.
+    * This is only relevant if a user updates the lower bound. Therefore, we only check for a cutoff here in the user
+    * function instead of in SCIPnodeUpdateLowerbound().
     */
-   if( SCIPisGE(scip, newbound, scip->primal->cutoffbound) )
+   if( SCIPisLT(scip, newbound, scip->primal->cutoffbound) )
    {
-      SCIP_CALL( SCIPnodeCutoff(node, scip->set, scip->stat, scip->tree, scip->transprob, scip->origprob, scip->reopt,
-            scip->lp, scip->mem->probmem) );
+      SCIP_CALL( SCIPnodeUpdateLowerbound(node, scip->stat, scip->set, scip->eventfilter, scip->tree, scip->transprob, scip->origprob, newbound, NULL) );
+   }
+   else
+   {
+      SCIP_CALL( SCIPnodeCutoff(node, scip->set, scip->stat, scip->eventfilter, scip->tree, scip->transprob, scip->origprob, scip->reopt, scip->lp, scip->mem->probmem) );
    }
 
    return SCIP_OKAY;

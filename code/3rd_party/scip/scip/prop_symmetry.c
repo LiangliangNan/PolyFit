@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -29,81 +29,46 @@
  * @author Thomas Rehn
  * @author Christopher Hojny
  * @author Fabian Wegscheider
+ * @author Jasper van Doornmalen
  *
  * This propagator combines the following symmetry handling functionalities:
  * - It allows to compute symmetries of the problem and to store this information in adequate form. The symmetry
  *   information can be accessed through external functions.
- * - It allows to add the following symmetry breaking constraints:
- *    - symresack constraints, which separate minimal cover inequalities
- *    - orbitope constraints, if special symmetry group structures are detected
- * - It allows to apply orbital fixing.
+ * - It implements various methods to handle the symmetries:
+ *    - orbital reduction, which generalizes orbital fixing. See symmetry_orbital.c
+ *    - (dynamic) orbitopal reduction, which generalizes (dynamic) orbital fixing. See symmetry_orbitopal.c
+ *    - static orbitopal fixing (for binary variable domains) for full orbitopes. See cons_orbitope.c
+ *    - static orbitopal fixing (for binary variable domains) for packing-partitioning orbitopes. See cons_orbitope.c
+ *    - (dynamic) lexicographic reduction. See symmetry_lexred.c
+ *    - static lexicographic fixing for binary variable domains (i.e., symresack propagation). See cons_symresack.c
+ *    - static lexicographic fixing for binary variable domains on involutions (i.e., orbisacks). See cons_orbisack.c
+ *    - Symmetry breaking inequalities based on the Schreier-Sims Table (i.e., SST cuts).
+ *    - Strong and weak symmetry breaking inequalities.
  *
  *
  * @section SYMCOMP Symmetry Computation
  *
- * The following comments apply to symmetry computation.
- *
- * - The generic functionality of the compute_symmetry.h interface is used.
- * - We treat implicit integer variables as if they were continuous/real variables. The reason is that there is currently
- *   no distinction between implicit integer and implicit binary. Moreover, currently implicit integer variables hurt
- *   our code more than continuous/real variables (we basically do not handle integral variables at all).
- * - We do not copy symmetry information, since it is not clear how this information transfers. Moreover, copying
- *   symmetry might inhibit heuristics. But note that solving a sub-SCIP might then happen without symmetry information!
+ * The generic functionality of the compute_symmetry.h interface is used.
+ * We do not copy symmetry information, since it is not clear how this information transfers. Moreover, copying
+ * symmetry might inhibit heuristics. But note that solving a sub-SCIP might then happen without symmetry information!
  *
  *
- * @section SYMBREAK Symmetry Handling Constraints
+ * @section SYMBREAK Symmetry handling by the (unified) symmetry handling constraints
  *
- * The following comments apply to adding symmetry handling constraints.
+ * Many common methods are captured by a framework that dynamifies symmetry handling constraints. The ideas are
+ * described in@n
+ * J. van Doornmalen, C. Hojny, "A Unified Framework for Symmetry Handling", preprint, 2023,
+ * https://doi.org/10.48550/arXiv.2211.01295.
  *
- * - The code automatically detects whether symmetry substructures like symresacks or orbitopes are present and possibly
- *   adds the corresponding constraints.
- * - If orbital fixing is active, only orbitopes are added (if present) and no symresacks.
- * - We try to compute symmetry as late as possible and then add constraints based on this information.
- * - Currently, we only allocate memory for pointers to symresack constraints for group generators. If further
- *   constraints are considered, we have to reallocate memory.
- *
- *
- * @section OF Orbital Fixing
- *
- * Orbital fixing is implemented as introduced by@n
- * F. Margot: Exploiting orbits in symmetric ILP. Math. Program., 98(1-3):3–21, 2003.
- *
- * The method computes orbits of variables with respect to the subgroup of the symmetry group that stabilizes the
- * variables globally fixed or branched to 1. Then one can fix all variables in an orbit to 0 or 1 if one of the other
- * variables in the orbit is fixed to 0 or 1, respectively. Different from Margot, the subgroup is obtained by filtering
- * out generators that do not individually stabilize the variables branched to 1.
- *
- * @pre All variable fixings applied by other components are required to be strict, i.e., if one variable is fixed to
- *      a certain value v, all other variables in the same variable orbit can be fixed to v as well, c.f.@n
- *      F. Margot: Symmetry in integer linear programming. 50 Years of Integer Programming, 647-686, Springer 2010.
- *
- * To illustrate this, consider the example \f$\max\{x_1 + x_2 : x_1 + x_2 \leq 1, Ay \leq b,
- * (x,y) \in \{0,1\}^{2 + n}\} \f$. Since \f$x_1\f$ and \f$x_2\f$ are independent from the remaining problem, the
- * setppc constraint handler may fix \f$(x_1,x_2) = (1,0)\f$. However, since both variables are symmetric, this setting
- * is not strict (if it was strict, both variables would have been set to the same value) and orbital fixing would
- * declare this subsolution as infeasible (there exists an orbit of non-branching variables that are fixed to different
- * values). To avoid this situation, we have to assume that all non-strict settings fix variables globally, i.e., we
- * can take care of it by taking variables into account that have been globally fixed to 1. In fact, it suffices to
- * consider one kind of global fixings since stabilizing one kind prevents an orbit to contain variables that have
- * been fixed globally to different values.
- *
- * @pre All non-strict settings are global settings, since otherwise, we cannot (efficiently) take care of them.
- *
- * @pre No non-strict setting algorithm is interrupted early (e.g., by a time or iteration limit), since this may lead to
- * wrong decisions by orbital fixing as well. For example, if cons_setppc in the above toy example starts by fixing
- * \f$x_2 = 0\f$ and is interrupted afterwards, orbital fixing detects that the orbit \f$\{x_1, x_2\}\f$ contains
- * one variable that is fixed to 0, and thus, it fixes \f$x_1\f$ to 0 as well. Thus, after these reductions, every
- * feasible solution has objective 0 which is not optimal. This situation would not occur if the non-strict setting is
- * complete, because then \f$x_1\f$ is globally fixed to 1, and thus, is stabilized in orbital fixing.
- *
- * Note that orbital fixing might lead to wrong results if it is called in repropagation of a node, because the path
- * from the node to the root might have been changed. Thus, the stabilizers of global 1-fixing and 1-branchings of the
- * initial propagation and repropagation might differ, which may cause conflicts. For this reason, orbital fixing cannot
- * be called in repropagation.
- *
- * @note If, besides orbital fixing, also symmetry handling constraints shall be added, orbital fixing is only applied
- *       to symmetry components that are not handled by orbitope constraints.
- *
+ * This paper shows that various symmetry handling methods are compatible under certain conditions, and provides
+ * generalizations to common symmetry handling constraints from binary variable domains to arbitrary variable domains.
+ * This includes symresack propagation, orbitopal fixing, and orbital fixing, that are generalized to
+ * lexicographic reduction, orbitopal reduction and orbital reduction, respectively. For a description and
+ * implementation, see symmetry_lexred.c, symmetry_orbitopal.c and symmetry_orbital.c, respectively.
+ * The static counterparts on binary variable domains are cons_symresack.c and cons_orbisack.c for lexicographic
+ * reduction (cf. symresack propagation), and cons_orbitope.c and cons_orbisack.c for orbitopal reduction
+ * (cf. orbitopal fixing). We refer to the description of tryAddSymmetryHandlingMethods for the order in which these
+ * methods are applied.
  *
  * @section SST Cuts derived from the Schreier Sims table
  *
@@ -123,40 +88,54 @@
  * @todo Possibly turn off propagator in subtrees.
  * @todo Check application of conflict resolution.
  * @todo Check whether one should switch the role of 0 and 1
- * @todo Implement stablizer computation?
+ * @todo Implement stabilizer computation?
  * @todo Implement isomorphism pruning?
  * @todo Implement particular preprocessing rules
  * @todo Separate permuted cuts (first experiments not successful)
  * @todo Allow the computation of local symmetries
  * @todo Order rows of orbitopes (in particular packing/partitioning) w.r.t. cliques in conflict graph.
+ * @todo A dynamic variant for packing-partitioning orbitopal structures
+ * @todo A dynamic variant for suborbitopes
  */
 /* #define SCIP_OUTPUT */
 /* #define SCIP_OUTPUT_COMPONENT */
+/* #define SCIP_DISPLAY_SYM_CHECK */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <scip/cons_linear.h>
-#include <scip/cons_knapsack.h>
-#include <scip/cons_varbound.h>
-#include <scip/cons_setppc.h>
-#include <scip/cons_and.h>
-#include <scip/cons_logicor.h>
-#include <scip/cons_or.h>
-#include <scip/cons_orbitope.h>
-#include <scip/cons_symresack.h>
-#include <scip/cons_xor.h>
-#include <scip/cons_linking.h>
-#include <scip/cons_bounddisjunction.h>
-#include <scip/cons_nonlinear.h>
-#include <scip/pub_expr.h>
-#include <scip/misc.h>
-#include <scip/scip_datastructures.h>
+#include "scip/cons_linear.h"
+#include "scip/cons_knapsack.h"
+#include "scip/cons_varbound.h"
+#include "scip/cons_setppc.h"
+#include "scip/cons_and.h"
+#include "scip/cons_logicor.h"
+#include "scip/cons_or.h"
+#include "scip/cons_orbitope.h"
+#include "scip/cons_symresack.h"
+#include "scip/cons_xor.h"
+#include "scip/cons_linking.h"
+#include "scip/cons_bounddisjunction.h"
+#include "scip/cons_indicator.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/cons_sos1.h"
+#include "scip/cons_sos2.h"
+#include "scip/expr_pow.h"
+#include "scip/expr_product.h"
+#include "scip/pub_expr.h"
+#include "scip/misc.h"
+#include "scip/scip_datastructures.h"
 
-#include <scip/prop_symmetry.h>
-#include <symmetry/compute_symmetry.h>
-#include <scip/symmetry.h>
+#include "scip/prop_symmetry.h"
+#include "symmetry/compute_symmetry.h"
+#include "scip/event_shadowtree.h"
+#include "scip/symmetry.h"
+#include "scip/symmetry_graph.h"
+#include "scip/symmetry_orbitopal.h"
+#include "scip/symmetry_orbital.h"
+#include "scip/symmetry_lexred.h"
 
-#include <string.h>
+#include <math.h>
+
 
 /* propagator properties */
 #define PROP_NAME            "symmetry"
@@ -179,12 +158,15 @@
 #define DEFAULT_DOUBLEEQUATIONS     FALSE    /**< Double equations to positive/negative version? */
 #define DEFAULT_COMPRESSSYMMETRIES   TRUE    /**< Should non-affected variables be removed from permutation to save memory? */
 #define DEFAULT_COMPRESSTHRESHOLD     0.5    /**< Compression is used if percentage of moved vars is at most the threshold. */
-#define DEFAULT_SYMFIXNONBINARYVARS FALSE    /**< Whether all non-binary variables shall be not affected by symmetries if OF is active? */
-#define DEFAULT_ONLYBINARYSYMMETRY   TRUE    /**< Is only symmetry on binary variables used? */
+#define DEFAULT_SYMFIXNONBINARYVARS FALSE    /**< Disabled parameter */
+#define DEFAULT_ENFORCECOMPUTESYMMETRY FALSE /**< always compute symmetries, even if they cannot be handled */
+#define DEFAULT_SYMTYPE (int) SYM_SYMTYPE_PERM /**< type of symmetries to be computed */
+#define DEFAULT_DISPSYMINFO         FALSE    /**< Shall symmetry information be printed to the terminal? */
 
 /* default parameters for linear symmetry constraints */
 #define DEFAULT_CONSSADDLP           TRUE    /**< Should the symmetry breaking constraints be added to the LP? */
-#define DEFAULT_ADDSYMRESACKS       FALSE    /**< Add inequalities for symresacks for each generator? */
+#define DEFAULT_ADDSYMRESACKS        TRUE    /**< Add inequalities for symresacks for each generator? */
+#define DEFAULT_DETECTDOUBLELEX      TRUE    /**< Should we check whether the components of the symmetry group can be handled by double lex matrices? */
 #define DEFAULT_DETECTORBITOPES      TRUE    /**< Should we check whether the components of the symmetry group can be handled by orbitopes? */
 #define DEFAULT_DETECTSUBGROUPS      TRUE    /**< Should we try to detect orbitopes in subgroups of the symmetry group? */
 #define DEFAULT_ADDWEAKSBCS          TRUE    /**< Should we add weak SBCs for enclosing orbit of symmetric subgroups? */
@@ -193,58 +175,56 @@
 #define DEFAULT_MAXNCONSSSUBGROUP  500000    /**< Maximum number of constraints up to which subgroup structures are detected */
 #define DEFAULT_USEDYNAMICPROP       TRUE    /**< whether dynamic propagation should be used for full orbitopes */
 #define DEFAULT_PREFERLESSROWS       TRUE    /**< Shall orbitopes with less rows be preferred in detection? */
+#define DEFAULT_HANDLESIGNEDORBITOPES TRUE   /**< Should orbitopes on which proper signed permutations act be handled?" */
+#define DEFAULT_USESIMPLESGNCOMP     TRUE /**< Should components consisting of a single full reflection be handled? */
 
-/* default parameters for orbital fixing */
-#define DEFAULT_OFSYMCOMPTIMING         2    /**< timing of symmetry computation for orbital fixing (0 = before presolving, 1 = during presolving, 2 = at first call) */
-#define DEFAULT_PERFORMPRESOLVING   FALSE    /**< Run orbital fixing during presolving? */
-#define DEFAULT_RECOMPUTERESTART        0    /**< Recompute symmetries after a restart has occurred? (0 = never, 1 = always, 2 = if OF found reduction) */
+/* default parameters for symmetry computation */
+#define DEFAULT_SYMCOMPTIMING           2    /**< timing of symmetry computation (0 = before presolving, 1 = during presolving, 2 = at first call) */
+#define DEFAULT_PERFORMPRESOLVING       0    /**< Run orbital fixing during presolving? (disabled parameter) */
+#define DEFAULT_RECOMPUTERESTART        0    /**< Recompute symmetries after a restart has occurred? (0 = never) */
 
 /* default parameters for Schreier Sims constraints */
 #define DEFAULT_SSTTIEBREAKRULE   1          /**< index of tie break rule for selecting orbit for Schreier Sims constraints? */
 #define DEFAULT_SSTLEADERRULE     0          /**< index of rule for selecting leader variables for Schreier Sims constraints? */
-#define DEFAULT_SSTLEADERVARTYPE 14          /**< bitset encoding which variable types can be leaders (1: binary; 2: integer; 4: impl. int; 8: continuous);
+#define DEFAULT_SSTLEADERVARTYPE  6          /**< bitset encoding which variable types can be leaders (1: binary; 2: integer; 4: continuous);
                                               *   if multiple types are allowed, take the one with most affected vars */
 #define DEFAULT_ADDCONFLICTCUTS       TRUE   /**< Should Schreier Sims constraints be added if we use a conflict based rule? */
 #define DEFAULT_SSTADDCUTS            TRUE   /**< Should Schreier Sims constraints be added? */
 #define DEFAULT_SSTMIXEDCOMPONENTS    TRUE   /**< Should Schreier Sims constraints be added if a symmetry component contains variables of different types? */
-
-/* event handler properties */
-#define EVENTHDLR_SYMMETRY_NAME    "symmetry"
-#define EVENTHDLR_SYMMETRY_DESC    "filter global variable fixing event handler for orbital fixing"
+#define DEFAULT_MAXNNEWINVOLUS        100    /**< maximum number of newly generated involutions per symmetry component */
 
 /* output table properties */
-#define TABLE_NAME_ORBITALFIXING        "orbitalfixing"
-#define TABLE_DESC_ORBITALFIXING        "orbital fixing statistics"
-#define TABLE_POSITION_ORBITALFIXING    7001                    /**< the position of the statistics table */
-#define TABLE_EARLIEST_ORBITALFIXING    SCIP_STAGE_SOLVING      /**< output of the statistics table is only printed from this stage onwards */
+#define TABLE_NAME_SYMMETRY     "symmetry"
+#define TABLE_DESC_SYMMETRY     "symmetry handling statistics"
+#define TABLE_POSITION_SYMMETRY 7001                    /**< the position of the statistics table */
+#define TABLE_EARLIEST_SYMMETRY SCIP_STAGE_SOLVING      /**< output of the statistics table is only printed from this stage onwards */
 
 
 /* other defines */
-#define MAXGENNUMERATOR          64000000    /**< determine maximal number of generators by dividing this number by the number of variables */
-#define SCIP_SPECIALVAL 1.12345678912345e+19 /**< special floating point value for handling zeros in bound disjunctions */
+#define MAXGENNUMERATOR           INT_MAX    /**< determine maximal number of generators by dividing this number by the number of variables */
 #define COMPRESSNVARSLB             25000    /**< lower bound on the number of variables above which compression could be performed */
+#define DEFAULT_NAUTYMAXLEVEL       10000    /**< terminate symmetry detection using Nauty when depth level of Nauty's search tree exceeds this number
+                                              *   (avoids call stack overflows in Nauty for deep graphs) */
 
 /* macros for getting activeness of symmetry handling methods */
 #define ISSYMRETOPESACTIVE(x)      (((unsigned) x & SYM_HANDLETYPE_SYMBREAK) != 0)
-#define ISORBITALFIXINGACTIVE(x)   (((unsigned) x & SYM_HANDLETYPE_ORBITALFIXING) != 0)
+#define ISORBITALREDUCTIONACTIVE(x) (((unsigned) x & SYM_HANDLETYPE_ORBITALREDUCTION) != 0)
 #define ISSSTACTIVE(x)             (((unsigned) x & SYM_HANDLETYPE_SST) != 0)
 
 #define ISSSTBINACTIVE(x)          (((unsigned) x & SCIP_SSTTYPE_BINARY) != 0)
 #define ISSSTINTACTIVE(x)          (((unsigned) x & SCIP_SSTTYPE_INTEGER) != 0)
-#define ISSSTIMPLINTACTIVE(x)      (((unsigned) x & SCIP_SSTTYPE_IMPLINT) != 0)
 #define ISSSTCONTACTIVE(x)         (((unsigned) x & SCIP_SSTTYPE_CONTINUOUS) != 0)
 
+/* enable symmetry statistics */
+#define SYMMETRY_STATISTICS 1
 
 /** propagator data */
 struct SCIP_PropData
 {
    /* symmetry group information */
    int                   npermvars;          /**< number of variables for permutations */
-   int                   nbinpermvars;       /**< number of binary variables for permuations */
+   int                   nbinpermvars;       /**< number of binary variables for permutations */
    SCIP_VAR**            permvars;           /**< variables on which permutations act */
-#ifndef NDEBUG
-   SCIP_Real*            permvarsobj;        /**< objective values of permuted variables (for debugging) */
-#endif
    int                   nperms;             /**< number of permutations */
    int                   nmaxperms;          /**< maximal number of permutations (needed for freeing storage) */
    int**                 perms;              /**< pointer to store permutation generators as (nperms x npermvars) matrix */
@@ -253,10 +233,13 @@ struct SCIP_PropData
    int                   nmovedpermvars;     /**< number of variables moved by any permutation */
    int                   nmovedbinpermvars;  /**< number of binary variables moved by any permutation */
    int                   nmovedintpermvars;  /**< number of integer variables moved by any permutation */
-   int                   nmovedimplintpermvars; /**< number of implicitly integer variables moved by any permutation */
    int                   nmovedcontpermvars; /**< number of continuous variables moved by any permutation */
-   SCIP_Shortbool*       nonbinpermvarcaptured; /**< array to store which non-binary variables have been captured
-                                                 *   (only necessary for SST cuts) */
+   SCIP_HASHMAP*         customsymopnodetypes; /**< types of operator nodes introduced
+                                                *   by a user for symmetry detection */
+   int                   nopnodetypes;       /**< current number of operator node types used for symmetry detection */
+   SCIP_Real*            permvardomaincenter; /**< center of variable domains (needed for signed permutations) */
+   int                   symtype;             /**< type of symmetries to be computed */
+   SCIP_Bool*            isproperperm;        /**< stores for every generator whether it is a proper permutation */
 
    /* components of symmetry group */
    int                   ncomponents;        /**< number of components of symmetry group */
@@ -268,6 +251,7 @@ struct SCIP_PropData
                                               *   contained in (-1 if not affected) */
    unsigned*             componentblocked;   /**< array to store which symmetry methods have been applied to a component using
                                               *   the same bitset as for misc/usesymmetry */
+   SCIP_Bool*            componenthassignedperm; /**< array to indicate whether a component has a signed permutation */
 
    /* further symmetry information */
    int                   nmovedvars;         /**< number of variables moved by some permutation */
@@ -285,54 +269,42 @@ struct SCIP_PropData
    int                   usesymmetry;        /**< encoding of active symmetry handling methods (for debugging) */
    SCIP_Bool             usecolumnsparsity;  /**< Should the number of conss a variable is contained in be exploited in symmetry detection? */
    SCIP_Bool             doubleequations;    /**< Double equations to positive/negative version? */
-   SCIP_Bool             symfixnonbinaryvars; /**< Whether all non-binary variables shall be not affected by symmetries if OF is active? */
-   SCIP_Bool             onlybinarysymmetry; /**< Whether only symmetry on binary variables is used */
+   SCIP_Bool             enforcecomputesymmetry; /**< always compute symmetries, even if they cannot be handled */
+   int                   symtiming;          /**< timing of computing and handling symmetries (0 = before presolving, 1 = during presolving, 2 = after presolving) */
+   int                   maxnnewinvolus;     /**< maximum number of newly generated involutions per symmetry component */
+   SCIP_Bool             dispsyminfo;        /**< Shall symmetry information be printed to the terminal? */
 
    /* for symmetry constraints */
-   SCIP_Bool             symconsenabled;     /**< Should symmetry constraints be added? */
-   SCIP_Bool             triedaddconss;      /**< whether we already tried to add symmetry breaking constraints */
+   SCIP_Bool             triedaddsymmethods; /**< whether we already tried to add symmetry handling methods */
    SCIP_Bool             conssaddlp;         /**< Should the symmetry breaking constraints be added to the LP? */
    SCIP_Bool             addsymresacks;      /**< Add symresack constraints for each generator? */
-   int                   addconsstiming;     /**< timing of adding constraints (0 = before presolving, 1 = during presolving, 2 = after presolving) */
    SCIP_CONS**           genorbconss;        /**< list of generated orbitope/orbisack/symresack constraints */
    SCIP_CONS**           genlinconss;        /**< list of generated linear constraints */
    int                   ngenorbconss;       /**< number of generated orbitope/orbisack/symresack constraints */
+   int                   genorbconsssize;    /**< size of generated orbitope/orbisack/symresack constraints array */
    int                   ngenlinconss;       /**< number of generated linear constraints */
    int                   genlinconsssize;    /**< size of linear constraints array */
    int                   nsymresacks;        /**< number of symresack constraints */
+   SCIP_Bool             detectdoublelex;    /**< Should we check whether the components of the symmetry group can be handled by double lex matrices? */
    SCIP_Bool             detectorbitopes;    /**< Should we check whether the components of the symmetry group can be handled by orbitopes? */
    SCIP_Bool             detectsubgroups;    /**< Should we try to detect orbitopes in subgroups of the symmetry group? */
    SCIP_Bool             addweaksbcs;        /**< Should we add weak SBCs for enclosing orbit of symmetric subgroups? */
    SCIP_Bool             addstrongsbcs;      /**< Should we add strong SBCs for enclosing orbit of symmetric subgroups if orbitopes are not used? */
    int                   norbitopes;         /**< number of orbitope constraints */
-   SCIP_Bool*            isnonlinvar;        /**< array indicating whether variables apper non-linearly */
+   SCIP_Bool*            isnonlinvar;        /**< array indicating whether variables appear non-linearly */
    SCIP_CONSHDLR*        conshdlr_nonlinear; /**< nonlinear constraint handler */
    int                   maxnconsssubgroup;  /**< maximum number of constraints up to which subgroup structures are detected */
    SCIP_Bool             usedynamicprop;     /**< whether dynamic propagation should be used for full orbitopes */
    SCIP_Bool             preferlessrows;     /**< Shall orbitopes with less rows be preferred in detection? */
+   SCIP_Bool             handlesignedorbitopes; /**< Should orbitopes on which proper signed permutations act be handled?" */
+   SCIP_Bool             usesimplesgncomp;   /**< Should components consisting of a single full reflection be handled? */
 
-   /* data necessary for orbital fixing */
-   SCIP_Bool             ofenabled;          /**< Run orbital fixing? */
-   SCIP_EVENTHDLR*       eventhdlr;          /**< event handler for handling global variable fixings */
-   SCIP_Shortbool*       bg0;                /**< bitset to store variables globally fixed to 0 */
-   int*                  bg0list;            /**< list of variables globally fixed to 0 */
-   int                   nbg0;               /**< number of variables in bg0 and bg0list */
-   SCIP_Shortbool*       bg1;                /**< bitset to store variables globally fixed or branched to 1 */
-   int*                  bg1list;            /**< list of variables globally fixed or branched to 1 */
-   int                   nbg1;               /**< number of variables in bg1 and bg1list */
-   int*                  permvarsevents;     /**< stores events caught for permvars */
-   SCIP_Shortbool*       inactiveperms;      /**< array to store whether permutations are inactive */
-   SCIP_Bool             performpresolving;  /**< Run orbital fixing during presolving? */
-   int                   recomputerestart;   /**< Recompute symmetries after a restart has occured? (0 = never, 1 = always, 2 = if OF found reduction) */
-   int                   ofsymcomptiming;    /**< timing of orbital fixing (0 = before presolving, 1 = during presolving, 2 = at first call) */
+   /* data necessary for symmetry computation order */
+   int                   recomputerestart;   /**< Recompute symmetries after a restart has occurred? (0 = never, 1 = always, 2 = if symmetry reduction found) */
    int                   lastrestart;        /**< last restart for which symmetries have been computed */
-   int                   nfixedzero;         /**< number of variables fixed to 0 */
-   int                   nfixedone;          /**< number of variables fixed to 1 */
-   SCIP_Longint          nodenumber;         /**< number of node where propagation has been last applied */
-   SCIP_Bool             offoundreduction;   /**< whether orbital fixing has found a reduction since the last time computing symmetries */
+   SCIP_Bool             symfoundreduction;  /**< whether symmetry handling propagation has found a reduction since the last time computing symmetries */
 
    /* data necessary for Schreier Sims constraints */
-   SCIP_Bool             sstenabled;         /**< Use Schreier Sims constraints? */
    SCIP_CONS**           sstconss;           /**< list of generated schreier sims conss */
    int                   nsstconss;          /**< number of generated schreier sims conss */
    int                   maxnsstconss;       /**< maximum number of conss in sstconss */
@@ -346,10 +318,15 @@ struct SCIP_PropData
    SCIP_Bool             addconflictcuts;    /**< Should Schreier Sims constraints be added if we use a conflict based rule? */
    SCIP_Bool             sstaddcuts;         /**< Should Schreier Sims constraints be added? */
    SCIP_Bool             sstmixedcomponents; /**< Should Schreier Sims constraints be added if a symmetry component contains variables of different types? */
+
+   SCIP_EVENTHDLR*       shadowtreeeventhdlr;/**< pointer to event handler for shadow tree */
+   SCIP_ORBITOPALREDDATA* orbitopalreddata;  /**< container for the orbitopal reduction data */
+   SCIP_ORBITALREDDATA*  orbitalreddata;     /**< container for orbital reduction data */
+   SCIP_LEXREDDATA*      lexreddata;         /**< container for lexicographic reduction propagation */
 };
 
-/** node data of a given node in the conflict graph */
-struct SCIP_NodeData
+/** conflict data structure for SST cuts */
+struct SCIP_ConflictData
 {
    SCIP_VAR*             var;                /**< variable belonging to node */
    int                   orbitidx;           /**< orbit of variable w.r.t. current stabilizer subgroup
@@ -358,84 +335,401 @@ struct SCIP_NodeData
    int                   orbitsize;          /**< size of the variable's orbit */
    int                   posinorbit;         /**< position of variable in its orbit */
    SCIP_Bool             active;             /**< whether variable has not been fixed by Schreier Sims code */
+   SCIP_CLIQUE**         cliques;            /**< List of setppc constraints. */
+   int                   ncliques;           /**< Number of setppc constraints. */
 };
-typedef struct SCIP_NodeData SCIP_NODEDATA;
+typedef struct SCIP_ConflictData SCIP_CONFLICTDATA;
+
+
+/** compare function for sorting an array by the addresses of its members  */
+static
+SCIP_DECL_SORTPTRCOMP(sortByPointerValue)
+{
+   /* @todo move to misc.c? */
+   if ( elem1 < elem2 )
+      return -1;
+   else if ( elem1 > elem2 )
+      return +1;
+   return 0;
+}
+
+
+/** checks whether two arrays that are sorted with the same comparator have a common element */
+static
+SCIP_Bool checkSortedArraysHaveOverlappingEntry(
+   void**                arr1,               /**< first array */
+   int                   narr1,              /**< number of elements in first array */
+   void**                arr2,               /**< second array */
+   int                   narr2,              /**< number of elements in second array */
+   SCIP_DECL_SORTPTRCOMP((*compfunc))        /**< comparator function that was used to sort arr1 and arr2; must define a total ordering */
+   )
+{
+   /* @todo move to misc.c? */
+   int it1;
+   int it2;
+   int cmp;
+
+   assert( arr1 != NULL || narr1 == 0 );
+   assert( narr1 >= 0 );
+   assert( arr2 != NULL || narr2 == 0 );
+   assert( narr2 >= 0 );
+   assert( compfunc != NULL );
+
+   /* there is no overlap if one of the two arrays is empty */
+   if ( narr1 <= 0 )
+      return FALSE;
+   if ( narr2 <= 0 )
+      return FALSE;
+
+   it1 = 0;
+   it2 = 0;
+
+   while ( TRUE )  /*lint !e716*/
+   {
+      cmp = compfunc(arr1[it1], arr2[it2]);
+      if ( cmp < 0 )
+      {
+         /* comparison function determines arr1[it1] < arr2[it2]
+          * increase iterator for arr1
+          */
+         if ( ++it1 >= narr1 )
+            break;
+         continue;
+      }
+      else if ( cmp > 0 )
+      {
+         /* comparison function determines arr1[it1] > arr2[it2]
+          * increase iterator for arr2
+          */
+         if ( ++it2 >= narr2 )
+            break;
+         continue;
+      }
+      else
+      {
+         /* the entries arr1[it1] and arr2[it2] are the same with respect to the comparison function */
+         assert( cmp == 0 );
+         return TRUE;
+      }
+   }
+
+   /* no overlap detected */
+   assert( it1 >= narr1 || it2 >= narr2 );
+   return FALSE;
+}
 
 
 /*
- * Event handler callback methods
+ * Display dialog callback methods
  */
 
-/** exec the event handler for handling global variable bound changes (necessary for orbital fixing)
- *
- *  Global variable fixings during the solving process might arise because parts of the tree are pruned or if certain
- *  preprocessing steps are performed that do not correspond to strict setting algorithms. Since these fixings might be
- *  caused by or be in conflict with orbital fixing, they can be in conflict with the symmetry handling decisions of
- *  orbital fixing in the part of the tree that is not pruned. Thus, we have to take global fixings into account when
- *  filtering out symmetries.
- */
+/** displays the cycle of a symmetry */
 static
-SCIP_DECL_EVENTEXEC(eventExecSymmetry)
+SCIP_RETCODE displayCycleOfSymmetry(
+   SCIP*                 scip,               /**< SCIP pointer */
+   int*                  perm,               /**< symmetry */
+   SYM_SYMTYPE           symtype,            /**< type of symmetry */
+   int                   baseidx,            /**< variable index for which cycle is computed */
+   SCIP_Bool*            covered,            /**< allocated array to store covered variables */
+   int                   nvars,              /**< number of (non-negated) variables in symmetry */
+   SCIP_VAR**            vars                /**< variables on which symmetry acts */
+   )
 {
-   SCIP_PROPDATA* propdata;
-   SCIP_VAR* var;
+   char* string;
    int varidx;
+   int j;
 
-   assert( eventhdlr != NULL );
-   assert( eventdata != NULL );
-   assert( strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_SYMMETRY_NAME) == 0 );
-   assert( event != NULL );
+   assert( scip != NULL );
+   assert( perm != NULL );
+   assert( 0 <= baseidx );
+   assert( (symtype == SYM_SYMTYPE_PERM && baseidx < nvars) ||
+      (symtype == SYM_SYMTYPE_SIGNPERM && baseidx < 2 * nvars) );
+   assert( covered != NULL );
 
-   propdata = (SCIP_PROPDATA*) eventdata;
+   /* skip fixed points or elements already covered in previous cycle */
+   if ( perm[baseidx] == baseidx || covered[baseidx] )
+      return SCIP_OKAY;
+
+   varidx = baseidx >= nvars ? baseidx - nvars : baseidx;
+   string = (char*) SCIPvarGetName(vars[varidx]);
+   SCIPinfoMessage(scip, NULL, "  (%s<%s>", baseidx >= nvars ? "negated " : "", string);
+   j = perm[baseidx];
+   covered[baseidx] = TRUE;
+   while ( j != baseidx )
+   {
+      covered[j] = TRUE;
+      varidx = j >= nvars ? j - nvars : j;
+      string = (char*) SCIPvarGetName(vars[varidx]);
+      SCIPinfoMessage(scip, NULL, ",%s<%s>", j >= nvars ? "negated " : "", string);
+      j = perm[j];
+   }
+   SCIPinfoMessage(scip, NULL, ")\n");
+
+   return SCIP_OKAY;
+}
+
+/** displays symmetry information without taking components into account */
+static
+SCIP_RETCODE displaySymmetriesWithoutComponents(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SCIP_PROPDATA*        propdata            /**< propagator data */
+   )
+{
+   SCIP_Bool* covered;
+   SYM_SYMTYPE symtype;
+   int* perm;
+   int permlen;
+   int npermvars;
+   int i;
+   int p;
+
+   assert( scip != NULL );
    assert( propdata != NULL );
-   assert( propdata->permvarmap != NULL );
-   assert( propdata->permstrans != NULL );
    assert( propdata->nperms > 0 );
    assert( propdata->permvars != NULL );
    assert( propdata->npermvars > 0 );
 
-   /* get fixed variable */
-   var = SCIPeventGetVar(event);
-   assert( var != NULL );
-   assert( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY );
+   symtype = (SYM_SYMTYPE) propdata->symtype;
+   npermvars = propdata->npermvars;
+   permlen = symtype == SYM_SYMTYPE_PERM ? npermvars : 2 * npermvars;
 
-   if ( ! SCIPhashmapExists(propdata->permvarmap, (void*) var) )
+   if ( symtype == SYM_SYMTYPE_SIGNPERM )
+      SCIPinfoMessage(scip, NULL, "Display permutations as signed permutations (allowing translations)\n");
+
+   SCIP_CALL( SCIPallocClearBufferArray(scip, &covered, permlen) );
+
+   for (p = 0; p < propdata->nperms; ++p)
    {
-      SCIPerrorMessage("Invalid variable.\n");
-      SCIPABORT();
-      return SCIP_INVALIDDATA; /*lint !e527*/
-   }
-   varidx = SCIPhashmapGetImageInt(propdata->permvarmap, (void*) var);
-   assert( 0 <= varidx && varidx < propdata->npermvars );
+      SCIPinfoMessage(scip, NULL, "Permutation %d:\n", p);
+      perm = propdata->perms[p];
 
-   if ( SCIPeventGetType(event) == SCIP_EVENTTYPE_GUBCHANGED )
-   {
-      assert( SCIPisEQ(scip, SCIPeventGetNewbound(event), 0.0) );
-      assert( SCIPisEQ(scip, SCIPeventGetOldbound(event), 1.0) );
+      for (i = 0; i < permlen; ++i)
+      {
+         SCIP_CALL( displayCycleOfSymmetry(scip, perm, symtype, i, covered, npermvars, propdata->permvars) );
+      }
 
-      SCIPdebugMsg(scip, "Mark variable <%s> as globally fixed to 0.\n", SCIPvarGetName(var));
-      assert( ! propdata->bg0[varidx] );
-      propdata->bg0[varidx] = TRUE;
-      propdata->bg0list[propdata->nbg0++] = varidx;
-      assert( propdata->nbg0 <= propdata->npermvars );
+      for (i = 0; i < permlen; ++i)
+         covered[i] = FALSE;
    }
 
-   if ( SCIPeventGetType(event) == SCIP_EVENTTYPE_GLBCHANGED )
-   {
-      assert( SCIPisEQ(scip, SCIPeventGetNewbound(event), 1.0) );
-      assert( SCIPisEQ(scip, SCIPeventGetOldbound(event), 0.0) );
+   SCIPfreeBufferArray(scip, &covered);
 
-      SCIPdebugMsg(scip, "Mark variable <%s> as globally fixed to 1.\n", SCIPvarGetName(var));
-      assert( ! propdata->bg1[varidx] );
-      propdata->bg1[varidx] = TRUE;
-      propdata->bg1list[propdata->nbg1++] = varidx;
-      assert( propdata->nbg1 <= propdata->npermvars );
+   return SCIP_OKAY;
+}
+
+/** displays symmetry information taking components into account */
+static
+SCIP_RETCODE displaySymmetriesWithComponents(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SCIP_PROPDATA*        propdata            /**< propagator data */
+   )
+{
+   SCIP_Bool* covered;
+   SYM_SYMTYPE symtype;
+   int* perm;
+   int comppermlen;
+   int permlen;
+   int npermvars;
+   int i;
+   int p;
+   int c;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( propdata->nperms > 0 );
+   assert( propdata->permvars != NULL );
+   assert( propdata->npermvars > 0 );
+   assert( propdata->ncomponents > 0 );
+
+   symtype = (SYM_SYMTYPE) propdata->symtype;
+   npermvars = propdata->npermvars;
+   permlen = symtype == SYM_SYMTYPE_PERM ? npermvars : 2 * npermvars;
+
+   SCIP_CALL( SCIPallocClearBufferArray(scip, &covered, permlen) );
+
+   if ( symtype == SYM_SYMTYPE_PERM )
+      SCIPinfoMessage(scip, NULL, "   Symmetries of different components are displayed as permutations.\n\n");
+   else
+      SCIPinfoMessage(scip, NULL, "   Symmetries of different components are displayed as permutations,\n"
+      "   or signed permutations (allowing translations) if the component has signed permutations.\n\n");
+   for (c = 0; c < propdata->ncomponents; ++c)
+   {
+      int cnt;
+
+      SCIPinfoMessage(scip, NULL, "Display symmetries of component %d%s.\n", c,
+         propdata->componenthassignedperm[c] ? " as signed permutations" : "");
+
+      comppermlen = propdata->componenthassignedperm[c] ? 2 * npermvars : npermvars;
+
+      for (p = propdata->componentbegins[c], cnt = 0; p < propdata->componentbegins[c + 1]; ++p, ++cnt)
+      {
+         SCIPinfoMessage(scip, NULL, "Permutation %d:\n", cnt);
+         perm = propdata->perms[propdata->components[p]];
+
+         for (i = 0; i < comppermlen; ++i)
+         {
+            SCIP_CALL( displayCycleOfSymmetry(scip, perm, symtype, i, covered, npermvars, propdata->permvars) );
+         }
+
+         for (i = 0; i < comppermlen; ++i)
+            covered[i] = FALSE;
+      }
    }
+
+   SCIPfreeBufferArray(scip, &covered);
+
+   return SCIP_OKAY;
+}
+
+/*
+ * Methods for printing symmetry information
+ */
+
+/** prints header of symmetry information to terminal */
+static
+SCIP_RETCODE printSyminfoHeader(
+   SCIP*                 scip                /**< SCIP pointer */
+   )
+{
+   assert( scip != NULL );
+
+   SCIPinfoMessage(scip, NULL, "### SYMMETRY INFORMATION ###\n");
+
+   return SCIP_OKAY;
+}
+
+/** prints footer of symmetry information to terminal */
+static
+SCIP_RETCODE printSyminfoFooter(
+   SCIP*                 scip                /**< SCIP pointer */
+   )
+{
+   assert( scip != NULL );
+
+   SCIPinfoMessage(scip, NULL, "### END SYMMETRY INFORMATION ###\n");
+
+   return SCIP_OKAY;
+}
+
+/** prints general information about symmetry component to terminal */
+static
+SCIP_RETCODE printSyminfoComponentHeader(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   int                   cidx                /**< index of component */
+   )
+{
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( 0 <= cidx && cidx < propdata->ncomponents );
+
+   SCIPinfoMessage(scip, NULL, "%sSymmetry information component %d\n", cidx == 0 ? "" : "\n", cidx);
+   SCIPinfoMessage(scip, NULL, "  number of generators:\t\t%d\n",
+      propdata->componentbegins[cidx + 1] - propdata->componentbegins[cidx]);
+
+   return SCIP_OKAY;
+}
+
+/** prints general information about symmetry component to terminal */
+static
+SCIP_RETCODE printSyminfoGroupAction(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SCIP_Bool             isorbitope,         /**< whether group action is orbitopal */
+   SCIP_Bool             isdoublelex,        /**< whether group action id doublelex */
+   int                   nrows,              /**< number of rows for matrix actions */
+   int                   ncols,              /**< number of columns for matrix actions */
+   int                   nrowmatrices,       /**< number of row matrices (for doublelex) */
+   int                   ncolmatrices,       /**< number of column matrices (for doublelex) */
+   int*                  rowsbegin,          /**< array to indicate length of row matrices (for doublelex) */
+   int*                  colsbegin           /**< array to indicate length of column matrices (for doublelex) */
+   )
+{
+   assert( scip != NULL );
+   assert( isorbitope || rowsbegin != NULL );
+   assert( isorbitope || colsbegin != NULL );
+
+   SCIPinfoMessage(scip, NULL, "  Group action:\t\t\t");
+   if ( isorbitope )
+      SCIPinfoMessage(scip, NULL, "column action on %d x %d matrix\n", nrows, ncols);
+   else if ( isdoublelex )
+   {
+      int i;
+
+      SCIPinfoMessage(scip, NULL, "row and column action on %d x %d matrix\n", nrows, ncols);
+      SCIPinfoMessage(scip, NULL, "  number of row blocks:\t\t%d (blocks of length %d", nrowmatrices,
+         rowsbegin[1] - rowsbegin[0]);
+      for (i = 1; i < nrowmatrices; ++i)
+         SCIPinfoMessage(scip, NULL, ", %d", rowsbegin[i + 1] - rowsbegin[i]);
+      SCIPinfoMessage(scip, NULL, ")\n");
+      SCIPinfoMessage(scip, NULL, "  number of column blocks:\t%d (blocks of length %d", ncolmatrices,
+         colsbegin[1] - colsbegin[0]);
+      for (i = 1; i < ncolmatrices; ++i)
+         SCIPinfoMessage(scip, NULL, ", %d", colsbegin[i + 1] - colsbegin[i]);
+      SCIPinfoMessage(scip, NULL, ")\n");
+   }
+   else
+      SCIPinfoMessage(scip, NULL, "unknown\n");
 
    return SCIP_OKAY;
 }
 
 
+/** ensures that movedpermvarscounts is initialized */
+static
+SCIP_RETCODE ensureSymmetryMovedPermvarsCountsComputed(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata            /**< propagator data */
+   )
+{
+   int v;
+   int p;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+
+   /* symmetries must have been determined */
+   assert( propdata->nperms >= 0 );
+
+   /* stop if already computed */
+   if ( propdata->nmovedpermvars >= 0 )
+      return SCIP_OKAY;
+   assert( propdata->nmovedpermvars == -1 );
+
+   propdata->nmovedpermvars = 0;
+   propdata->nmovedbinpermvars = 0;
+   propdata->nmovedintpermvars = 0;
+   propdata->nmovedcontpermvars = 0;
+
+   for (v = 0; v < propdata->npermvars; ++v)
+   {
+      for (p = 0; p < propdata->nperms; ++p)
+      {
+         if ( propdata->perms[p][v] != v )
+         {
+            ++propdata->nmovedpermvars;
+
+            switch ( SCIPgetSymInferredVarType(propdata->permvars[v]) )
+            {
+            case SCIP_VARTYPE_BINARY:
+               ++propdata->nmovedbinpermvars;
+               break;
+            case SCIP_VARTYPE_INTEGER:
+               ++propdata->nmovedintpermvars;
+               break;
+            case SCIP_VARTYPE_CONTINUOUS:
+               ++propdata->nmovedcontpermvars;
+               break;
+            default:
+               SCIPerrorMessage("unknown variable type\n");
+               return SCIP_INVALIDDATA;
+            } /*lint !e788*/
+            break;
+         }
+      }
+   }
+
+   return SCIP_OKAY;
+}
 
 
 /*
@@ -449,11 +743,14 @@ struct SCIP_TableData
 };
 
 
-/** output method of orbital fixing propagator statistics table to output file stream 'file' */
+/** output method of symmetry propagator statistics table to output file stream 'file' */
 static
-SCIP_DECL_TABLEOUTPUT(tableOutputOrbitalfixing)
+SCIP_DECL_TABLEOUTPUT(tableOutputSymmetry)
 {
    SCIP_TABLEDATA* tabledata;
+   int nred;
+   int ncutoff;
+   SCIP_Real time;
 
    assert( scip != NULL );
    assert( table != NULL );
@@ -462,20 +759,107 @@ SCIP_DECL_TABLEOUTPUT(tableOutputOrbitalfixing)
    assert( tabledata != NULL );
    assert( tabledata->propdata != NULL );
 
+   /* print information only if symmetries are present */
    if ( tabledata->propdata->nperms > 0 )
    {
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "Orbital fixing     :\n");
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "  vars fixed to 0  :%11d\n", tabledata->propdata->nfixedzero);
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "  vars fixed to 1  :%11d\n", tabledata->propdata->nfixedone);
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "Symmetry           :\n");
+      SCIP_CALL( ensureSymmetryMovedPermvarsCountsComputed(scip, tabledata->propdata) );
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "  #affected vars   : %10d (%d bin, %d int, %d cont)\n",
+         tabledata->propdata->nmovedpermvars, tabledata->propdata->nmovedbinpermvars,
+         tabledata->propdata->nmovedintpermvars, tabledata->propdata->nmovedcontpermvars) ;
+      if ( tabledata->propdata->orbitopalreddata )
+      {
+         SCIP_CALL( SCIPorbitopalReductionGetStatistics(scip, tabledata->propdata->orbitopalreddata, &nred, &ncutoff) );
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "  orbitopal red.   : %10d reductions applied,"
+            " %10d cutoffs\n", nred, ncutoff);
+      }
+      if ( tabledata->propdata->orbitalreddata )
+      {
+         SCIP_CALL( SCIPorbitalReductionGetStatistics(scip, tabledata->propdata->orbitalreddata, &nred, &ncutoff) );
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "  orbital reduction: %10d reductions applied,"
+            " %10d cutoffs\n", nred, ncutoff);
+      }
+      if ( tabledata->propdata->lexreddata )
+      {
+         SCIP_CALL( SCIPlexicographicReductionGetStatistics(scip, tabledata->propdata->lexreddata, &nred, &ncutoff) );
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "  lexicographic red: %10d reductions applied,"
+            " %10d cutoffs\n", nred, ncutoff);
+      }
+      if ( tabledata->propdata->shadowtreeeventhdlr )
+      {
+         time = SCIPgetShadowTreeEventHandlerExecutionTime(scip, tabledata->propdata->shadowtreeeventhdlr);
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, file, "  shadow tree time : %10.2f s\n", time);
+      }
    }
 
    return SCIP_OKAY;
 }
 
 
+static
+SCIP_DECL_TABLECOLLECT(tableCollectSymmetry)
+{
+   SCIP_TABLEDATA* tabledata;
+   int nred;
+   int ncutoff;
+
+   assert(scip != NULL);
+   assert(table != NULL);
+
+   tabledata = SCIPtableGetData(table);
+   assert(tabledata != NULL);
+   assert(datatree != NULL);
+
+   /* Create a subtree for symmetry statistics */
+   SCIP_DATATREE* symmetry_stats;
+   SCIP_CALL( SCIPcreateDatatreeInTree(scip, datatree, &symmetry_stats, "plugins", -1) );
+
+   /* Collect orbitopal reduction statistics */
+   if( tabledata->propdata->orbitopalreddata )
+   {
+      SCIP_DATATREE* orbitopal_red;
+      SCIP_CALL( SCIPcreateDatatreeInTree(scip, symmetry_stats, &orbitopal_red, "orbitopalreduction", 2) );
+
+      SCIP_CALL( SCIPorbitopalReductionGetStatistics(scip, tabledata->propdata->orbitopalreddata, &nred, &ncutoff) );
+      SCIP_CALL( SCIPinsertDatatreeInt(scip, orbitopal_red, "nreductionsapplied", nred) );
+      SCIP_CALL( SCIPinsertDatatreeInt(scip, orbitopal_red, "ncutoffs", ncutoff) );
+   }
+
+   /* Collect orbital reduction statistics */
+   if( tabledata->propdata->orbitalreddata )
+   {
+      SCIP_DATATREE* orbital_red;
+      SCIP_CALL( SCIPcreateDatatreeInTree(scip, symmetry_stats, &orbital_red, "orbital_reduction", 2) );
+
+      SCIP_CALL( SCIPorbitalReductionGetStatistics(scip, tabledata->propdata->orbitalreddata, &nred, &ncutoff) );
+      SCIP_CALL( SCIPinsertDatatreeInt(scip, orbital_red, "nreductionsapplied", nred) );
+      SCIP_CALL( SCIPinsertDatatreeInt(scip, orbital_red, "ncutoffs", ncutoff) );
+   }
+
+   /* Collect lexicographic reduction statistics */
+   if( tabledata->propdata->lexreddata )
+   {
+      SCIP_DATATREE* lex_red;
+      SCIP_CALL( SCIPcreateDatatreeInTree(scip, symmetry_stats, &lex_red, "lexicographicreduction", 2) );
+
+      SCIP_CALL( SCIPlexicographicReductionGetStatistics(scip, tabledata->propdata->lexreddata, &nred, &ncutoff) );
+      SCIP_CALL( SCIPinsertDatatreeInt(scip, lex_red, "nreductionsapplied", nred) );
+      SCIP_CALL( SCIPinsertDatatreeInt(scip, lex_red, "ncutoffs", ncutoff) );
+   }
+
+   /* Collect shadow tree event handler execution time */
+   if( tabledata->propdata->shadowtreeeventhdlr )
+   {
+      SCIP_Real time = SCIPgetShadowTreeEventHandlerExecutionTime(scip, tabledata->propdata->shadowtreeeventhdlr);
+      SCIP_CALL( SCIPinsertDatatreeReal(scip, datatree, "shadowtreeexecutiontime", time) );
+   }
+
+   return SCIP_OKAY;
+}
+
 /** destructor of statistics table to free user data (called when SCIP is exiting) */
 static
-SCIP_DECL_TABLEFREE(tableFreeOrbitalfixing)
+SCIP_DECL_TABLEFREE(tableFreeSymmetry)
 {
    SCIP_TABLEDATA* tabledata;
    tabledata = SCIPtableGetData(table);
@@ -492,71 +876,6 @@ SCIP_DECL_TABLEFREE(tableFreeOrbitalfixing)
  * local data structures
  */
 
-/** gets the key of the given element */
-static
-SCIP_DECL_HASHGETKEY(SYMhashGetKeyVartype)
-{  /*lint --e{715}*/
-   return elem;
-}
-
-/** returns TRUE iff both keys are equal
- *
- *  Compare the types of two variables according to objective, lower and upper bound, variable type, and column sparsity.
- */
-static
-SCIP_DECL_HASHKEYEQ(SYMhashKeyEQVartype)
-{
-   SCIP* scip;
-   SYM_VARTYPE* k1;
-   SYM_VARTYPE* k2;
-
-   scip = (SCIP*) userptr;
-   k1 = (SYM_VARTYPE*) key1;
-   k2 = (SYM_VARTYPE*) key2;
-
-   /* first check objective coefficients */
-   if ( ! SCIPisEQ(scip, k1->obj, k2->obj) )
-      return FALSE;
-
-   /* if still undecided, take lower bound */
-   if ( ! SCIPisEQ(scip, k1->lb, k2->lb) )
-      return FALSE;
-
-   /* if still undecided, take upper bound */
-   if ( ! SCIPisEQ(scip, k1->ub, k2->ub) )
-      return FALSE;
-
-   /* if still undecided, take variable type */
-   if ( k1->type != k2->type )
-      return FALSE;
-
-   /* if still undecided, take number of conss var is contained in */
-   if ( k1->nconss != k2->nconss )
-      return FALSE;
-
-   return TRUE;
-}
-
-/** returns the hash value of the key */
-static
-SCIP_DECL_HASHKEYVAL(SYMhashKeyValVartype)
-{  /*lint --e{715}*/
-   SYM_VARTYPE* k;
-
-   k = (SYM_VARTYPE*) key;
-
-   return SCIPhashFour(SCIPrealHashCode(k->obj), SCIPrealHashCode(k->lb), SCIPrealHashCode((double) k->nconss), SCIPrealHashCode(k->ub));
-}
-
-/** data structure to store arrays used for sorting rhs types */
-struct SYM_Sortrhstype
-{
-   SCIP_Real*            vals;               /**< array of values */
-   SYM_RHSSENSE*         senses;             /**< array of senses of rhs */
-   int                   nrhscoef;           /**< size of arrays (for debugging) */
-};
-typedef struct SYM_Sortrhstype SYM_SORTRHSTYPE;
-
 /** data structure to store arrays used for sorting colored component types */
 struct SYM_Sortgraphcompvars
 {
@@ -564,67 +883,6 @@ struct SYM_Sortgraphcompvars
    int*                  colors;             /**< array of colors */
 };
 typedef struct SYM_Sortgraphcompvars SYM_SORTGRAPHCOMPVARS;
-
-/** sorts rhs types - first by sense, then by value
- *
- *  Due to numerical issues, we first sort by sense, then by value.
- *
- *  result:
- *    < 0: ind1 comes before (is better than) ind2
- *    = 0: both indices have the same value
- *    > 0: ind2 comes after (is worse than) ind2
- */
-static
-SCIP_DECL_SORTINDCOMP(SYMsortRhsTypes)
-{
-   SYM_SORTRHSTYPE* data;
-   SCIP_Real diffvals;
-
-   data = (SYM_SORTRHSTYPE*) dataptr;
-   assert( 0 <= ind1 && ind1 < data->nrhscoef );
-   assert( 0 <= ind2 && ind2 < data->nrhscoef );
-
-   /* first sort by senses */
-   if ( data->senses[ind1] < data->senses[ind2] )
-      return -1;
-   else if ( data->senses[ind1] > data->senses[ind2] )
-      return 1;
-
-   /* senses are equal, use values */
-   diffvals = data->vals[ind1] - data->vals[ind2];
-
-   if ( diffvals < 0.0 )
-      return -1;
-   else if ( diffvals > 0.0 )
-      return 1;
-
-   return 0;
-}
-
-/** sorts matrix coefficients
- *
- *  result:
- *    < 0: ind1 comes before (is better than) ind2
- *    = 0: both indices have the same value
- *    > 0: ind2 comes after (is worse than) ind2
- */
-static
-SCIP_DECL_SORTINDCOMP(SYMsortMatCoef)
-{
-   SCIP_Real diffvals;
-   SCIP_Real* vals;
-
-   vals = (SCIP_Real*) dataptr;
-   diffvals = vals[ind1] - vals[ind2];
-
-   if ( diffvals < 0.0 )
-      return -1;
-   else if ( diffvals > 0.0 )
-      return 1;
-
-   return 0;
-}
-
 
 /** sorts variable indices according to their corresponding component in the graph
  *
@@ -655,7 +913,120 @@ SCIP_DECL_SORTINDCOMP(SYMsortGraphCompVars)
    return 0;
 }
 
+/** compares two symmetry detection graphs
+ *
+ *  Graphs are compared by their number of consnodes, then their constypes, then by their lhs,
+ *  then by their rhs, then by their total number of nodes, then by the number of operator nodes,
+ *  then by their number of value nodes, and then by their number of edges.
+ *
+ *  result:
+ *    < 0: ind1 comes before (is better than) ind2
+ *    = 0: both indices have the same value
+ *    > 0: ind2 comes after (is worse than) ind2
+ */
+static
+int compareSymgraphs(
+   SCIP*                 scip,               /**< SCIP pointer (or NULL) */
+   SYM_GRAPH*            G1,                 /**< first graph in comparison */
+   SYM_GRAPH*            G2                  /**< second graph in comparison */
+   )
+{
+   int c;
+   int perm1;
+   int perm2;
 
+   /* compare the number of constraint nodes */
+   if ( G1->nconsnodes < G2->nconsnodes )
+      return -1;
+   if ( G1->nconsnodes > G2->nconsnodes )
+      return 1;
+
+   /* compare the constraint nodes of the two graphs */
+   for (c = 0; c < G1->nconsnodes; ++c)
+   {
+      perm1 = G1->consnodeperm[c];
+      perm2 = G2->consnodeperm[c];
+
+      if ( SCIPconsGetHdlr(G1->conss[perm1]) < SCIPconsGetHdlr(G2->conss[perm2]) )
+         return -1;
+      if ( SCIPconsGetHdlr(G1->conss[perm1]) > SCIPconsGetHdlr(G2->conss[perm2]) )
+         return 1;
+
+      /* compare using SCIP functions when SCIP is available */
+      if ( scip != NULL )
+      {
+         if ( SCIPisLT(scip, G1->lhs[perm1], G2->lhs[perm2]) )
+            return -1;
+         if ( SCIPisGT(scip, G1->lhs[perm1], G2->lhs[perm2]) )
+            return 1;
+
+         if ( SCIPisLT(scip, G1->rhs[perm1], G2->rhs[perm2]) )
+            return -1;
+         if ( SCIPisGT(scip, G1->rhs[perm1], G2->rhs[perm2]) )
+            return 1;
+      }
+      else
+      {
+         if ( G1->lhs[perm1] < G2->lhs[perm2] )
+            return -1;
+         if ( G1->lhs[perm1] > G2->lhs[perm2] )
+            return 1;
+
+         if ( G1->rhs[perm1] < G2->rhs[perm2] )
+            return -1;
+         if ( G1->rhs[perm1] > G2->rhs[perm2] )
+            return 1;
+      }
+   }
+
+   /* compare number of remaining node types */
+   if ( G1->nnodes < G2->nnodes )
+      return -1;
+   if ( G1->nnodes > G2->nnodes )
+      return 1;
+
+   if ( G1->nopnodes < G2->nopnodes )
+      return -1;
+   if ( G1->nopnodes > G2->nopnodes )
+      return 1;
+
+   if ( G1->nvalnodes < G2->nvalnodes )
+      return -1;
+   if ( G1->nvalnodes > G2->nvalnodes )
+      return 1;
+
+   if ( G1->nedges < G2->nedges )
+      return -1;
+   if ( G1->nedges > G2->nedges )
+      return 1;
+
+   return 0;
+}
+
+/** sorts symmetry detection graphs
+ *
+ *  Graphs are sorted by their number of consnodes, then their constypes, then by their lhs,
+ *  then by their rhs, then by their total number of nodes, then by the number of operator nodes,
+ *  then by their number of value nodes, and then by their number of edges.
+ *
+ *  result:
+ *    < 0: ind1 comes before (is better than) ind2
+ *    = 0: both indices have the same value
+ *    > 0: ind2 comes after (is worse than) ind2
+ */
+static
+SCIP_DECL_SORTINDCOMP(SYMsortSymgraphs)
+{
+   SYM_GRAPH** data;
+   SYM_GRAPH* G1;
+   SYM_GRAPH* G2;
+
+   data = (SYM_GRAPH**) dataptr;
+   G1 = data[ind1];
+   G2 = data[ind2];
+
+   return compareSymgraphs(NULL, G1, G2);
+}
 
 /*
  * Local methods
@@ -669,24 +1040,19 @@ SCIP_Bool checkSymmetryDataFree(
    )
 {
    assert( propdata->permvarmap == NULL );
-   assert( propdata->permvarsevents == NULL );
-   assert( propdata->bg0list == NULL );
-   assert( propdata->bg0 == NULL );
-   assert( propdata->bg1list == NULL );
-   assert( propdata->bg1 == NULL );
-   assert( propdata->nbg0 == 0 );
-   assert( propdata->nbg1 == 0 );
    assert( propdata->genorbconss == NULL );
    assert( propdata->genlinconss == NULL );
+   assert( propdata->ngenlinconss == 0 );
+   assert( propdata->ngenorbconss == 0 );
+   assert( propdata->genorbconsssize == 0 );
+   assert( propdata->genlinconsssize == 0 );
    assert( propdata->sstconss == NULL );
    assert( propdata->leaders == NULL );
 
+   assert( propdata->permvardomaincenter == NULL );
    assert( propdata->permvars == NULL );
-   assert( propdata->permvarsobj == NULL );
-   assert( propdata->inactiveperms == NULL );
    assert( propdata->perms == NULL );
    assert( propdata->permstrans == NULL );
-   assert( propdata->nonbinpermvarcaptured == NULL );
    assert( propdata->npermvars == 0 );
    assert( propdata->nbinpermvars == 0 );
    assert( propdata->nperms == -1 || propdata->nperms == 0 );
@@ -694,12 +1060,13 @@ SCIP_Bool checkSymmetryDataFree(
    assert( propdata->nmovedpermvars == -1 );
    assert( propdata->nmovedbinpermvars == 0 );
    assert( propdata->nmovedintpermvars == 0 );
-   assert( propdata->nmovedimplintpermvars == 0 );
    assert( propdata->nmovedcontpermvars == 0 );
    assert( propdata->nmovedvars == -1 );
    assert( propdata->binvaraffected == FALSE );
    assert( propdata->isnonlinvar == NULL );
+   assert( propdata->isproperperm == NULL );
 
+   assert( propdata->componenthassignedperm == NULL );
    assert( propdata->componentblocked == NULL );
    assert( propdata->componentbegins == NULL );
    assert( propdata->components == NULL );
@@ -711,86 +1078,29 @@ SCIP_Bool checkSymmetryDataFree(
 #endif
 
 
-/** checks whether a variable has a type compatible with the leader vartype */
+/** resets symmetry handling propagators that depend on the branch-and-bound tree structure */
 static
-SCIP_Bool isLeadervartypeCompatible(
-   SCIP_VAR*             var,                /**< variable to check */
-   int                   leadervartype       /**< bit set encoding possible leader variable types */
-   )
-{
-   SCIP_VARTYPE vartype;
-   unsigned int vartypeencoding;
-
-   assert( var != NULL );
-   assert( leadervartype >= 0 );
-   assert( leadervartype <= 15 );
-
-   vartype = SCIPvarGetType(var);
-
-   if ( vartype == SCIP_VARTYPE_BINARY )
-      vartypeencoding = 1;
-   else if ( vartype == SCIP_VARTYPE_INTEGER )
-      vartypeencoding = 2;
-   else if ( vartype == SCIP_VARTYPE_IMPLINT )
-      vartypeencoding = 4;
-   else
-      vartypeencoding = 8;
-
-   return (SCIP_Bool) (vartypeencoding & (unsigned) leadervartype);
-}
-
-
-/** returns whether a recomputation of symmetries is required */
-static
-SCIP_Bool isSymmetryRecomputationRequired(
+SCIP_RETCODE resetDynamicSymmetryHandling(
    SCIP*                 scip,               /**< SCIP pointer */
    SCIP_PROPDATA*        propdata            /**< propagator data */
    )
-{ /*lint --e{641}*/
+{
    assert( scip != NULL );
    assert( propdata != NULL );
 
-   if ( propdata->recomputerestart == SCIP_RECOMPUTESYM_NEVER )
-      return FALSE;
-
-   /* we do not need to recompute symmetries if no restart has occured */
-   if ( SCIPgetNRuns(scip) == propdata->lastrestart || propdata->lastrestart == 0 || SCIPgetNRuns(scip) == 1 )
-      return FALSE;
-
-   if ( propdata->recomputerestart == SCIP_RECOMPUTESYM_ALWAYS )
-      return TRUE;
-
-   /* recompute symmetries if OF found a reduction */
-   assert( propdata->recomputerestart == SCIP_RECOMPUTESYM_OFFOUNDRED );
-   if ( propdata->offoundreduction )
-      return TRUE;
-
-   return FALSE;
-}
-
-
-/** sets in propdata which symmetry handling methods are active */
-static
-SCIP_RETCODE setSymmetryMethodEnabledValues(
-   SCIP_PROPDATA*        propdata            /**< propagator data */
-   )
-{
-   assert( propdata != NULL );
-
-   if ( ISSYMRETOPESACTIVE(propdata->usesymmetry) )
-      propdata->symconsenabled = TRUE;
-   else
-      propdata->symconsenabled = FALSE;
-
-   if ( ISORBITALFIXINGACTIVE(propdata->usesymmetry) )
-      propdata->ofenabled = TRUE;
-   else
-      propdata->ofenabled = FALSE;
-
-   if ( ISSSTACTIVE(propdata->usesymmetry) )
-      propdata->sstenabled = TRUE;
-   else
-      propdata->sstenabled = FALSE;
+   /* propagators managed by a different file */
+   if ( propdata->orbitalreddata != NULL )
+   {
+      SCIP_CALL( SCIPorbitalReductionReset(scip, propdata->orbitalreddata) );
+   }
+   if ( propdata->orbitopalreddata != NULL )
+   {
+      SCIP_CALL( SCIPorbitopalReductionReset(scip, propdata->orbitopalreddata) );
+   }
+   if ( propdata->lexreddata != NULL )
+   {
+      SCIP_CALL( SCIPlexicographicReductionReset(scip, propdata->lexreddata) );
+   }
 
    return SCIP_OKAY;
 }
@@ -808,82 +1118,19 @@ SCIP_RETCODE freeSymmetryData(
    assert( scip != NULL );
    assert( propdata != NULL );
 
+   SCIP_CALL( resetDynamicSymmetryHandling(scip, propdata) );
+
    if ( propdata->permvarmap != NULL )
    {
       SCIPhashmapFree(&propdata->permvarmap);
    }
 
-   /* drop events */
-   if ( propdata->permvarsevents != NULL )
+   /* release all variables contained in permvars array */
+   for (i = 0; i < propdata->npermvars; ++i)
    {
-      assert( propdata->permvars != NULL );
-      assert( propdata->npermvars > 0 );
-
-      for (i = 0; i < propdata->npermvars; ++i)
-      {
-         if ( SCIPvarGetType(propdata->permvars[i]) == SCIP_VARTYPE_BINARY )
-         {
-            /* If symmetry is computed before presolving, it might happen that some variables are turned into binary
-             * variables, for which no event has been catched. Since there currently is no way of checking whether a var
-             * event has been caught for a particular variable, we use the stored eventfilter positions. */
-            if ( propdata->permvarsevents[i] >= 0 )
-            {
-               SCIP_CALL( SCIPdropVarEvent(scip, propdata->permvars[i], SCIP_EVENTTYPE_GLBCHANGED | SCIP_EVENTTYPE_GUBCHANGED,
-                     propdata->eventhdlr, (SCIP_EVENTDATA*) propdata, propdata->permvarsevents[i]) );
-            }
-         }
-      }
-      SCIPfreeBlockMemoryArray(scip, &propdata->permvarsevents, propdata->npermvars);
+      assert( propdata->permvars[i] != NULL );
+      SCIP_CALL( SCIPreleaseVar(scip, &propdata->permvars[i]) );
    }
-
-   /* release variables */
-   if ( propdata->nonbinpermvarcaptured != NULL )
-   {
-      int cnt;
-
-      /* memory should have been allocated only if the leader type is not binary */
-      assert( propdata->sstenabled && propdata->sstleadervartype != (int) SCIP_SSTTYPE_BINARY );
-
-      for (i = propdata->nbinpermvars, cnt = 0; i < propdata->npermvars; ++i, ++cnt)
-      {
-         /* release captured non-binary variables
-          * (cannot use isLeadervartypeCompatible(), because vartype may have changed in between)
-          */
-         if ( propdata->nonbinpermvarcaptured[cnt] )
-         {
-            SCIP_CALL( SCIPreleaseVar(scip, &propdata->permvars[i]) );
-         }
-      }
-      SCIPfreeBlockMemoryArray(scip, &propdata->nonbinpermvarcaptured, propdata->npermvars - propdata->nbinpermvars);
-      propdata->nonbinpermvarcaptured = NULL;
-   }
-
-   if ( propdata->binvaraffected )
-   {
-      for (i = 0; i < propdata->nbinpermvars; ++i)
-      {
-         SCIP_CALL( SCIPreleaseVar(scip, &propdata->permvars[i]) );
-      }
-   }
-
-   /* free lists for orbitopal fixing */
-   if ( propdata->bg0list != NULL )
-   {
-      assert( propdata->bg0 != NULL );
-      assert( propdata->bg1list != NULL );
-      assert( propdata->bg1 != NULL );
-
-      SCIPfreeBlockMemoryArray(scip, &propdata->bg0list, propdata->npermvars);
-      SCIPfreeBlockMemoryArray(scip, &propdata->bg0, propdata->npermvars);
-      SCIPfreeBlockMemoryArray(scip, &propdata->bg1list, propdata->npermvars);
-      SCIPfreeBlockMemoryArray(scip, &propdata->bg1, propdata->npermvars);
-
-      propdata->nbg0 = 0;
-      propdata->nbg1 = 0;
-   }
-
-   /* other data */
-   SCIPfreeBlockMemoryArrayNull(scip, &propdata->inactiveperms, propdata->nperms);
 
    /* free permstrans matrix*/
    if ( propdata->permstrans != NULL )
@@ -903,19 +1150,17 @@ SCIP_RETCODE freeSymmetryData(
    /* free data of added orbitope/orbisack/symresack constraints */
    if ( propdata->genorbconss != NULL )
    {
-      assert( propdata->ngenorbconss + propdata->ngenlinconss > 0
-         || (ISORBITALFIXINGACTIVE(propdata->usesymmetry) && propdata->norbitopes == 0) );
-
       /* release constraints */
-      for (i = 0; i < propdata->ngenorbconss; ++i)
+      while ( propdata->ngenorbconss > 0 )
       {
-         assert( propdata->genorbconss[i] != NULL );
-         SCIP_CALL( SCIPreleaseCons(scip, &propdata->genorbconss[i]) );
+         assert( propdata->genorbconss[propdata->ngenorbconss - 1] != NULL );
+         SCIP_CALL( SCIPreleaseCons(scip, &propdata->genorbconss[--propdata->ngenorbconss]) );
       }
+      assert( propdata->ngenorbconss == 0 );
 
       /* free pointers to symmetry group and binary variables */
-      SCIPfreeBlockMemoryArray(scip, &propdata->genorbconss, propdata->nperms);
-      propdata->ngenorbconss = 0;
+      SCIPfreeBlockMemoryArray(scip, &propdata->genorbconss, propdata->genorbconsssize);
+      propdata->genorbconsssize = 0;
    }
 
    /* free data of added constraints */
@@ -970,6 +1215,7 @@ SCIP_RETCODE freeSymmetryData(
       assert( propdata->componentbegins != NULL );
       assert( propdata->components != NULL );
 
+      SCIPfreeBlockMemoryArray(scip, &propdata->componenthassignedperm, propdata->ncomponents);
       SCIPfreeBlockMemoryArray(scip, &propdata->componentblocked, propdata->ncomponents);
       SCIPfreeBlockMemoryArray(scip, &propdata->vartocomponent, propdata->npermvars);
       SCIPfreeBlockMemoryArray(scip, &propdata->componentbegins, propdata->ncomponents + 1);
@@ -982,34 +1228,36 @@ SCIP_RETCODE freeSymmetryData(
    /* free main symmetry data */
    if ( propdata->nperms > 0 )
    {
+      int permlen;
+
       assert( propdata->permvars != NULL );
 
-      SCIPfreeBlockMemoryArray(scip, &propdata->permvars, propdata->npermvars);
+      if ( (SYM_SYMTYPE) propdata->symtype == SYM_SYMTYPE_SIGNPERM )
+         permlen = 2 * propdata->npermvars;
+      else
+         permlen = propdata->npermvars;
 
-      /* if orbital fixing runs exclusively, propdata->perms was already freed in determineSymmetry() */
+      SCIPfreeBlockMemoryArray(scip, &propdata->permvars, propdata->npermvars);
+      SCIPfreeBlockMemoryArray(scip, &propdata->permvardomaincenter, propdata->npermvars);
+
       if ( propdata->perms != NULL )
       {
          for (i = 0; i < propdata->nperms; ++i)
          {
-            SCIPfreeBlockMemoryArray(scip, &propdata->perms[i], propdata->npermvars);
+            SCIPfreeBlockMemoryArray(scip, &propdata->perms[i], permlen);
          }
          SCIPfreeBlockMemoryArray(scip, &propdata->perms, propdata->nmaxperms);
       }
 
-#ifndef NDEBUG
-      SCIPfreeBlockMemoryArrayNull(scip, &propdata->permvarsobj, propdata->npermvars);
-#endif
-
       SCIPfreeBlockMemoryArrayNull(scip, &propdata->isnonlinvar, propdata->npermvars);
+      SCIPfreeBlockMemoryArrayNull(scip, &propdata->isproperperm, propdata->nperms);
 
       propdata->npermvars = 0;
       propdata->nbinpermvars = 0;
-      propdata->nperms = -1;
       propdata->nmaxperms = 0;
       propdata->nmovedpermvars = -1;
       propdata->nmovedbinpermvars = 0;
       propdata->nmovedintpermvars = 0;
-      propdata->nmovedimplintpermvars = 0;
       propdata->nmovedcontpermvars = 0;
       propdata->nmovedvars = -1;
       propdata->log10groupsize = -1.0;
@@ -1027,699 +1275,60 @@ SCIP_RETCODE freeSymmetryData(
 }
 
 
-/** deletes symmetry handling constraints */
+/** makes sure that the constraint array (potentially NULL) of given array size is sufficiently large */
 static
-SCIP_RETCODE delSymConss(
+SCIP_RETCODE ensureDynamicConsArrayAllocatedAndSufficientlyLarge(
    SCIP*                 scip,               /**< SCIP pointer */
-   SCIP_PROPDATA*        propdata            /**< propagator data */
+   SCIP_CONS***          consarrptr,         /**< constraint array pointer */
+   int*                  consarrsizeptr,     /**< constraint array size pointer */
+   int                   consarrsizereq      /**< constraint array size required */
    )
 {
-   int i;
+   int newsize;
 
    assert( scip != NULL );
-   assert( propdata != NULL );
+   assert( consarrptr != NULL );
+   assert( consarrsizeptr != NULL );
+   assert( consarrsizereq > 0 );
+   assert( *consarrsizeptr >= 0 );
+   assert( (*consarrsizeptr == 0) == (*consarrptr == NULL) );
 
-   if ( propdata->ngenorbconss == 0 )
-   {
-      SCIPfreeBlockMemoryArrayNull(scip, &propdata->genorbconss, propdata->nperms);
-   }
-   else
-   {
-      assert( propdata->genorbconss != NULL );
-      assert( propdata->nperms > 0 );
-      assert( propdata->nperms >= propdata->ngenorbconss );
-
-      for (i = 0; i < propdata->ngenorbconss; ++i)
-      {
-         assert( propdata->genorbconss[i] != NULL );
-
-         SCIP_CALL( SCIPdelCons(scip, propdata->genorbconss[i]) );
-         SCIP_CALL( SCIPreleaseCons(scip, &propdata->genorbconss[i]) );
-      }
-
-      SCIPfreeBlockMemoryArray(scip, &propdata->genorbconss, propdata->nperms);
-      propdata->ngenorbconss = 0;
-   }
-
-   /* free Schreier Sims data */
-   if ( propdata->nsstconss > 0 )
-   {
-      for (i = 0; i < propdata->nsstconss; ++i)
-      {
-         assert( propdata->sstconss[i] != NULL );
-
-         SCIP_CALL( SCIPdelCons(scip, propdata->sstconss[i]) );
-         SCIP_CALL( SCIPreleaseCons(scip, &propdata->sstconss[i]) );
-      }
-
-      SCIPfreeBlockMemoryArray(scip, &propdata->sstconss, propdata->maxnsstconss);
-      propdata->nsstconss = 0;
-      propdata->maxnsstconss = 0;
-   }
-
-   if ( propdata->ngenlinconss == 0 )
-   {
-      SCIPfreeBlockMemoryArrayNull(scip, &propdata->genlinconss, propdata->genlinconsssize);
-   }
-   else
-   {
-      assert( propdata->genlinconss != NULL );
-      assert( propdata->nperms > 0 );
-
-      for (i = 0; i < propdata->ngenlinconss; ++i)
-      {
-         assert( propdata->genlinconss[i] != NULL );
-
-         SCIP_CALL( SCIPdelCons(scip, propdata->genlinconss[i]) );
-         SCIP_CALL( SCIPreleaseCons(scip, &propdata->genlinconss[i]) );
-      }
-
-      SCIPfreeBlockMemoryArray(scip, &propdata->genlinconss, propdata->genlinconsssize);
-      propdata->ngenlinconss = 0;
-   }
-
-   /* free pointers to symmetry group and binary variables */
-   assert( propdata->nperms > 0 || propdata->genorbconss == NULL );
-   assert( propdata->nperms >= propdata->ngenorbconss || propdata->genorbconss == NULL );
-   SCIPfreeBlockMemoryArrayNull(scip, &propdata->genorbconss, propdata->nperms);
-   propdata->ngenorbconss = 0;
-   propdata->triedaddconss = FALSE;
-
-   return SCIP_OKAY;
-}
-
-
-/** determines whether variable should be fixed by permutations */
-static
-SCIP_Bool SymmetryFixVar(
-   SYM_SPEC              fixedtype,          /**< bitset of variable types that should be fixed */
-   SCIP_VAR*             var                 /**< variable to be considered */
-   )
-{
-   if ( (fixedtype & SYM_SPEC_INTEGER) && SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER )
-      return TRUE;
-   if ( (fixedtype & SYM_SPEC_BINARY) && SCIPvarGetType(var) == SCIP_VARTYPE_BINARY )
-      return TRUE;
-   if ( (fixedtype & SYM_SPEC_REAL) &&
-      (SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS || SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT) )
-      return TRUE;
-   return FALSE;
-}
-
-
-/** Transforms given variables, scalars, and constant to the corresponding active variables, scalars, and constant.
- *
- *  @note @p constant needs to be initialized!
- */
-static
-SCIP_RETCODE getActiveVariables(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_VAR***           vars,               /**< pointer to vars array to get active variables for */
-   SCIP_Real**           scalars,            /**< pointer to scalars a_1, ..., a_n in linear sum a_1*x_1 + ... + a_n*x_n + c */
-   int*                  nvars,              /**< pointer to number of variables and values in vars and vals array */
-   SCIP_Real*            constant,           /**< pointer to constant c in linear sum a_1*x_1 + ... + a_n*x_n + c */
-   SCIP_Bool             transformed         /**< transformed constraint? */
-   )
-{
-   int requiredsize;
-   int v;
-
-   assert( scip != NULL );
-   assert( vars != NULL );
-   assert( scalars != NULL );
-   assert( *vars != NULL );
-   assert( *scalars != NULL );
-   assert( nvars != NULL );
-   assert( constant != NULL );
-
-   if ( transformed )
-   {
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *nvars, constant, &requiredsize, TRUE) );
-
-      if ( requiredsize > *nvars )
-      {
-         SCIP_CALL( SCIPreallocBufferArray(scip, vars, requiredsize) );
-         SCIP_CALL( SCIPreallocBufferArray(scip, scalars, requiredsize) );
-
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, requiredsize, constant, &requiredsize, TRUE) );
-         assert( requiredsize <= *nvars );
-      }
-   }
-   else
-   {
-      for (v = 0; v < *nvars; ++v)
-      {
-         SCIP_CALL( SCIPvarGetOrigvarSum(&(*vars)[v], &(*scalars)[v], constant) );
-      }
-   }
-   return SCIP_OKAY;
-}
-
-
-/** fills in matrix elements into coefficient arrays */
-static
-SCIP_RETCODE collectCoefficients(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_Bool             doubleequations,    /**< Double equations to positive/negative version? */
-   SCIP_VAR**            linvars,            /**< array of linear variables */
-   SCIP_Real*            linvals,            /**< array of linear coefficients values (or NULL if all linear coefficient values are 1) */
-   int                   nlinvars,           /**< number of linear variables */
-   SCIP_Real             lhs,                /**< left hand side */
-   SCIP_Real             rhs,                /**< right hand side */
-   SCIP_Bool             istransformed,      /**< whether the constraint is transformed */
-   SYM_RHSSENSE          rhssense,           /**< identifier of constraint type */
-   SYM_MATRIXDATA*       matrixdata,         /**< matrix data to be filled in */
-   int*                  nconssforvar        /**< pointer to array to store for each var the number of conss */
-   )
-{
-   SCIP_VAR** vars;
-   SCIP_Real* vals;
-   SCIP_Real constant = 0.0;
-   int nrhscoef;
-   int nmatcoef;
-   int nvars;
-   int j;
-
-   assert( scip != NULL );
-   assert( nlinvars == 0 || linvars != NULL );
-   assert( lhs <= rhs );
-
-   /* do nothing if constraint is empty */
-   if ( nlinvars == 0 )
+   /* array is already sufficiently large */
+   if ( consarrsizereq <= *consarrsizeptr )
       return SCIP_OKAY;
 
-   /* ignore redundant constraints */
-   if ( SCIPisInfinity(scip, -lhs) && SCIPisInfinity(scip, rhs) )
-      return SCIP_OKAY;
+   /* compute new size */
+   newsize = SCIPcalcMemGrowSize(scip, consarrsizereq);
+   assert( newsize > *consarrsizeptr );
 
-   /* duplicate variable and value array */
-   nvars = nlinvars;
-   SCIP_CALL( SCIPduplicateBufferArray(scip, &vars, linvars, nvars) );
-   if ( linvals != NULL )
+   /* allocate or reallocate */
+   if ( *consarrptr == NULL )
    {
-      SCIP_CALL( SCIPduplicateBufferArray(scip, &vals, linvals, nvars) );
+      SCIP_CALL( SCIPallocBlockMemoryArray(scip, consarrptr, newsize) );
    }
    else
    {
-      SCIP_CALL( SCIPallocBufferArray(scip, &vals, nvars) );
-      for (j = 0; j < nvars; ++j)
-         vals[j] = 1.0;
-   }
-   assert( vars != NULL );
-   assert( vals != NULL );
-
-   /* get active variables */
-   SCIP_CALL( getActiveVariables(scip, &vars, &vals, &nvars, &constant, istransformed) );
-
-   /* check whether constraint is empty after transformation to active variables */
-   if ( nvars <= 0 )
-   {
-      SCIPfreeBufferArray(scip, &vals);
-      SCIPfreeBufferArray(scip, &vars);
-      return SCIP_OKAY;
+      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, consarrptr, *consarrsizeptr, newsize) );
    }
 
-   /* handle constant */
-   if ( ! SCIPisInfinity(scip, -lhs) )
-      lhs -= constant;
-   if ( ! SCIPisInfinity(scip, rhs) )
-      rhs -= constant;
-
-   /* check whether we have to resize; note that we have to add 2 * nvars since two inequalities may be added */
-   if ( matrixdata->nmatcoef + 2 * nvars > matrixdata->nmaxmatcoef )
-   {
-      int newsize;
-
-      newsize = SCIPcalcMemGrowSize(scip, matrixdata->nmatcoef + 2 * nvars);
-      assert( newsize >= 0 );
-      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &(matrixdata->matidx), matrixdata->nmaxmatcoef, newsize) );
-      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &(matrixdata->matrhsidx), matrixdata->nmaxmatcoef, newsize) );
-      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &(matrixdata->matvaridx), matrixdata->nmaxmatcoef, newsize) );
-      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &(matrixdata->matcoef), matrixdata->nmaxmatcoef, newsize) );
-      SCIPdebugMsg(scip, "Resized matrix coefficients from %d to %d.\n", matrixdata->nmaxmatcoef, newsize);
-      matrixdata->nmaxmatcoef = newsize;
-   }
-
-   nrhscoef = matrixdata->nrhscoef;
-   nmatcoef = matrixdata->nmatcoef;
-
-   /* check lhs/rhs */
-   if ( SCIPisEQ(scip, lhs, rhs) )
-   {
-      SCIP_Bool poscoef = FALSE;
-      SCIP_Bool negcoef = FALSE;
-
-      assert( ! SCIPisInfinity(scip, rhs) );
-
-      /* equality constraint */
-      matrixdata->rhscoef[nrhscoef] = rhs;
-
-      /* if we deal with special constraints */
-      if ( rhssense >= SYM_SENSE_XOR )
-         matrixdata->rhssense[nrhscoef] = rhssense;
-      else
-         matrixdata->rhssense[nrhscoef] = SYM_SENSE_EQUATION;
-      matrixdata->rhsidx[nrhscoef] = nrhscoef;
-
-      for (j = 0; j < nvars; ++j)
-      {
-         assert( nmatcoef < matrixdata->nmaxmatcoef );
-
-         matrixdata->matidx[nmatcoef] = nmatcoef;
-         matrixdata->matrhsidx[nmatcoef] = nrhscoef;
-
-         assert( 0 <= SCIPvarGetProbindex(vars[j]) && SCIPvarGetProbindex(vars[j]) < SCIPgetNVars(scip) );
-
-         if ( nconssforvar != NULL )
-            nconssforvar[SCIPvarGetProbindex(vars[j])] += 1;
-         matrixdata->matvaridx[nmatcoef] = SCIPvarGetProbindex(vars[j]);
-         matrixdata->matcoef[nmatcoef++] = vals[j];
-         if ( SCIPisPositive(scip, vals[j]) )
-            poscoef = TRUE;
-         else
-            negcoef = TRUE;
-      }
-      nrhscoef++;
-
-      /* add negative of equation; increases chance to detect symmetry, but might increase time to compute symmetry. */
-      if ( doubleequations && poscoef && negcoef )
-      {
-         for (j = 0; j < nvars; ++j)
-         {
-            assert( nmatcoef < matrixdata->nmaxmatcoef );
-            assert( 0 <= SCIPvarGetProbindex(vars[j]) && SCIPvarGetProbindex(vars[j]) < SCIPgetNVars(scip) );
-
-            matrixdata->matidx[nmatcoef] = nmatcoef;
-            matrixdata->matrhsidx[nmatcoef] = nrhscoef;
-            matrixdata->matvaridx[nmatcoef] = SCIPvarGetProbindex(vars[j]);
-            matrixdata->matcoef[nmatcoef++] = -vals[j];
-         }
-         matrixdata->rhssense[nrhscoef] = SYM_SENSE_EQUATION;
-         matrixdata->rhsidx[nrhscoef] = nrhscoef;
-         matrixdata->rhscoef[nrhscoef++] = -rhs;
-      }
-   }
-   else
-   {
-#ifndef NDEBUG
-      if ( rhssense == SYM_SENSE_BOUNDIS_TYPE_2 )
-      {
-         assert( ! SCIPisInfinity(scip, -lhs) );
-         assert( ! SCIPisInfinity(scip, rhs) );
-      }
-#endif
-
-      if ( ! SCIPisInfinity(scip, -lhs) )
-      {
-         matrixdata->rhscoef[nrhscoef] = -lhs;
-         if ( rhssense >= SYM_SENSE_XOR )
-         {
-            assert( rhssense == SYM_SENSE_BOUNDIS_TYPE_2 );
-            matrixdata->rhssense[nrhscoef] = rhssense;
-         }
-         else
-            matrixdata->rhssense[nrhscoef] = SYM_SENSE_INEQUALITY;
-
-         matrixdata->rhsidx[nrhscoef] = nrhscoef;
-
-         for (j = 0; j < nvars; ++j)
-         {
-            assert( nmatcoef < matrixdata->nmaxmatcoef );
-            matrixdata->matidx[nmatcoef] = nmatcoef;
-            matrixdata->matrhsidx[nmatcoef] = nrhscoef;
-            matrixdata->matvaridx[nmatcoef] = SCIPvarGetProbindex(vars[j]);
-
-            assert( 0 <= SCIPvarGetProbindex(vars[j]) && SCIPvarGetProbindex(vars[j]) < SCIPgetNVars(scip) );
-
-            if ( nconssforvar != NULL )
-               nconssforvar[SCIPvarGetProbindex(vars[j])] += 1;
-
-            matrixdata->matcoef[nmatcoef++] = -vals[j];
-         }
-         nrhscoef++;
-      }
-
-      if ( ! SCIPisInfinity(scip, rhs) )
-      {
-         matrixdata->rhscoef[nrhscoef] = rhs;
-         if ( rhssense >= SYM_SENSE_XOR )
-         {
-            assert( rhssense == SYM_SENSE_BOUNDIS_TYPE_2 );
-            matrixdata->rhssense[nrhscoef] = rhssense;
-         }
-         else
-            matrixdata->rhssense[nrhscoef] = SYM_SENSE_INEQUALITY;
-
-         matrixdata->rhsidx[nrhscoef] = nrhscoef;
-
-         for (j = 0; j < nvars; ++j)
-         {
-            assert( nmatcoef < matrixdata->nmaxmatcoef );
-            matrixdata->matidx[nmatcoef] = nmatcoef;
-            matrixdata->matrhsidx[nmatcoef] = nrhscoef;
-
-            assert( 0 <= SCIPvarGetProbindex(vars[j]) && SCIPvarGetProbindex(vars[j]) < SCIPgetNVars(scip) );
-
-            if ( nconssforvar != NULL )
-               nconssforvar[SCIPvarGetProbindex(vars[j])] += 1;
-
-            matrixdata->matvaridx[nmatcoef] = SCIPvarGetProbindex(vars[j]);
-            matrixdata->matcoef[nmatcoef++] = vals[j];
-         }
-         nrhscoef++;
-      }
-   }
-   matrixdata->nrhscoef = nrhscoef;
-   matrixdata->nmatcoef = nmatcoef;
-
-   SCIPfreeBufferArray(scip, &vals);
-   SCIPfreeBufferArray(scip, &vars);
+   *consarrsizeptr = newsize;
 
    return SCIP_OKAY;
-}
-
-
-/** checks whether given permutations form a symmetry of a MIP
- *
- *  We need the matrix and rhs in the original order in order to speed up the comparison process. The matrix is needed
- *  in the right order to easily check rows. The rhs is used because of cache effects.
- */
-static
-SCIP_RETCODE checkSymmetriesAreSymmetries(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SYM_SPEC              fixedtype,          /**< variable types that must be fixed by symmetries */
-   SYM_MATRIXDATA*       matrixdata,         /**< matrix data */
-   int                   nperms,             /**< number of permutations */
-   int**                 perms               /**< permutations */
-   )
-{
-   SCIP_CONSHDLR* conshdlr;
-   SCIP_HASHMAP* varmap;
-   SCIP_VAR** occuringvars;
-   SCIP_Real* permrow = 0;
-   SCIP_Bool success;
-   int* rhsmatbeg = 0;
-   int nconss;
-   int noccuringvars;
-   int oldrhs;
-   int i;
-   int j;
-   int p;
-
-   SCIPdebugMsg(scip, "Checking whether symmetries are symmetries (generators: %d).\n", nperms);
-
-   /* set up dense row for permuted row */
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &permrow, matrixdata->npermvars) );
-
-   /* set up map between rows and first entry in matcoef array */
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &rhsmatbeg, matrixdata->nrhscoef) );
-   for (j = 0; j < matrixdata->nrhscoef; ++j)
-      rhsmatbeg[j] = -1;
-
-   /* get info for non-linear part */
-   conshdlr = SCIPfindConshdlr(scip, "nonlinear");
-   nconss = conshdlr != NULL ? SCIPconshdlrGetNConss(conshdlr) : 0;
-
-   /* create hashmaps for variable permutation and constraints in non-linear part array for occuring variables */
-   SCIP_CALL( SCIPhashmapCreate(&varmap, SCIPblkmem(scip), matrixdata->npermvars) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &occuringvars, matrixdata->npermvars) );
-
-   /* build map from rhs into matrix */
-   oldrhs = -1;
-   for (j = 0; j < matrixdata->nmatcoef; ++j)
-   {
-      int rhs;
-
-      rhs = matrixdata->matrhsidx[j];
-      if ( rhs != oldrhs )
-      {
-         assert( 0 <= rhs && rhs < matrixdata->nrhscoef );
-         rhsmatbeg[rhs] = j;
-         oldrhs = rhs;
-      }
-   }
-
-   /* create row */
-   for (j = 0; j < matrixdata->npermvars; ++j)
-      permrow[j] = 0.0;
-
-   /* check all generators */
-   for (p = 0; p < nperms; ++p)
-   {
-      int* P;
-      int r1;
-      int r2;
-
-      SCIPdebugMsg(scip, "Verifying automorphism group generator #%d for linear part ...\n", p);
-      P = perms[p];
-      assert( P != NULL );
-
-      for (j = 0; j < matrixdata->npermvars; ++j)
-      {
-         if ( SymmetryFixVar(fixedtype, matrixdata->permvars[j]) && P[j] != j )
-         {
-            SCIPdebugMsg(scip, "Permutation does not fix types %u, moving variable %d.\n", fixedtype, j);
-            return SCIP_ERROR;
-         }
-      }
-
-      /*
-       *  linear part
-       */
-
-      /* check all linear constraints == rhs */
-      for (r1 = 0; r1 < matrixdata->nrhscoef; ++r1)
-      {
-         int npermuted = 0;
-
-         /* fill row into permrow (dense) */
-         j = rhsmatbeg[r1];
-         assert( 0 <= j && j < matrixdata->nmatcoef );
-         assert( matrixdata->matrhsidx[j] == r1 ); /* note: row cannot be empty by construction */
-
-         /* loop through row */
-         while ( j < matrixdata->nmatcoef && matrixdata->matrhsidx[j] == r1 )
-         {
-            int varidx;
-
-            assert( matrixdata->matvaridx[j] < matrixdata->npermvars );
-            varidx = P[matrixdata->matvaridx[j]];
-            assert( 0 <= varidx && varidx < matrixdata->npermvars );
-            if ( varidx != matrixdata->matvaridx[j] )
-               ++npermuted;
-            assert( SCIPisZero(scip, permrow[varidx]) );
-            permrow[varidx] = matrixdata->matcoef[j];
-            ++j;
-         }
-
-         /* if row is not affected by permutation, we do not have to check it */
-         if ( npermuted > 0 )
-         {
-            /* check other rows (sparse) */
-            SCIP_Bool found = FALSE;
-            for (r2 = 0; r2 < matrixdata->nrhscoef; ++r2)
-            {
-               /* a permutation must map constraints of the same type and respect rhs coefficients */
-               if ( matrixdata->rhssense[r1] == matrixdata->rhssense[r2] && SCIPisEQ(scip, matrixdata->rhscoef[r1], matrixdata->rhscoef[r2]) )
-               {
-                  j = rhsmatbeg[r2];
-                  assert( 0 <= j && j < matrixdata->nmatcoef );
-                  assert( matrixdata->matrhsidx[j] == r2 );
-                  assert( matrixdata->matvaridx[j] < matrixdata->npermvars );
-
-                  /* loop through row r2 and check whether it is equal to permuted row r */
-                  while ( j < matrixdata->nmatcoef && matrixdata->matrhsidx[j] == r2 && SCIPisEQ(scip, permrow[matrixdata->matvaridx[j]], matrixdata->matcoef[j] ) )
-                     ++j;
-
-                  /* check whether rows are completely equal */
-                  if ( j >= matrixdata->nmatcoef || matrixdata->matrhsidx[j] != r2 )
-                  {
-                     /* perm[p] is indeed a symmetry */
-                     found = TRUE;
-                     break;
-                  }
-               }
-            }
-
-            assert( found );
-            if ( ! found ) /*lint !e774*/
-            {
-               SCIPerrorMessage("Found permutation that is not a symmetry.\n");
-               return SCIP_ERROR;
-            }
-         }
-
-         /* reset permrow */
-         j = rhsmatbeg[r1];
-         while ( j < matrixdata->nmatcoef && matrixdata->matrhsidx[j] == r1 )
-         {
-            int varidx;
-            varidx = P[matrixdata->matvaridx[j]];
-            permrow[varidx] = 0.0;
-            ++j;
-         }
-      }
-
-      /*
-       *  non-linear part
-       */
-
-      SCIPdebugMsg(scip, "Verifying automorphism group generator #%d for non-linear part ...\n", p);
-
-      /* fill hashmap according to permutation */
-      for (j = 0; j < matrixdata->npermvars; ++j)
-      {
-         SCIP_CALL( SCIPhashmapInsert(varmap, matrixdata->permvars[j], matrixdata->permvars[P[j]]) );
-      }
-
-      /* check all non-linear constraints */
-      for (i = 0; i < nconss; ++i)
-      {
-         SCIP_CONS* cons1;
-         SCIP_Bool permuted = FALSE;
-
-         cons1 = SCIPconshdlrGetConss(conshdlr)[i];
-
-         SCIP_CALL( SCIPgetConsVars(scip, cons1, occuringvars, matrixdata->npermvars, &success) );
-         assert(success);
-         SCIP_CALL( SCIPgetConsNVars(scip, cons1, &noccuringvars, &success) );
-         assert(success);
-
-         /* count number of affected variables in this constraint */
-         for (j = 0; j < noccuringvars && ! permuted; ++j)
-         {
-            int varidx;
-
-            varidx = SCIPvarGetProbindex(occuringvars[j]);
-            assert( varidx >= 0 && varidx < matrixdata->npermvars );
-
-            if ( P[varidx] != varidx )
-               permuted = TRUE;
-         }
-
-         /* if constraint is not affected by permutation, we do not have to check it */
-         if ( permuted )
-         {
-            SCIP_CONS* permutedcons = NULL;
-            SCIP_EXPR* permutedexpr;
-            SCIP_Bool found = FALSE;
-            SCIP_Bool infeasible;
-
-            /* copy contraints but exchange variables according to hashmap */
-            SCIP_CALL( SCIPgetConsCopy(scip, scip, cons1, &permutedcons, conshdlr, varmap, NULL, NULL,
-                  SCIPconsIsInitial(cons1), SCIPconsIsSeparated(cons1), SCIPconsIsEnforced(cons1),
-                  SCIPconsIsChecked(cons1), SCIPconsIsPropagated(cons1), SCIPconsIsLocal(cons1),
-                  SCIPconsIsModifiable(cons1), SCIPconsIsDynamic(cons1), SCIPconsIsRemovable(cons1),
-                  SCIPconsIsStickingAtNode(cons1), FALSE, &success) );
-            assert(success);
-            assert(permutedcons != NULL);
-
-            /* simplify permuted expr in order to guarantee sorted variables */
-            permutedexpr = SCIPgetExprNonlinear(permutedcons);
-            SCIP_CALL( SCIPsimplifyExpr(scip, permutedexpr, &permutedexpr, &success, &infeasible, NULL, NULL) );
-            assert( !infeasible );
-
-            /* look for a constraint with same lhs, rhs and expression */
-            for (j = 0; j < nconss; ++j)
-            {
-               SCIP_CONS* cons2;
-
-               cons2 = SCIPconshdlrGetConss(conshdlr)[j];
-
-               if ( SCIPisEQ(scip, SCIPgetRhsNonlinear(cons2), SCIPgetRhsNonlinear(permutedcons))
-                  && SCIPisEQ(scip, SCIPgetLhsNonlinear(cons2), SCIPgetLhsNonlinear(permutedcons))
-                  && (SCIPcompareExpr(scip, SCIPgetExprNonlinear(cons2), permutedexpr) == 0) )
-               {
-                  found = TRUE;
-                  break;
-               }
-            }
-
-            /* release copied constraint and expression because simplify captures it */
-            SCIP_CALL( SCIPreleaseExpr(scip, &permutedexpr) );
-            SCIP_CALL( SCIPreleaseCons(scip, &permutedcons) );
-
-            assert( found );
-            if( !found ) /*lint !e774*/
-            {
-               SCIPerrorMessage("Found permutation that is not a symmetry.\n");
-               return SCIP_ERROR;
-            }
-         }
-      }
-
-      /* reset varmap */
-      SCIP_CALL( SCIPhashmapRemoveAll(varmap) );
-   }
-
-   SCIPhashmapFree(&varmap);
-   SCIPfreeBufferArray(scip, &occuringvars);
-   SCIPfreeBlockMemoryArray(scip, &rhsmatbeg, matrixdata->nrhscoef);
-   SCIPfreeBlockMemoryArray(scip, &permrow, matrixdata->npermvars);
-
-   return SCIP_OKAY;
-}
-
-
-/** returns the number of active constraints that can be handled by symmetry */
-static
-int getNSymhandableConss(
-   SCIP*                 scip,               /**< SCIP instance */
-   SCIP_CONSHDLR*        conshdlr_nonlinear  /**< nonlinear constraint handler, if included */
-   )
-{
-   SCIP_CONSHDLR* conshdlr;
-   int nhandleconss = 0;
-
-   assert( scip != NULL );
-
-   conshdlr = SCIPfindConshdlr(scip, "linear");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "linking");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "setppc");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "xor");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "and");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "or");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "logicor");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "knapsack");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "varbound");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   conshdlr = SCIPfindConshdlr(scip, "bounddisjunction");
-   nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr);
-   if( conshdlr_nonlinear != NULL )
-      nhandleconss += SCIPconshdlrGetNActiveConss(conshdlr_nonlinear);
-
-   return nhandleconss;
-}
-
-/** returns whether there are any active nonlinear constraints */
-static
-SCIP_Bool hasNonlinearConstraints(
-   SCIP_PROPDATA*        propdata            /**< propagator data */
-   )
-{
-   assert(propdata != NULL);
-
-   return propdata->conshdlr_nonlinear != NULL && SCIPconshdlrGetNActiveConss(propdata->conshdlr_nonlinear) > 0;
 }
 
 /** set symmetry data */
 static
 SCIP_RETCODE setSymmetryData(
    SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries in perms */
    SCIP_VAR**            vars,               /**< vars present at time of symmetry computation */
    int                   nvars,              /**< number of vars present at time of symmetry computation */
    int                   nbinvars,           /**< number of binary vars present at time of symmetry computation */
    SCIP_VAR***           permvars,           /**< pointer to permvars array */
    int*                  npermvars,          /**< pointer to store number of permvars */
    int*                  nbinpermvars,       /**< pointer to store number of binary permvars */
+   SCIP_Real**           permvardomaincenter, /**< pointer to store center points of variable domains */
+   SCIP_Bool**           isproperperm,       /**< pointer to store whether generators are proper permutations */
    int**                 perms,              /**< permutations matrix (nperms x nvars) */
    int                   nperms,             /**< number of permutations */
    int*                  nmovedvars,         /**< pointer to store number of vars affected by symmetry (if usecompression) or NULL */
@@ -1729,6 +1338,8 @@ SCIP_RETCODE setSymmetryData(
    SCIP_Bool*            compressed          /**< pointer to store whether compression has been performed */
    )
 {
+   SCIP_Real ub;
+   SCIP_Real lb;
    int i;
    int p;
 
@@ -1738,6 +1349,7 @@ SCIP_RETCODE setSymmetryData(
    assert( permvars != NULL );
    assert( npermvars != NULL );
    assert( nbinpermvars != NULL );
+   assert( isproperperm != NULL );
    assert( perms != NULL );
    assert( nperms > 0 );
    assert( binvaraffected != NULL );
@@ -1795,14 +1407,33 @@ SCIP_RETCODE setSymmetryData(
          /* remove variables from permutations that are not affected by any permutation */
          for (p = 0; p < nperms; ++p)
          {
-            /* iterate over labels and adapt permutation */
+            /* iterate over labels and adapt permutation (possibly taking signed permutations into account) */
             for (i = 0; i < *nmovedvars; ++i)
             {
                assert( i <= labeltopermvaridx[i] );
-               perms[p][i] = labelmovedvars[perms[p][labeltopermvaridx[i]]];
+               if ( perms[p][labeltopermvaridx[i]] >= nvars )
+               {
+                  int imgvaridx;
+
+                  assert( symtype == SYM_SYMTYPE_SIGNPERM );
+
+                  imgvaridx = perms[p][labeltopermvaridx[i]] - nvars;
+                  perms[p][i] = labelmovedvars[imgvaridx] + *nmovedvars;
+
+                  assert( 0 <= perms[p][i] && perms[p][i] < 2 * (*nmovedvars) );
+               }
+               else
+                  perms[p][i] = labelmovedvars[perms[p][labeltopermvaridx[i]]];
             }
 
-            SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &perms[p], nvars, *nmovedvars) );
+            if ( symtype == SYM_SYMTYPE_SIGNPERM )
+            {
+               SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &perms[p], 2 * nvars, 2 * (*nmovedvars)) );
+            }
+            else
+            {
+               SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &perms[p], nvars, *nmovedvars) );
+            }
          }
 
          /* remove variables from permvars array that are not affected by any symmetry */
@@ -1837,824 +1468,889 @@ SCIP_RETCODE setSymmetryData(
       }
    }
 
+   /* store center points of variable domains */
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, permvardomaincenter, *npermvars) );
+   for (i = 0; i < *npermvars; ++i)
+   {
+      ub = SCIPvarGetUbGlobal((*permvars)[i]);
+      lb = SCIPvarGetLbGlobal((*permvars)[i]);
+
+      (*permvardomaincenter)[i] = 0.5 * (ub + lb);
+   }
+
+   /* store whether symmetries are proper permutations */
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, isproperperm, nperms) );
+   for (p = 0; p < nperms; ++p)
+   {
+      (*isproperperm)[p] = TRUE;
+      if ( symtype == SYM_SYMTYPE_SIGNPERM )
+      {
+         for (i = 0; i < *npermvars; ++i)
+         {
+            if ( perms[p][i] >= *npermvars )
+            {
+               (*isproperperm)[p] = FALSE;
+               break;
+            }
+         }
+      }
+   }
+
    return SCIP_OKAY;
 }
 
-
-/** computes symmetry group of a MIP */
+/** returns whether a constraint handler can provide required symmetry information */
 static
-SCIP_RETCODE computeSymmetryGroup(
-   SCIP*                 scip,               /**< SCIP pointer */
-   SCIP_Bool             doubleequations,    /**< Double equations to positive/negative version? */
-   SCIP_Bool             compresssymmetries, /**< Should non-affected variables be removed from permutation to save memory? */
-   SCIP_Real             compressthreshold,  /**< Compression is used if percentage of moved vars is at most the threshold. */
-   int                   maxgenerators,      /**< maximal number of generators constructed (= 0 if unlimited) */
-   SYM_SPEC              fixedtype,          /**< variable types that must be fixed by symmetries */
-   SCIP_Bool             local,              /**< Use local variable bounds? */
-   SCIP_Bool             checksymmetries,    /**< Should all symmetries be checked after computation? */
-   SCIP_Bool             usecolumnsparsity,  /**< Should the number of conss a variable is contained in be exploited in symmetry detection? */
-   SCIP_CONSHDLR*        conshdlr_nonlinear, /**< Nonlinear constraint handler, if included */
-   int*                  npermvars,          /**< pointer to store number of variables for permutations */
-   int*                  nbinpermvars,       /**< pointer to store number of binary variables for permutations */
-   SCIP_VAR***           permvars,           /**< pointer to store variables on which permutations act */
-   int*                  nperms,             /**< pointer to store number of permutations */
-   int*                  nmaxperms,          /**< pointer to store maximal number of permutations (needed for freeing storage) */
-   int***                perms,              /**< pointer to store permutation generators as (nperms x npermvars) matrix */
-   SCIP_Real*            log10groupsize,     /**< pointer to store log10 of size of group */
-   int*                  nmovedvars,         /**< pointer to store number of moved vars */
-   SCIP_Bool**           isnonlinvar,        /**< pointer to store which variables appear nonlinearly */
-   SCIP_Bool*            binvaraffected,     /**< pointer to store wether a binary variable is affected by symmetry */
-   SCIP_Bool*            compressed,         /**< pointer to store whether compression has been performed */
-   SCIP_Bool*            success             /**< pointer to store whether symmetry computation was successful */
+SCIP_Bool conshdlrCanProvideSymInformation(
+   SCIP_CONSHDLR*        conshdlr,           /**< constraint handler */
+   SYM_SYMTYPE           symtype             /**< type of symmetries for which information are needed */
    )
 {
-   SCIP_CONSHDLR* conshdlr;
-   SYM_MATRIXDATA matrixdata;
-   SYM_EXPRDATA exprdata;
-   SCIP_HASHTABLE* vartypemap;
-   SCIP_VAR** consvars;
-   SCIP_Real* consvals;
-   SCIP_CONS** conss;
-   SCIP_VAR** vars;
-   SCIP_EXPRITER* it = NULL;
-   SCIP_HASHSET* auxvars = NULL;
-   SYM_VARTYPE* uniquevararray;
-   SYM_RHSSENSE oldsense = SYM_SENSE_UNKOWN;
-   SYM_SORTRHSTYPE sortrhstype;
-   SCIP_Real oldcoef = SCIP_INVALID;
-   SCIP_Real val;
-   int* nconssforvar = NULL;
-   int nuniquevararray = 0;
-   int nhandleconss;
-   int nactiveconss;
-   int nnlconss;
-   int nconss;
-   int nvars;
-   int nbinvars;
-   int nvarsorig;
-   int nallvars;
-   int c;
-   int j;
+   assert( conshdlr != NULL );
 
-   assert( scip != NULL );
-   assert( npermvars != NULL );
-   assert( nbinpermvars != NULL );
-   assert( permvars != NULL );
-   assert( nperms != NULL );
-   assert( nmaxperms != NULL );
-   assert( perms != NULL );
-   assert( log10groupsize != NULL );
-   assert( binvaraffected != NULL );
-   assert( compressed != NULL );
-   assert( success != NULL );
-   assert( isnonlinvar != NULL );
-   assert( SYMcanComputeSymmetry() );
-
-   /* init */
-   *npermvars = 0;
-   *nbinpermvars = 0;
-   *permvars = NULL;
-   *nperms = 0;
-   *nmaxperms = 0;
-   *perms = NULL;
-   *log10groupsize = 0;
-   *nmovedvars = -1;
-   *binvaraffected = FALSE;
-   *compressed = FALSE;
-   *success = FALSE;
-
-   nconss = SCIPgetNConss(scip);
-   nvars = SCIPgetNVars(scip);
-   nbinvars = SCIPgetNBinVars(scip);
-   nvarsorig = nvars;
-
-   /* exit if no constraints or no variables are available */
-   if ( nconss == 0 || nvars == 0 )
+   switch ( symtype )
    {
-      *success = TRUE;
-      return SCIP_OKAY;
+   case SYM_SYMTYPE_PERM:
+      return SCIPconshdlrSupportsPermsymDetection(conshdlr);
+   default:
+      assert( symtype == SYM_SYMTYPE_SIGNPERM );
+      return SCIPconshdlrSupportsSignedPermsymDetection(conshdlr);
+   } /*lint !e788*/
+}
+
+/** returns whether all constraint handlers with constraints can provide symmetry information */
+static
+SCIP_Bool conshdlrsCanProvideSymInformation(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype             /**< type of symmetries for which information are needed */
+   )
+{
+   SCIP_CONSHDLR** conshdlrs;
+   SCIP_CONSHDLR* conshdlr;
+   int nconshdlrs;
+   int c;
+
+   conshdlrs = SCIPgetConshdlrs(scip);
+   assert( conshdlrs != NULL );
+
+   nconshdlrs = SCIPgetNConshdlrs(scip);
+   for (c = 0; c < nconshdlrs; ++c)
+   {
+      conshdlr = conshdlrs[c];
+      assert( conshdlr != NULL );
+
+      if ( ! conshdlrCanProvideSymInformation(conshdlr, symtype) && SCIPconshdlrGetNConss(conshdlr) > 0 )
+      {
+         char name[SCIP_MAXSTRLEN];
+
+         if ( symtype == SYM_SYMTYPE_PERM )
+            (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "CONSGETPERMSYMGRAPH");
+         else
+            (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "CONSGETSIGNEDPERMSYMGRAPH");
+
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL,
+            "   Symmetry detection interrupted: constraints of type %s do not provide symmetry information.\n"
+            "   If symmetries shall be detected, implement the %s callback.\n",
+            SCIPconshdlrGetName(conshdlr), name);
+
+         return FALSE;
+      }
    }
 
+   /* check whether all expressions provide sufficient symmetry information */
+   conshdlr = SCIPfindConshdlr(scip, "nonlinear");
+   if ( conshdlr != NULL && SCIPconshdlrGetNConss(conshdlr) > 0 )
+   {
+      SCIP_EXPRHDLR* exprhdlr;
+
+      for (c = 0; c < SCIPgetNExprhdlrs(scip); ++c)
+      {
+         SCIP_Bool found = FALSE;
+         exprhdlr = SCIPgetExprhdlrs(scip)[c];
+
+         if ( SCIPexprhdlrHasGetSymData(exprhdlr) )
+            continue;
+
+         /* check whether exprhdlr is known by SCIP (and handles symmetries correctly) */
+         if ( strcmp(SCIPexprhdlrGetName(exprhdlr), "var") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "sum") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "product") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "val") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "pow") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "signpow") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "exp") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "log") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "abs") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "sin") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "cos") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "entropy") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "erf") == 0
+            || strcmp(SCIPexprhdlrGetName(exprhdlr), "varidx") == 0 )
+            found = TRUE;
+
+         /* there exists an unknown expression handler that does not provide symmetry information */
+         if ( ! found )
+         {
+            SCIPwarningMessage(scip, "Expression handler %s does not implement the EXPRGETSYMDATA callback.\n"
+               "Computed symmetries might be incorrect if the expression uses different constants or assigns\n"
+               "different coefficients to its children.\n", SCIPexprhdlrGetName(SCIPgetExprhdlrs(scip)[c]));
+         }
+      }
+   }
+
+   return TRUE;
+}
+
+/** provides estimates for the number of nodes and edges in a symmetry detection graph */
+static
+SCIP_RETCODE estimateSymgraphSize(
+   SCIP*                 scip,               /**< SCIP pointer */
+   int*                  nopnodes,           /**< pointer to store estimate for number of operator nodes */
+   int*                  nvalnodes,          /**< pointer to store estimate for number of value nodes */
+   int*                  nconsnodes,         /**< pointer to store estimate for number of constraint nodes */
+   int*                  nedges              /**< pointer to store estimate for number of edges */
+   )
+{
+   SCIP_CONS** conss;
+   SCIP_Bool success;
+   int nvars;
+   int nconss;
+   int num;
+   int c;
+
+   assert( scip != NULL );
+   assert( nopnodes != NULL );
+   assert( nvalnodes != NULL );
+   assert( nconsnodes != NULL );
+   assert( nedges != NULL );
+
+   nvars = SCIPgetNVars(scip);
+   nconss = SCIPgetNConss(scip);
+   conss = SCIPgetConss(scip);
+   assert( conss != NULL || nconss == 0 );
+
+   *nconsnodes = nconss;
+
+   /* get estimate from different types of constraints */
+   *nopnodes = 0;
+   *nvalnodes = 0;
+   for (c = 0; c < nconss; ++c)
+   {
+      if ( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[c])), "bounddisjunction") == 0 )
+      {
+         SCIP_CALL( SCIPgetConsNVars(scip, conss[c], &num, &success) );
+
+         if ( success )
+         {
+            *nopnodes += num;
+            *nvalnodes += num;
+         }
+      }
+      else if ( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[c])), "indicator") == 0 )
+      {
+         *nopnodes += 3;
+         *nvalnodes += 1;
+      }
+      else if ( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[c])), "nonlinear") == 0 )
+      {
+         SCIP_CALL( SCIPgetConsNVars(scip, conss[c], &num, &success) );
+
+         /* use binary trees as a proxy for an expression tree */
+         if ( success )
+         {
+            int depth;
+            int numnodes;
+            int expval;
+
+            depth = (int) log2((double) num);
+            expval = (int) exp2((double) (depth + 1));
+            numnodes = MIN(expval, 100);
+
+            *nopnodes += numnodes;
+            *nvalnodes += MAX((int) 0.1 * numnodes, 1);
+         }
+      }
+      else if ( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[c])), "SOS1") == 0 )
+      {
+         SCIP_CALL( SCIPgetConsNVars(scip, conss[c], &num, &success) );
+
+         if ( success )
+            *nopnodes += num;
+      }
+      else if ( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[c])), "SOS2") == 0 )
+      {
+         SCIP_CALL( SCIPgetConsNVars(scip, conss[c], &num, &success) );
+
+         if ( success )
+            *nopnodes += num - 1;
+      }
+   }
+
+   /* use a staggered scheme for the number of edges since this can become large
+    *
+    * In most cases, edges represent variable coefficients from linear constraints.
+    * For this reason, use number of variables as proxy.
+    */
+   if ( nvars <= 100000 )
+      *nedges = 100 * nvars;
+   else if ( nvars <= 1000000 )
+      *nedges = 32 * nvars;
+   else if ( nvars <= 16700000 )
+      *nedges = 16 * nvars;
+   else
+      *nedges = INT_MAX / 10;
+
+   return SCIP_OKAY;
+}
+
+/** checks whether computed symmetries are indeed symmetries */
+static
+SCIP_RETCODE checkSymmetriesAreSymmetries(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries to be checked */
+   int**                 perms,              /**< array of permutations */
+   int                   nperms,             /**< number of permutations */
+   int                   npermvars,          /**< number of variables permutations act on */
+   SYM_SPEC              fixedtype           /**< variable types that must be fixed by symmetries */
+   )
+{
+   SYM_GRAPH** graphs;
+   SCIP_CONS** conss;
+   SCIP_VAR** symvars;
+   SCIP_Bool success;
+   int* graphperm;
+   int* groupbegins;
+   int ngroups = 1;
+   int nsymvars;
+   int nconss;
+   int p;
+   int c;
+   int g;
+#ifdef SCIP_DISPLAY_SYM_CHECK
+   int permlen;
+   SCIP_Bool* covered;
+#endif
+
+   assert( scip != NULL );
+   assert( perms != NULL );
+   assert( nperms > 0 );
+   assert( npermvars > 0 );
+
+   /* get symmetry detection graphs for all constraints */
+   nconss = SCIPgetNConss(scip);
    conss = SCIPgetConss(scip);
    assert( conss != NULL );
 
-   /* compute the number of active constraints */
-   nactiveconss = SCIPgetNActiveConss(scip);
-   nnlconss = conshdlr_nonlinear != NULL ? SCIPconshdlrGetNActiveConss(conshdlr_nonlinear) : 0;
+   symvars = SCIPgetVars(scip);
+   nsymvars = SCIPgetNVars(scip);
+   assert( nsymvars == npermvars );
 
-   /* exit if no active constraints are available */
-   if ( nactiveconss == 0 )
-   {
-      *success = TRUE;
-      return SCIP_OKAY;
-   }
+   SCIP_CALL( SCIPallocBufferArray(scip, &graphs, nconss) );
 
-   /* before we set up the matrix, check whether we can handle all constraints */
-   nhandleconss = getNSymhandableConss(scip, conshdlr_nonlinear);
-   assert( nhandleconss <= nactiveconss );
-   if ( nhandleconss < nactiveconss )
-   {
-      /* In this case we found unkown constraints and we exit, since we cannot handle them. */
-      *success = FALSE;
-      *nperms = -1;
-      return SCIP_OKAY;
-   }
-
-   SCIPdebugMsg(scip, "Detecting %ssymmetry on %d variables and %d constraints.\n", local ? "local " : "", nvars, nactiveconss);
-
-   /* copy variables */
-   SCIP_CALL( SCIPduplicateBlockMemoryArray(scip, &vars, SCIPgetVars(scip), nvars) ); /*lint !e666*/
-   assert( vars != NULL );
-
-   /* fill matrixdata */
-
-   /* use a staggered scheme for allocating space for non-zeros of constraint matrix since it can become large */
-   if ( nvars <= 100000 )
-      matrixdata.nmaxmatcoef = 100 * nvars;
-   else if ( nvars <= 1000000 )
-      matrixdata.nmaxmatcoef = 32 * nvars;
-   else if ( nvars <= 16700000 )
-      matrixdata.nmaxmatcoef = 16 * nvars;
-   else
-      matrixdata.nmaxmatcoef = INT_MAX / 10;
-
-   matrixdata.nmatcoef = 0;
-   matrixdata.nrhscoef = 0;
-   matrixdata.nuniquemat = 0;
-   matrixdata.nuniquevars = 0;
-   matrixdata.nuniquerhs = 0;
-   matrixdata.npermvars = nvars;
-   matrixdata.permvars = vars;
-   matrixdata.permvarcolors = NULL;
-   matrixdata.matcoefcolors = NULL;
-   matrixdata.rhscoefcolors = NULL;
-
-   /* fill exprdata */
-   exprdata.nuniqueoperators = 0;
-   exprdata.nuniquecoefs = 0;
-   exprdata.nuniqueconstants = 0;
-
-   /* prepare matrix data (use block memory, since this can become large) */
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.matcoef, matrixdata.nmaxmatcoef) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.matidx, matrixdata.nmaxmatcoef) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.matrhsidx, matrixdata.nmaxmatcoef) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.matvaridx, matrixdata.nmaxmatcoef) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.rhscoef, 2 * nactiveconss) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.rhssense, 2 * nactiveconss) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.rhsidx, 2 * nactiveconss) );
-
-   /* prepare temporary constraint data (use block memory, since this can become large);
-    * also allocate memory for fixed vars since some vars might have been deactivated meanwhile */
-   nallvars = nvars + SCIPgetNFixedVars(scip);
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &consvars, nallvars) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &consvals, nallvars) );
-
-   /* create hashset for auxvars and iterator for nonlinear constraints */
-   if( nnlconss > 0 )
-   {
-      SCIP_CALL( SCIPallocClearBlockMemoryArray(scip, isnonlinvar, nvars) );
-      SCIP_CALL( SCIPhashsetCreate(&auxvars, SCIPblkmem(scip), nnlconss) );
-      SCIP_CALL( SCIPcreateExpriter(scip, &it) );
-   }
-   else
-      *isnonlinvar = NULL;
-
-   /* allocate memory for getting the number of constraints that contain a variable */
-   if ( usecolumnsparsity )
-   {
-      SCIP_CALL( SCIPallocClearBlockMemoryArray(scip, &nconssforvar, nvars) );
-   }
-
-   /* loop through all constraints */
    for (c = 0; c < nconss; ++c)
    {
-      const char* conshdlrname;
-      SCIP_CONS* cons;
-      SCIP_VAR** linvars;
-      int nconsvars;
+      SCIP_CALL( SCIPcreateSymgraph(scip, symtype, &graphs[c], symvars, nsymvars, 10, 10, 1, 100) );
 
-      /* get constraint */
-      cons = conss[c];
-      assert( cons != NULL );
-
-      /* skip non-active constraints */
-      if ( ! SCIPconsIsActive(cons) )
-         continue;
-
-      /* Skip conflict constraints if we are late in the solving process */
-      if ( SCIPgetStage(scip) == SCIP_STAGE_SOLVING && SCIPconsIsConflict(cons) )
-         continue;
-
-      /* get constraint handler */
-      conshdlr = SCIPconsGetHdlr(cons);
-      assert( conshdlr != NULL );
-
-      conshdlrname = SCIPconshdlrGetName(conshdlr);
-      assert( conshdlrname != NULL );
-
-      /* check type of constraint */
-      if ( strcmp(conshdlrname, "linear") == 0 )
+      success = FALSE;
+      switch ( symtype )
       {
-         SCIP_CALL( collectCoefficients(scip, doubleequations, SCIPgetVarsLinear(scip, cons), SCIPgetValsLinear(scip, cons),
-               SCIPgetNVarsLinear(scip, cons), SCIPgetLhsLinear(scip, cons), SCIPgetRhsLinear(scip, cons),
-               SCIPconsIsTransformed(cons), SYM_SENSE_UNKOWN, &matrixdata, nconssforvar) );
+      case SYM_SYMTYPE_PERM:
+         SCIP_CALL( SCIPgetConsPermsymGraph(scip, conss[c], graphs[c], &success) );
+         break;
+      default:
+         assert( symtype == SYM_SYMTYPE_SIGNPERM );
+         SCIP_CALL( SCIPgetConsSignedPermsymGraph(scip, conss[c], graphs[c], &success) );
+      } /*lint !e788*/
+
+      SCIP_CALL( SCIPcomputeSymgraphColors(scip, graphs[c], fixedtype) );
+
+      assert( success );
+   }
+
+   /* sort graphs for quicker comparisons */
+   SCIP_CALL( SCIPallocBufferArray(scip, &graphperm, nconss) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &groupbegins, nconss + 1) );
+   for (c = 0; c < nconss; ++c)
+   {
+      SCIP_CALL( SCIPcreateSymgraphConsnodeperm(scip, graphs[c]) );
+   }
+
+   SCIPsort(graphperm, SYMsortSymgraphs, graphs, nconss);
+
+   groupbegins[0] = 0;
+   for (c = 1; c < nconss; ++c)
+   {
+      if ( compareSymgraphs(scip, graphs[graphperm[c]], graphs[graphperm[c-1]]) != 0 )
+         groupbegins[ngroups++] = c;
+   }
+   groupbegins[ngroups] = nconss;
+
+   /* remove information from symmetry detection graph that is not needed anymore */
+   for (c = 0; c < nconss; ++c)
+   {
+      SCIP_CALL( SCIPfreeSymgraphConsnodeperm(scip, graphs[c]) );
+   }
+
+#ifdef SCIP_DISPLAY_SYM_CHECK
+   permlen = symtype == SYM_SYMTYPE_SIGNPERM ? 2 * npermvars : npermvars;
+   SCIP_CALL( SCIPallocClearBufferArray(scip, &covered, permlen) );
+#endif
+
+   /* iterate over all permutations and check whether they define symmetries */
+   for (p = 0; p < nperms; ++p)
+   {
+      SYM_GRAPH* graph;
+      SCIP_Bool found = TRUE;
+      int d;
+#ifdef SCIP_DISPLAY_SYM_CHECK
+      int i;
+
+      SCIPinfoMessage(scip, NULL, "Check whether permutation %d is a symmetry:\n", p);
+      for (i = 0; i < permlen; ++i)
+      {
+         SCIP_CALL( displayCycleOfSymmetry(scip, perms[p], symtype, i, covered, npermvars, SCIPgetVars(scip)) );
       }
-      else if ( strcmp(conshdlrname, "linking") == 0 )
+
+      for (i = 0; i < permlen; ++i)
+         covered[i] = FALSE;
+      SCIPinfoMessage(scip, NULL, "Check whether every constraint has a symmetric counterpart.\n");
+#endif
+
+      /* for every constraint, create permuted graph by copying nodes and edges */
+      for (g = 0; g < ngroups; ++g)
       {
-         SCIP_VAR** curconsvars;
-         SCIP_Real* curconsvals;
-         int i;
-
-         /* get constraint variables and their coefficients */
-         curconsvals = SCIPgetValsLinking(scip, cons);
-         SCIP_CALL( SCIPgetBinvarsLinking(scip, cons, &curconsvars, &nconsvars) );
-         /* SCIPgetBinVarsLinking returns the number of binary variables, but we also need the integer variable */
-         nconsvars++;
-
-         /* copy vars and vals for binary variables */
-         for (i = 0; i < nconsvars - 1; i++)
+         for (c = groupbegins[g]; c < groupbegins[g+1]; ++c)
          {
-            consvars[i] = curconsvars[i];
-            consvals[i] = (SCIP_Real) curconsvals[i];
-         }
+#ifdef SCIP_DISPLAY_SYM_CHECK
+            SCIPinfoMessage(scip, NULL, "Check whether constraint %d has a symmetric counterpart:\n",
+               graphperm[c]);
+            SCIP_CALL( SCIPprintCons(scip, conss[graphperm[c]], NULL) );
+            SCIPinfoMessage(scip, NULL, "\n");
+#endif
+            SCIP_CALL( SCIPcopySymgraph(scip, &graph, graphs[graphperm[c]], perms[p], fixedtype) );
 
-         /* set final entry of vars and vals to the linking variable and its coefficient, respectively */
-         consvars[nconsvars - 1] = SCIPgetLinkvarLinking(scip, cons);
-         consvals[nconsvars - 1] = -1.0;
-
-         SCIP_CALL( collectCoefficients(scip, doubleequations, consvars, consvals, nconsvars, 0.0, 0.0,
-               SCIPconsIsTransformed(cons), SYM_SENSE_UNKOWN, &matrixdata, nconssforvar) );
-         SCIP_CALL( collectCoefficients(scip, doubleequations, consvars, NULL, nconsvars - 1, 1.0, 1.0,
-               SCIPconsIsTransformed(cons), SYM_SENSE_UNKOWN, &matrixdata, nconssforvar) );
-      }
-      else if ( strcmp(conshdlrname, "setppc") == 0 )
-      {
-         linvars = SCIPgetVarsSetppc(scip, cons);
-         nconsvars = SCIPgetNVarsSetppc(scip, cons);
-
-         switch ( SCIPgetTypeSetppc(scip, cons) )
-         {
-         case SCIP_SETPPCTYPE_PARTITIONING :
-            SCIP_CALL( collectCoefficients(scip, doubleequations, linvars, 0, nconsvars, 1.0, 1.0, SCIPconsIsTransformed(cons), SYM_SENSE_EQUATION, &matrixdata, nconssforvar) );
-            break;
-         case SCIP_SETPPCTYPE_PACKING :
-            SCIP_CALL( collectCoefficients(scip, doubleequations, linvars, 0, nconsvars, -SCIPinfinity(scip), 1.0, SCIPconsIsTransformed(cons), SYM_SENSE_INEQUALITY, &matrixdata, nconssforvar) );
-            break;
-         case SCIP_SETPPCTYPE_COVERING :
-            SCIP_CALL( collectCoefficients(scip, doubleequations, linvars, 0, nconsvars, 1.0, SCIPinfinity(scip), SCIPconsIsTransformed(cons), SYM_SENSE_INEQUALITY, &matrixdata, nconssforvar) );
-            break;
-         default:
-            SCIPerrorMessage("Unknown setppc type %d.\n", SCIPgetTypeSetppc(scip, cons));
-            return SCIP_ERROR;
-         }
-      }
-      else if ( strcmp(conshdlrname, "xor") == 0 )
-      {
-         SCIP_VAR** curconsvars;
-         SCIP_VAR* var;
-
-         /* get number of variables of XOR constraint (without integer variable) */
-         nconsvars = SCIPgetNVarsXor(scip, cons);
-
-         /* get variables of XOR constraint */
-         curconsvars = SCIPgetVarsXor(scip, cons);
-         for (j = 0; j < nconsvars; ++j)
-         {
-            assert( curconsvars[j] != NULL );
-            consvars[j] = curconsvars[j];
-            consvals[j] = 1.0;
-         }
-
-         /* intVar of xor constraint might have been removed */
-         var = SCIPgetIntVarXor(scip, cons);
-         if ( var != NULL )
-         {
-            consvars[nconsvars] = var;
-            consvals[nconsvars++] = 2.0;
-         }
-         assert( nconsvars <= nallvars );
-
-         SCIP_CALL( collectCoefficients(scip, doubleequations, consvars, consvals, nconsvars, (SCIP_Real) SCIPgetRhsXor(scip, cons),
-               (SCIP_Real) SCIPgetRhsXor(scip, cons), SCIPconsIsTransformed(cons), SYM_SENSE_XOR, &matrixdata, nconssforvar) );
-      }
-      else if ( strcmp(conshdlrname, "and") == 0 )
-      {
-         SCIP_VAR** curconsvars;
-
-         /* get number of variables of AND constraint (without resultant) */
-         nconsvars = SCIPgetNVarsAnd(scip, cons);
-
-         /* get variables of AND constraint */
-         curconsvars = SCIPgetVarsAnd(scip, cons);
-
-         for (j = 0; j < nconsvars; ++j)
-         {
-            assert( curconsvars[j] != NULL );
-            consvars[j] = curconsvars[j];
-            consvals[j] = 1.0;
-         }
-
-         assert( SCIPgetResultantAnd(scip, cons) != NULL );
-         consvars[nconsvars] = SCIPgetResultantAnd(scip, cons);
-         consvals[nconsvars++] = 2.0;
-         assert( nconsvars <= nallvars );
-
-         SCIP_CALL( collectCoefficients(scip, doubleequations, consvars, consvals, nconsvars, 0.0, 0.0,
-               SCIPconsIsTransformed(cons), SYM_SENSE_AND, &matrixdata, nconssforvar) );
-      }
-      else if ( strcmp(conshdlrname, "or") == 0 )
-      {
-         SCIP_VAR** curconsvars;
-
-         /* get number of variables of OR constraint (without resultant) */
-         nconsvars = SCIPgetNVarsOr(scip, cons);
-
-         /* get variables of OR constraint */
-         curconsvars = SCIPgetVarsOr(scip, cons);
-
-         for (j = 0; j < nconsvars; ++j)
-         {
-            assert( curconsvars[j] != NULL );
-            consvars[j] = curconsvars[j];
-            consvals[j] = 1.0;
-         }
-
-         assert( SCIPgetResultantOr(scip, cons) != NULL );
-         consvars[nconsvars] = SCIPgetResultantOr(scip, cons);
-         consvals[nconsvars++] = 2.0;
-         assert( nconsvars <= nallvars );
-
-         SCIP_CALL( collectCoefficients(scip, doubleequations, consvars, consvals, nconsvars, 0.0, 0.0,
-               SCIPconsIsTransformed(cons), SYM_SENSE_OR, &matrixdata, nconssforvar) );
-      }
-      else if ( strcmp(conshdlrname, "logicor") == 0 )
-      {
-         SCIP_CALL( collectCoefficients(scip, doubleequations, SCIPgetVarsLogicor(scip, cons), 0, SCIPgetNVarsLogicor(scip, cons),
-               1.0, SCIPinfinity(scip), SCIPconsIsTransformed(cons), SYM_SENSE_INEQUALITY, &matrixdata, nconssforvar) );
-      }
-      else if ( strcmp(conshdlrname, "knapsack") == 0 )
-      {
-         SCIP_Longint* weights;
-
-         nconsvars = SCIPgetNVarsKnapsack(scip, cons);
-
-         /* copy Longint array to SCIP_Real array and get active variables of constraint */
-         weights = SCIPgetWeightsKnapsack(scip, cons);
-         for (j = 0; j < nconsvars; ++j)
-            consvals[j] = (SCIP_Real) weights[j];
-         assert( nconsvars <= nallvars );
-
-         SCIP_CALL( collectCoefficients(scip, doubleequations, SCIPgetVarsKnapsack(scip, cons), consvals, nconsvars, -SCIPinfinity(scip),
-               (SCIP_Real) SCIPgetCapacityKnapsack(scip, cons), SCIPconsIsTransformed(cons), SYM_SENSE_INEQUALITY, &matrixdata, nconssforvar) );
-      }
-      else if ( strcmp(conshdlrname, "varbound") == 0 )
-      {
-         consvars[0] = SCIPgetVarVarbound(scip, cons);
-         consvals[0] = 1.0;
-
-         consvars[1] = SCIPgetVbdvarVarbound(scip, cons);
-         consvals[1] = SCIPgetVbdcoefVarbound(scip, cons);
-
-         SCIP_CALL( collectCoefficients(scip, doubleequations, consvars, consvals, 2, SCIPgetLhsVarbound(scip, cons),
-               SCIPgetRhsVarbound(scip, cons), SCIPconsIsTransformed(cons), SYM_SENSE_INEQUALITY, &matrixdata, nconssforvar) );
-      }
-      else if ( strcmp(conshdlrname, "bounddisjunction") == 0 )
-      {
-         /* To model bound disjunctions, we normalize each constraint
-          * \f[
-          *   (x_1 \{\leq,\geq\} b_1) \vee \ldots \vee (x_n \{\leq,\geq\} b_n)
-          * \f]
-          * to a constraint of type
-          * \f[
-          *   (x_1 \leq b'_1 \vee \ldots \vee (x_n \leq b'_n).
-          * \f]
-          *
-          * If no variable appears twice in such a normalized constraint, we say this bound disjunction
-          * is of type 1. If the bound disjunction has length two and both disjunctions contain the same variable,
-          * we say the bound disjunction is of type 2. Further bound disjunctions are possible, but can currently
-          * not be handled.
-          *
-          * Bound disjunctions of type 1 are modeled as the linear constraint
-          * \f[
-          *    b'_1 \cdot x_1 + \ldots +  b'_n \cdot x_n = 0
-          * \f]
-          * and bound disjunctions of type 2 are modeled as the linear constraint
-          * \f[
-          *    \min\{b'_1, b'_2\} \leq x_1 \leq \max\{b'_1, b'_2\}.
-          * \f]
-          * Note that problems arise if \fb'_i = 0\f for some variable \fx_i\f, because its coefficient in the
-          * linear constraint is 0. To avoid this, we replace 0 by a special number.
-          */
-         SCIP_VAR** bounddisjvars;
-         SCIP_BOUNDTYPE* boundtypes;
-         SCIP_Real* bounds;
-         SCIP_Bool repetition = FALSE;
-         int nbounddisjvars;
-         int k;
-
-         /* collect coefficients for normalized constraint */
-         nbounddisjvars = SCIPgetNVarsBounddisjunction(scip, cons);
-         bounddisjvars = SCIPgetVarsBounddisjunction(scip, cons);
-         boundtypes = SCIPgetBoundtypesBounddisjunction(scip, cons);
-         bounds = SCIPgetBoundsBounddisjunction(scip, cons);
-
-         /* copy data */
-         for (j = 0; j < nbounddisjvars; ++j)
-         {
-            consvars[j] = bounddisjvars[j];
-
-            /* normalize bounddisjunctions to SCIP_BOUNDTYPE_LOWER */
-            if ( boundtypes[j] == SCIP_BOUNDTYPE_LOWER )
-               consvals[j] = - bounds[j];
-            else
-               consvals[j] = bounds[j];
-
-            /* special treatment of 0 values */
-            if ( SCIPisZero(scip, consvals[j]) )
-               consvals[j] = SCIP_SPECIALVAL;
-
-            /* detect whether a variable appears in two literals */
-            for (k = 0; k < j && ! repetition; ++k)
+            /* if adapted graph is equivalent to original graph, we don't need to check further graphs */
+            if ( SYMcheckGraphsAreIdentical(scip, symtype, graph, graphs[graphperm[c]]) )
             {
-               if ( consvars[j] == consvars[k] )
-                  repetition = TRUE;
+#ifdef SCIP_DISPLAY_SYM_CHECK
+               SCIPinfoMessage(scip, NULL, "\tconstraint is symmetric to itself\n");
+#endif
+               SCIP_CALL( SCIPfreeSymgraph(scip, &graph) );
+               continue;
             }
 
-            /* stop, we cannot handle bounddisjunctions with more than two variables that contain a variable twice */
-            if ( repetition && nbounddisjvars > 2 )
+            /* check whether graph has an isomorphic counterpart */
+            found = FALSE;
+            for (d = groupbegins[g]; d < groupbegins[g+1] && ! found; ++d)
             {
-               *success = FALSE;
+               found = SYMcheckGraphsAreIdentical(scip, symtype, graph, graphs[graphperm[d]]);
 
-               SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL,
-                  "   Deactivated symmetry handling methods, there exist constraints that cannot be handled by symmetry methods.\n");
-
-               if ( usecolumnsparsity )
-                  SCIPfreeBlockMemoryArrayNull(scip, &nconssforvar, nvars);
-
-               SCIPfreeBlockMemoryArrayNull(scip, &consvals, nallvars);
-               SCIPfreeBlockMemoryArrayNull(scip, &consvars, nallvars);
-               SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhsidx, 2 * nactiveconss);
-               SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhssense, 2 * nactiveconss);
-               SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhscoef, 2 * nactiveconss);
-               SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matvaridx, matrixdata.nmaxmatcoef);
-               SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matrhsidx, matrixdata.nmaxmatcoef);
-               SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matidx, matrixdata.nmaxmatcoef);
-               SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matcoef, matrixdata.nmaxmatcoef);
-               SCIPfreeBlockMemoryArrayNull(scip, &vars, nvars);
-
-               return SCIP_OKAY;
+#ifdef SCIP_DISPLAY_SYM_CHECK
+               SCIPinfoMessage(scip, NULL, "\tconstraint is %ssymmetric to constraint %d\n\t", !found ? "not " : "", d);
+               SCIP_CALL( SCIPprintCons(scip, conss[graphperm[d]], NULL) );
+               SCIPinfoMessage(scip, NULL, "\n");
+#endif
             }
-         }
-         assert( ! repetition || nbounddisjvars == 2 );
 
-         /* if no variable appears twice */
-         if ( ! repetition )
-         {
-            /* add information for bounddisjunction of type 1 */
-            SCIP_CALL( collectCoefficients(scip, doubleequations, consvars, consvals, nbounddisjvars, 0.0, 0.0,
-                  SCIPconsIsTransformed(cons), SYM_SENSE_BOUNDIS_TYPE_1, &matrixdata, nconssforvar) );
-         }
-         else
-         {
-            /* add information for bounddisjunction of type 2 */
-            SCIP_Real lhs;
-            SCIP_Real rhs;
+            SCIP_CALL( SCIPfreeSymgraph(scip, &graph) );
 
-            lhs = MIN(consvals[0], consvals[1]);
-            rhs = MAX(consvals[0], consvals[1]);
-
-            consvals[0] = 1.0;
-
-            SCIP_CALL( collectCoefficients(scip, doubleequations, consvars, consvals, 1, lhs, rhs,
-                  SCIPconsIsTransformed(cons), SYM_SENSE_BOUNDIS_TYPE_2, &matrixdata, nconssforvar) );
-         }
-      }
-      else if ( strcmp(conshdlrname, "nonlinear") == 0 )
-      {
-         SCIP_EXPR* expr;
-         SCIP_EXPR* rootexpr;
-
-         rootexpr = SCIPgetExprNonlinear(cons);
-         assert(rootexpr != NULL);
-
-         /* for nonlinear constraints, only collect auxiliary variables for now */
-         SCIP_CALL( SCIPexpriterInit(it, rootexpr, SCIP_EXPRITER_DFS, TRUE) );
-         SCIPexpriterSetStagesDFS(it, SCIP_EXPRITER_ENTEREXPR);
-
-         for (expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it)) /*lint !e441*/ /*lint !e440*/
-         {
-            assert( SCIPexpriterGetStageDFS(it) == SCIP_EXPRITER_ENTEREXPR );
-
-            /* for variables, we check whether they appear nonlinearly and store the result in the resp. array */
-            if ( SCIPisExprVar(scip, expr) )
+            if ( ! found )
             {
-               assert(*isnonlinvar != NULL);
-               (*isnonlinvar)[SCIPvarGetProbindex(SCIPgetVarExprVar(expr))] = (SCIPexpriterGetParentDFS(it) != rootexpr || !SCIPisExprSum(scip, rootexpr));
-            }
-            else
-            {
-               SCIP_VAR* auxvar = SCIPgetExprAuxVarNonlinear(expr);
-
-               if ( auxvar != NULL && !SCIPhashsetExists(auxvars, (void*) auxvar) )
-               {
-                  SCIP_CALL( SCIPhashsetInsert(auxvars, SCIPblkmem(scip), (void*) auxvar) );
-               }
-
-               if ( SCIPisExprValue(scip, expr) )
-                  ++exprdata.nuniqueconstants;
-               else if ( SCIPisExprSum(scip, expr) )
-               {
-                  ++exprdata.nuniqueoperators;
-                  ++exprdata.nuniqueconstants;
-                  exprdata.nuniquecoefs += SCIPexprGetNChildren(expr);
-               }
-               else
-                  ++exprdata.nuniqueoperators;
+#ifdef SCIP_DISPLAY_SYM_CHECK
+               SCIPfreeBufferArray(scip, &covered);
+#endif
+               SCIPerrorMessage("permutation %d is not a symmetry\n", p);
+               return SCIP_ERROR;
             }
          }
       }
-      else
-      {
-         /* if constraint is not one of the previous types, it cannot be handled */
-         SCIPerrorMessage("Cannot determine symmetries for constraint <%s> of constraint handler <%s>.\n",
-            SCIPconsGetName(cons), SCIPconshdlrGetName(conshdlr) );
-         return SCIP_ERROR;
-      }
-   }
-   assert( matrixdata.nrhscoef <= 2 * (nactiveconss - nnlconss) );
-   assert( matrixdata.nrhscoef >= 0 );
-
-   SCIPfreeBlockMemoryArray(scip, &consvals, nallvars);
-   SCIPfreeBlockMemoryArray(scip, &consvars, nallvars);
-
-   /* if no active constraint contains active variables */
-   if ( nnlconss == 0 && matrixdata.nrhscoef == 0 )
-   {
-      *success = TRUE;
-
-      if ( usecolumnsparsity )
-         SCIPfreeBlockMemoryArrayNull(scip, &nconssforvar, nvars);
-
-      /* free matrix data */
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhsidx, 2 * nactiveconss);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhssense, 2 * nactiveconss);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhscoef, 2 * nactiveconss);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matvaridx, matrixdata.nmaxmatcoef);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matrhsidx, matrixdata.nmaxmatcoef);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matidx, matrixdata.nmaxmatcoef);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matcoef, matrixdata.nmaxmatcoef);
-
-      SCIPfreeBlockMemoryArray(scip, &vars, nvars);
-
-      return SCIP_OKAY;
    }
 
-   /* sort matrix coefficients (leave matrix array intact) */
-   SCIPsort(matrixdata.matidx, SYMsortMatCoef, (void*) matrixdata.matcoef, matrixdata.nmatcoef);
-
-   /* sort rhs types (first by sense, then by value, leave rhscoef intact) */
-   sortrhstype.vals = matrixdata.rhscoef;
-   sortrhstype.senses = matrixdata.rhssense;
-   sortrhstype.nrhscoef = matrixdata.nrhscoef;
-   SCIPsort(matrixdata.rhsidx, SYMsortRhsTypes, (void*) &sortrhstype, matrixdata.nrhscoef);
-
-   /* create map for variables to indices */
-   SCIP_CALL( SCIPhashtableCreate(&vartypemap, SCIPblkmem(scip), 5 * nvars, SYMhashGetKeyVartype, SYMhashKeyEQVartype, SYMhashKeyValVartype, (void*) scip) );
-   assert( vartypemap != NULL );
-
-   /* allocate space for mappings to colors */
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.permvarcolors, nvars) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.matcoefcolors, matrixdata.nmatcoef) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &matrixdata.rhscoefcolors, matrixdata.nrhscoef) );
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &uniquevararray, nvars) );
-
-   /* determine number of different coefficients */
-
-   /* find non-equivalent variables: same objective, lower and upper bounds, and variable type */
-   for (j = 0; j < nvars; ++j)
-   {
-      SCIP_VAR* var;
-
-      var = vars[j];
-      assert( var != NULL );
-
-      /* if the variable type should be fixed, just increase the color */
-      if ( SymmetryFixVar(fixedtype, var) || (nnlconss > 0 && SCIPhashsetExists(auxvars, (void*) var)) )
-      {
-         matrixdata.permvarcolors[j] = matrixdata.nuniquevars++;
-#ifdef SCIP_OUTPUT
-         SCIPdebugMsg(scip, "Detected variable <%s> of fixed type %d - color %d.\n", SCIPvarGetName(var), SCIPvarGetType(var), matrixdata.nuniquevars - 1);
+#ifdef SCIP_DISPLAY_SYM_CHECK
+   SCIPfreeBufferArray(scip, &covered);
 #endif
-      }
-      else
-      {
-         SYM_VARTYPE* vt;
 
-         vt = &uniquevararray[nuniquevararray];
-         assert( nuniquevararray <= matrixdata.nuniquevars );
+   SCIPfreeBufferArray(scip, &groupbegins);
+   SCIPfreeBufferArray(scip, &graphperm);
 
-         vt->obj = SCIPvarGetObj(var);
-         if ( local )
-         {
-            vt->lb = SCIPvarGetLbLocal(var);
-            vt->ub = SCIPvarGetUbLocal(var);
-         }
-         else
-         {
-            vt->lb = SCIPvarGetLbGlobal(var);
-            vt->ub = SCIPvarGetUbGlobal(var);
-         }
-         vt->type = SCIPvarGetType(var);
-         vt->nconss = usecolumnsparsity ? nconssforvar[j] : 0; /*lint !e613*/
-
-         if ( ! SCIPhashtableExists(vartypemap, (void*) vt) )
-         {
-            SCIP_CALL( SCIPhashtableInsert(vartypemap, (void*) vt) );
-            vt->color = matrixdata.nuniquevars;
-            matrixdata.permvarcolors[j] = matrixdata.nuniquevars++;
-            ++nuniquevararray;
-#ifdef SCIP_OUTPUT
-            SCIPdebugMsg(scip, "Detected variable <%s> of new type (probindex: %d, obj: %g, lb: %g, ub: %g, type: %d) - color %d.\n",
-               SCIPvarGetName(var), SCIPvarGetProbindex(var), vt->obj, vt->lb, vt->ub, vt->type, matrixdata.nuniquevars - 1);
-#endif
-         }
-         else
-         {
-            SYM_VARTYPE* vtr;
-
-            vtr = (SYM_VARTYPE*) SCIPhashtableRetrieve(vartypemap, (void*) vt);
-            matrixdata.permvarcolors[j] = vtr->color;
-         }
-      }
-   }
-
-   /* If every variable is unique, terminate. -> no symmetries can be present */
-   if ( matrixdata.nuniquevars == nvars )
+   for (c = nconss - 1; c >= 0; --c)
    {
-      *success = TRUE;
-
-      /* free matrix data */
-      SCIPfreeBlockMemoryArray(scip, &uniquevararray, nvars);
-
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhscoefcolors, matrixdata.nrhscoef);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matcoefcolors, matrixdata.nmatcoef);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.permvarcolors, nvars);
-      SCIPhashtableFree(&vartypemap);
-
-      if ( usecolumnsparsity )
-         SCIPfreeBlockMemoryArrayNull(scip, &nconssforvar, nvars);
-
-      if ( nnlconss > 0 )
-      {
-         SCIPfreeExpriter(&it);
-         SCIPhashsetFree(&auxvars, SCIPblkmem(scip));
-         SCIPfreeBlockMemoryArrayNull(scip, isnonlinvar, nvars);
-      }
-
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhsidx, 2 * nactiveconss);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhssense, 2 * nactiveconss);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhscoef, 2 * nactiveconss);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matvaridx, matrixdata.nmaxmatcoef);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matrhsidx, matrixdata.nmaxmatcoef);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matidx, matrixdata.nmaxmatcoef);
-      SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matcoef, matrixdata.nmaxmatcoef);
-
-      SCIPfreeBlockMemoryArray(scip, &vars, nvars);
-
-      return SCIP_OKAY;
+      SCIP_CALL( SCIPfreeSymgraph(scip, &graphs[c]) );
    }
-
-   /* find non-equivalent matrix entries (use sorting to avoid too many map calls) */
-   for (j = 0; j < matrixdata.nmatcoef; ++j)
-   {
-      int idx;
-
-      idx = matrixdata.matidx[j];
-      assert( 0 <= idx && idx < matrixdata.nmatcoef );
-
-      val = matrixdata.matcoef[idx];
-      assert( oldcoef == SCIP_INVALID || oldcoef <= val ); /*lint !e777*/
-
-      if ( ! SCIPisEQ(scip, val, oldcoef) )
-      {
-#ifdef SCIP_OUTPUT
-         SCIPdebugMsg(scip, "Detected new matrix entry type %f - color: %d\n.", val, matrixdata.nuniquemat);
-#endif
-         matrixdata.matcoefcolors[idx] = matrixdata.nuniquemat++;
-         oldcoef = val;
-      }
-      else
-      {
-         assert( matrixdata.nuniquemat > 0 );
-         matrixdata.matcoefcolors[idx] = matrixdata.nuniquemat - 1;
-      }
-   }
-
-   /* find non-equivalent rhs */
-   oldcoef = SCIP_INVALID;
-   for (j = 0; j < matrixdata.nrhscoef; ++j)
-   {
-      SYM_RHSSENSE sense;
-      int idx;
-
-      idx = matrixdata.rhsidx[j];
-      assert( 0 <= idx && idx < matrixdata.nrhscoef );
-      sense = matrixdata.rhssense[idx];
-      val = matrixdata.rhscoef[idx];
-
-      /* make sure that new senses are treated with new color */
-      if ( sense != oldsense )
-         oldcoef = SCIP_INVALID;
-      oldsense = sense;
-      assert( oldcoef == SCIP_INVALID || oldcoef <= val ); /*lint !e777*/
-
-      /* assign new color to new type */
-      if ( ! SCIPisEQ(scip, val, oldcoef) )
-      {
-#ifdef SCIP_OUTPUT
-         SCIPdebugMsg(scip, "Detected new rhs type %f, type: %u - color: %d\n", val, sense, matrixdata.nuniquerhs);
-#endif
-         matrixdata.rhscoefcolors[idx] = matrixdata.nuniquerhs++;
-         oldcoef = val;
-      }
-      else
-      {
-         assert( matrixdata.nuniquerhs > 0 );
-         matrixdata.rhscoefcolors[idx] = matrixdata.nuniquerhs - 1;
-      }
-   }
-   assert( 0 < matrixdata.nuniquevars && matrixdata.nuniquevars <= nvars );
-   assert( 0 <= matrixdata.nuniquerhs && matrixdata.nuniquerhs <= matrixdata.nrhscoef );
-   assert( 0 <= matrixdata.nuniquemat && matrixdata.nuniquemat <= matrixdata.nmatcoef );
-
-   SCIPdebugMsg(scip, "Number of detected different variables: %d (total: %d).\n", matrixdata.nuniquevars, nvars);
-   SCIPdebugMsg(scip, "Number of detected different rhs types: %d (total: %d).\n", matrixdata.nuniquerhs, matrixdata.nrhscoef);
-   SCIPdebugMsg(scip, "Number of detected different matrix coefficients: %d (total: %d).\n", matrixdata.nuniquemat, matrixdata.nmatcoef);
-
-   /* do not compute symmetry if all variables are non-equivalent (unique) or if all matrix coefficients are different */
-   if ( matrixdata.nuniquevars < nvars && (matrixdata.nuniquemat == 0 || matrixdata.nuniquemat < matrixdata.nmatcoef) )
-   {
-      /* determine generators */
-      SCIP_CALL( SYMcomputeSymmetryGenerators(scip, maxgenerators, &matrixdata, &exprdata, nperms, nmaxperms,
-            perms, log10groupsize) );
-      assert( *nperms <= *nmaxperms );
-
-      /* SCIPisStopped() might call SCIPgetGap() which is only available after initpresolve */
-      if ( checksymmetries && SCIPgetStage(scip) > SCIP_STAGE_INITPRESOLVE && ! SCIPisStopped(scip) )
-      {
-         SCIP_CALL( checkSymmetriesAreSymmetries(scip, fixedtype, &matrixdata, *nperms, *perms) );
-      }
-
-      if ( *nperms > 0 )
-      {
-         SCIP_CALL( setSymmetryData(scip, vars, nvars, nbinvars, permvars, npermvars, nbinpermvars, *perms, *nperms,
-               nmovedvars, binvaraffected, compresssymmetries, compressthreshold, compressed) );
-      }
-      else
-      {
-         SCIPfreeBlockMemoryArrayNull(scip, isnonlinvar, nvars);
-         SCIPfreeBlockMemoryArray(scip, &vars, nvars);
-      }
-   }
-   else
-   {
-      SCIPfreeBlockMemoryArrayNull(scip, isnonlinvar, nvars);
-      SCIPfreeBlockMemoryArray(scip, &vars, nvars);
-   }
-   *success = TRUE;
-
-   /* free matrix data */
-   SCIPfreeBlockMemoryArray(scip, &uniquevararray, nvarsorig);
-
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhscoefcolors, matrixdata.nrhscoef);
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matcoefcolors, matrixdata.nmatcoef);
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.permvarcolors, nvarsorig);
-   SCIPhashtableFree(&vartypemap);
-
-   if ( usecolumnsparsity )
-      SCIPfreeBlockMemoryArrayNull(scip, &nconssforvar, nvarsorig);
-
-   /* free cons expr specific data */
-   if ( nnlconss > 0 )
-   {
-      assert( it != NULL );
-      assert( auxvars != NULL );
-
-      SCIPfreeExpriter(&it);
-      SCIPhashsetFree(&auxvars, SCIPblkmem(scip));
-   }
-
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhsidx, 2 * nactiveconss);
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhssense, 2 * nactiveconss);
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.rhscoef, 2 * nactiveconss);
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matvaridx, matrixdata.nmaxmatcoef);
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matrhsidx, matrixdata.nmaxmatcoef);
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matidx, matrixdata.nmaxmatcoef);
-   SCIPfreeBlockMemoryArrayNull(scip, &matrixdata.matcoef, matrixdata.nmaxmatcoef);
+   SCIPfreeBufferArray(scip, &graphs);
 
    return SCIP_OKAY;
 }
 
+/** computes symmetry group of a CIP */
+static
+SCIP_RETCODE computeSymmetryGroup(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries to be computed */
+   SCIP_Bool             compresssymmetries, /**< Should non-affected variables be removed from permutation to save memory? */
+   SCIP_Real             compressthreshold,  /**< if percentage of moved vars is at most threshold, compression is done */
+   int                   maxgenerators,      /**< maximal number of generators constructed (= 0 if unlimited) */
+   SYM_SPEC              fixedtype,          /**< variable types that must be fixed by symmetries */
+   SCIP_Bool             checksymmetries,    /**< Should all symmetries be checked after computation? */
+   SCIP_VAR***           permvars,           /**< pointer to permvars array */
+   int*                  npermvars,          /**< pointer to store number of permvars */
+   int*                  nbinpermvars,       /**< pointer to store number of binary permvars */
+   SCIP_Real**           permvardomaincenter, /**< pointer to store center points of variable domains */
+   SCIP_Bool**           isproperperm,       /**< pointer to store whether generators are proper permutations */
+   int***                perms,              /**< pointer to store permutation matrix (nperms x nvars) */
+   int*                  nperms,             /**< pointer to store number of permutations */
+   int*                  nmaxperms,          /**< pointer to store maximal number of permutations
+                                              *   (needed for freeing storage) */
+   int*                  nmovedvars,         /**< pointer to store number of vars affected
+                                              *   by symmetry (if usecompression) or NULL */
+   SCIP_Bool*            binvaraffected,     /**< pointer to store whether a binary variable is affected by symmetry */
+   SCIP_Bool*            compressed,         /**< pointer to store whether compression has been performed */
+   SCIP_Real*            log10groupsize,     /**< pointer to store log10 of size of group */
+   SCIP_Real*            symcodetime,        /**< pointer to store the time for symmetry code */
+   SCIP_Bool*            success             /**< pointer to store whether symmetry computation was successful */
+   )
+{
+   SCIP_CONS** conss;
+   SYM_GRAPH* graph;
+   int nconsnodes = 0;
+   int nvalnodes = 0;
+   int nopnodes = 0;
+   int nedges = 0;
+   int nconss;
+   int c;
+
+   assert( scip != NULL );
+   assert( permvars != NULL );
+   assert( npermvars != NULL );
+   assert( nbinpermvars != NULL );
+   assert( perms != NULL );
+   assert( nperms != NULL );
+   assert( nmaxperms != NULL );
+   assert( nmovedvars != NULL );
+   assert( binvaraffected != NULL );
+   assert( compressed != NULL );
+   assert( log10groupsize != NULL );
+   assert( symcodetime != NULL );
+   assert( success != NULL );
+
+   /* init pointers */
+   *permvars = NULL;
+   *npermvars = 0;
+   *nbinpermvars = 0;
+   *perms = NULL;
+   *nperms = 0;
+   *nmaxperms = 0;
+   *nmovedvars = -1;
+   *binvaraffected = FALSE;
+   *compressed = FALSE;
+   *log10groupsize = 0;
+   *success = FALSE;
+   *symcodetime = 0.0;
+
+   /* check whether all constraints can provide symmetry information */
+   if ( ! conshdlrsCanProvideSymInformation(scip, symtype) )
+      return SCIP_OKAY;
+
+   /* get symmetry detection graphs from constraints */
+   conss = SCIPgetConss(scip);
+   nconss = SCIPgetNConss(scip);
+
+   assert( conss != NULL || nconss == 0 );
+
+   /* exit if no constraints or no variables are available */
+   if ( nconss == 0 || SCIPgetNVars(scip) == 0 )
+   {
+      *success = TRUE;
+      return SCIP_OKAY;
+   }
+
+   /* get an estimate for the number of nodes and edges */
+   SCIP_CALL( estimateSymgraphSize(scip, &nopnodes, &nvalnodes, &nconsnodes, &nedges) );
+
+   /* create graph */
+   SCIP_CALL( SCIPcreateSymgraph(scip, symtype, &graph, SCIPgetVars(scip), SCIPgetNVars(scip),
+         nopnodes, nvalnodes, nconsnodes, nedges) );
+
+   *success = TRUE;
+   for (c = 0; c < nconss && *success; ++c)
+   {
+      if ( symtype == SYM_SYMTYPE_PERM )
+      {
+         SCIP_CALL( SCIPgetConsPermsymGraph(scip, conss[c], graph, success) );
+      }
+      else
+      {
+         assert( symtype == SYM_SYMTYPE_SIGNPERM );
+         SCIP_CALL( SCIPgetConsSignedPermsymGraph(scip, conss[c], graph, success) );
+      }
+
+      /* terminate early if graph could not be returned */
+      if ( ! *success )
+      {
+         SCIP_CALL( SCIPfreeSymgraph(scip, &graph) );
+
+         return SCIP_OKAY;
+      }
+   }
+
+   SCIP_CALL( SCIPcomputeSymgraphColors(scip, graph, fixedtype) );
+
+   /* terminate early in case all variables are different */
+   if ( (symtype == SYM_SYMTYPE_PERM && SCIPgetSymgraphNVarcolors(graph) == SCIPgetNVars(scip))
+      || (symtype == SYM_SYMTYPE_SIGNPERM && SCIPgetSymgraphNVarcolors(graph) == 2 * SCIPgetNVars(scip)) )
+   {
+      SCIP_CALL( SCIPfreeSymgraph(scip, &graph) );
+      return SCIP_OKAY;
+   }
+
+   /*
+    * actually compute symmetries
+    */
+   SCIP_CALL( SYMcomputeSymmetryGenerators(scip, maxgenerators, graph, nperms, nmaxperms,
+         perms, log10groupsize, symcodetime) );
+
+   if ( checksymmetries && *nperms > 0 )
+   {
+      SCIP_CALL( checkSymmetriesAreSymmetries(scip, symtype, *perms, *nperms, SCIPgetNVars(scip), fixedtype) );
+   }
+
+   /* potentially store symmetries */
+   if ( *nperms > 0 )
+   {
+      SCIP_VAR** vars;
+      int nvars;
+
+      nvars = SCIPgetNVars(scip);
+      SCIP_CALL( SCIPduplicateBlockMemoryArray(scip, &vars, SCIPgetVars(scip), nvars) ); /*lint !e666*/
+
+      SCIP_CALL( setSymmetryData(scip, symtype, vars, nvars, SCIPgetNBinVars(scip), permvars, npermvars, nbinpermvars,
+            permvardomaincenter, isproperperm, *perms, *nperms, nmovedvars, binvaraffected,
+            compresssymmetries, compressthreshold, compressed) );
+   }
+
+   /* free symmetry graph */
+   SCIP_CALL( SCIPfreeSymgraph(scip, &graph) );
+
+   return SCIP_OKAY;
+}
+
+/** returns whether a symmetry is a non-standard permutation */
+static
+SCIP_Bool isNonstandardPerm(
+   SCIP*                 scip,               /**< SCIP instance */
+   int*                  symmetry,           /**< a symmetry encoded as a signed permutation */
+   SCIP_VAR**            vars,               /**< array of variables the symmetry acts on */
+   int                   nvars               /**< number of variables in vars */
+   )
+{
+   int v;
+
+   assert( symmetry != NULL );
+   assert( vars != NULL );
+   assert( nvars > 0 );
+
+   for (v = 0; v < nvars; ++v)
+   {
+      /* the symmetry is signed */
+      if ( symmetry[v] >= nvars )
+         return TRUE;
+
+      /* the domain of symmetric variables is different */
+      if ( !SCIPisEQ(scip, SCIPvarGetLbLocal(vars[v]), SCIPvarGetLbLocal(vars[symmetry[v]]))
+         || !SCIPisEQ(scip, SCIPvarGetUbLocal(vars[v]), SCIPvarGetUbLocal(vars[symmetry[v]])) )
+      {
+         assert( SCIPisEQ(scip, SCIPvarGetUbLocal(vars[v]) - SCIPvarGetLbLocal(vars[v]),
+               SCIPvarGetUbLocal(vars[symmetry[v]]) - SCIPvarGetLbLocal(vars[symmetry[v]])) );
+         return TRUE;
+      }
+   }
+
+   return FALSE;
+}
+
+/** checks whether component contains non-standard permutations
+ *
+ *  If all symmetries are standard permutations, stores them as such.
+ */
+static
+SCIP_RETCODE checkComponentsForNonstandardPerms(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata            /**< propagator data */
+   )
+{
+   int* components;
+   int* componentbegins;
+   int ncomponents;
+   int i;
+   int c;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( propdata->ncomponents > 0 );
+   assert( propdata->components != NULL );
+   assert( propdata->componentbegins != NULL );
+
+   components = propdata->components;
+   componentbegins = propdata->componentbegins;
+   ncomponents = propdata->ncomponents;
+
+   SCIP_CALL( SCIPallocClearBlockMemoryArray(scip, &(propdata->componenthassignedperm), ncomponents) );
+
+   /* stop if no non-standard permutations can exist */
+   if ( (SYM_SYMTYPE) propdata->symtype == SYM_SYMTYPE_PERM )
+      return SCIP_OKAY;
+
+   /* for each component, check whether it has a non-standard permutation  */
+   for (c = 0; c < ncomponents; ++c)
+   {
+      for (i = componentbegins[c]; i < componentbegins[c + 1]; ++i)
+      {
+         if ( isNonstandardPerm(scip, propdata->perms[components[i]], propdata->permvars, propdata->npermvars) )
+         {
+            propdata->componenthassignedperm[c] = TRUE;
+            break;
+         }
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+/** ensures that the symmetry components are already computed */
+static
+SCIP_RETCODE ensureSymmetryComponentsComputed(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata            /**< propagator data */
+   )
+{
+   assert( scip != NULL );
+   assert( propdata != NULL );
+
+   /* symmetries must have been determined */
+   assert( propdata->nperms >= 0 );
+
+   /* stop if already computed */
+   if ( propdata->ncomponents >= 0 )
+      return SCIP_OKAY;
+
+   /* compute components */
+   assert( propdata->ncomponents == -1 );
+   assert( propdata->components == NULL );
+   assert( propdata->componentbegins == NULL );
+   assert( propdata->vartocomponent == NULL );
+
+#ifdef SCIP_OUTPUT_COMPONENT
+   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) component computation started\n", SCIPgetSolvingTime(scip));
+#endif
+
+   SCIP_CALL( SCIPcomputeComponentsSym(scip, (SYM_SYMTYPE) propdata->symtype, propdata->perms, propdata->nperms,
+         propdata->permvars, propdata->npermvars, FALSE, &propdata->components, &propdata->componentbegins,
+         &propdata->vartocomponent, &propdata->componentblocked, &propdata->ncomponents) );
+
+#ifdef SCIP_OUTPUT_COMPONENT
+   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) component computation finished\n", SCIPgetSolvingTime(scip));
+#endif
+
+   assert( propdata->components != NULL );
+   assert( propdata->componentbegins != NULL );
+   assert( propdata->ncomponents > 0 );
+
+   /* structure of symmetries can be simplified if they are standard permutations */
+   SCIP_CALL( checkComponentsForNonstandardPerms(scip, propdata) );
+   assert( propdata->componenthassignedperm != NULL );
+
+   return SCIP_OKAY;
+}
+
+
+/** ensures that permvarmap is initialized */
+static
+SCIP_RETCODE ensureSymmetryPermvarmapComputed(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata            /**< propagator data */
+   )
+{
+   int v;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+
+   /* symmetries must have been determined */
+   assert( propdata->nperms >= 0 );
+
+   /* stop if already computed */
+   if ( propdata->permvarmap != NULL )
+      return SCIP_OKAY;
+
+   /* create hashmap for storing the indices of variables */
+   SCIP_CALL( SCIPhashmapCreate(&propdata->permvarmap, SCIPblkmem(scip), propdata->npermvars) );
+
+   /* insert variables into hashmap  */
+   for (v = 0; v < propdata->npermvars; ++v)
+   {
+      SCIP_CALL( SCIPhashmapInsertInt(propdata->permvarmap, propdata->permvars[v], v) );
+   }
+
+   return SCIP_OKAY;
+}
+
+
+/** ensures that permstrans is initialized */
+static
+SCIP_RETCODE ensureSymmetryPermstransComputed(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata            /**< propagator data */
+   )
+{
+   int v;
+   int p;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+
+   /* symmetries must have been determined */
+   assert( propdata->nperms >= 0 );
+
+   /* stop if already computed */
+   if ( propdata->permstrans != NULL )
+      return SCIP_OKAY;
+
+   /* transpose symmetries matrix here */
+   assert( propdata->permstrans == NULL );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->permstrans, propdata->npermvars) );
+   for (v = 0; v < propdata->npermvars; ++v)
+   {
+      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(propdata->permstrans[v]), propdata->nmaxperms) );
+      for (p = 0; p < propdata->nperms; ++p)
+         propdata->permstrans[v][p] = propdata->perms[p][v];
+   }
+
+   return SCIP_OKAY;
+}
+
+
+/** returns whether a SCIP instance has an active inferred binary variable */
+static
+SCIP_Bool hasInferredBinVar(
+   SCIP*                 scip                /**< SCIP instance */
+   )
+{
+   SCIP_VAR** vars;
+   int start;
+   int end;
+   int i;
+
+   assert( scip != NULL );
+
+   /* check for variables declared binary or implied binary */
+   if ( SCIPgetNBinVars(scip) > 0 || SCIPgetNBinImplVars(scip) > 0 )
+      return TRUE;
+
+   /* check for inferred binary variables among integers and continuous implied integral variables */
+   vars = SCIPgetVars(scip);
+   assert( vars != NULL );
+
+   start = 0;
+   end = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
+   assert( end >= start );
+   for (i = start; i < end; ++i)
+   {
+      if( SCIPvarIsBinary(vars[i]) )
+         return TRUE;
+   }
+
+   return FALSE;
+}
+
+
+/** returns whether a SCIP instance has an active inferred integer variable */
+static
+SCIP_Bool hasInferredIntVar(
+   SCIP*                 scip                /**< SCIP instance */
+   )
+{
+   SCIP_VAR** vars;
+   int start;
+   int end;
+   int i;
+
+   assert( scip != NULL );
+
+   vars = SCIPgetVars(scip);
+   assert( vars != NULL );
+
+   /* check for non-binary variables among integer variables */
+   start = SCIPgetNBinVars(scip);
+   end = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip);
+   for (i = start; i < end; ++i)
+   {
+      if( ! SCIPvarIsBinary(vars[i]) )
+         return TRUE;
+   }
+
+   /* check for non-binary variables among implied integral variables */
+   start = end + SCIPgetNBinImplVars(scip);
+   end = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
+   assert( end >= start );
+   for (i = start; i < end; ++i)
+   {
+      if( ! SCIPvarIsBinary(vars[i]) )
+         return TRUE;
+   }
+
+   return FALSE;
+}
+
+
+/** returns whether any allowed symmetry handling method is effective for the problem instance */
+static
+SCIP_Bool testSymmetryComputationRequired(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata            /**< propagator data */
+   )
+{
+   /* must always compute symmetry if it is enforced */
+   if ( propdata->enforcecomputesymmetry )
+      return TRUE;
+
+   /* avoid trivial cases */
+   if ( SCIPgetNVars(scip) <= 0 )
+      return FALSE;
+
+   /* for dynamic symmetry handling or orbital reduction, branching must be possible */
+   if ( propdata->usedynamicprop || ISORBITALREDUCTIONACTIVE(propdata->usesymmetry) )
+   {
+      /* @todo a proper test whether variables can be branched on or not */
+      if ( SCIPgetNBinVars(scip) > 0 )
+         return TRUE;
+      if ( SCIPgetNIntVars(scip) > 0 )
+         return TRUE;
+      /* continuous variables can be branched on if nonlinear constraints exist */
+      if ( SCIPconshdlrGetNActiveConss(propdata->conshdlr_nonlinear) > 0 )
+         return TRUE;
+   }
+
+   /* for SST, matching leadervartypes */
+   if ( ISSSTACTIVE(propdata->usesymmetry) )
+   {
+      if ( ISSSTBINACTIVE(propdata->sstleadervartype) && hasInferredBinVar(scip) ) /*lint !e641*/
+         return TRUE;
+      if ( ISSSTINTACTIVE(propdata->sstleadervartype) && hasInferredIntVar(scip) ) /*lint !e641*/
+         return TRUE;
+      if ( ISSSTCONTACTIVE(propdata->sstleadervartype) && SCIPgetNContVars(scip) > 0 ) /*lint !e641*/
+         return TRUE;
+   }
+
+   /* for static symmetry handling constraints, binary variables must be present */
+   if ( ISSYMRETOPESACTIVE(propdata->usesymmetry) )
+   {
+      if ( SCIPgetNBinVars(scip) > 0 )
+         return TRUE;
+   }
+
+   /* if all tests above fail, then the symmetry handling methods cannot achieve anything */
+   return FALSE;
+}
 
 /** determines symmetry */
 static
@@ -2666,52 +2362,27 @@ SCIP_RETCODE determineSymmetry(
    )
 { /*lint --e{641}*/
    SCIP_Bool successful;
+   SCIP_Real symcodetime = 0.0;
    int maxgenerators;
-   int nhandleconss;
-   int nconss;
    unsigned int type = 0;
    int nvars;
-   int j;
-   int p;
+   int i;
 
    assert( scip != NULL );
    assert( propdata != NULL );
    assert( propdata->usesymmetry >= 0 );
-   assert( propdata->ofenabled || propdata->symconsenabled || propdata->sstenabled );
 
    /* do not compute symmetry if reoptimization is enabled */
    if ( SCIPisReoptEnabled(scip) )
-   {
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
       return SCIP_OKAY;
-   }
 
    /* do not compute symmetry if Benders decomposition enabled */
    if ( SCIPgetNActiveBenders(scip) > 0 )
-   {
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
       return SCIP_OKAY;
-   }
 
    /* skip symmetry computation if no graph automorphism code was linked */
    if ( ! SYMcanComputeSymmetry() )
    {
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
-
-      nconss = SCIPgetNActiveConss(scip);
-      nhandleconss = getNSymhandableConss(scip, propdata->conshdlr_nonlinear);
-
-      /* print verbMessage only if problem consists of symmetry handable constraints */
-      assert( nhandleconss <=  nconss );
-      if ( nhandleconss < nconss )
-         return SCIP_OKAY;
-
       SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL,
          "   Deactivated symmetry handling methods, since SCIP was built without symmetry detector (SYM=none).\n");
 
@@ -2720,42 +2391,16 @@ SCIP_RETCODE determineSymmetry(
 
    /* do not compute symmetry if there are active pricers */
    if ( SCIPgetNActivePricers(scip) > 0 )
-   {
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
-
       return SCIP_OKAY;
-   }
 
    /* avoid trivial cases */
    nvars = SCIPgetNVars(scip);
    if ( nvars <= 0 )
-   {
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
-
       return SCIP_OKAY;
-   }
 
-   /* do not compute symmetry if there are no binary variables and non-binary variables cannot be handled, but only binary variables would be used */
-   if ( propdata->onlybinarysymmetry && SCIPgetNBinVars(scip) == 0 )
-   {
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-
-      /* terminate if only Schreier Sims for binary variables is selected */
-      if ( propdata->sstenabled )
-      {
-         if ( ! ((ISSSTINTACTIVE(propdata->sstleadervartype) && SCIPgetNIntVars(scip) > 0)
-               || (ISSSTIMPLINTACTIVE(propdata->sstleadervartype) && SCIPgetNImplVars(scip) > 0)
-               || (ISSSTCONTACTIVE(propdata->sstleadervartype) && SCIPgetNContVars(scip) > 0)) )
-            return SCIP_OKAY;
-      }
-      else
-         return SCIP_OKAY;
-   }
+   /* do not compute symmetry if we cannot handle it */
+   if ( !testSymmetryComputationRequired(scip, propdata) )
+      return SCIP_OKAY;
 
    /* determine symmetry specification */
    if ( SCIPgetNBinVars(scip) > 0 )
@@ -2779,49 +2424,15 @@ SCIP_RETCODE determineSymmetry(
          (symspecrequire & (int) SYM_SPEC_INTEGER) != 0 ? '+' : '-',
          (symspecrequire & (int) SYM_SPEC_REAL) != 0 ? '+' : '-');
 
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
-
       return SCIP_OKAY;
-   }
-
-   /* if a restart occured, possibly prepare symmetry data to be recomputed */
-   if ( isSymmetryRecomputationRequired(scip, propdata) )
-   {
-      /* reset symmetry information */
-      SCIP_CALL( delSymConss(scip, propdata) );
-      SCIP_CALL( freeSymmetryData(scip, propdata) );
-
-      propdata->lastrestart = SCIPgetNRuns(scip);
-      propdata->offoundreduction = FALSE;
    }
 
    /* skip computation if symmetry has already been computed */
    if ( propdata->computedsymmetry )
       return SCIP_OKAY;
 
-   /* skip symmetry computation if there are constraints that cannot be handled by symmetry */
-   nconss = SCIPgetNActiveConss(scip);
-   nhandleconss = getNSymhandableConss(scip, propdata->conshdlr_nonlinear);
-   if ( nhandleconss < nconss )
-   {
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL,
-         "   (%.1fs) symmetry computation skipped: there exist constraints that cannot be handled by symmetry methods.\n",
-         SCIPgetSolvingTime(scip));
-
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
-
-      return SCIP_OKAY;
-   }
-
    assert( propdata->npermvars == 0 );
    assert( propdata->permvars == NULL );
-#ifndef NDEBUG
-   assert( propdata->permvarsobj == NULL );
-#endif
    assert( propdata->nperms < 0 );
    assert( propdata->nmaxperms == 0 );
    assert( propdata->perms == NULL );
@@ -2846,11 +2457,13 @@ SCIP_RETCODE determineSymmetry(
    maxgenerators = MIN(maxgenerators, MAXGENNUMERATOR / nvars);
 
    /* actually compute (global) symmetry */
-   SCIP_CALL( computeSymmetryGroup(scip, propdata->doubleequations, propdata->compresssymmetries, propdata->compressthreshold,
-	 maxgenerators, symspecrequirefixed, FALSE, propdata->checksymmetries, propdata->usecolumnsparsity, propdata->conshdlr_nonlinear,
-         &propdata->npermvars, &propdata->nbinpermvars, &propdata->permvars, &propdata->nperms, &propdata->nmaxperms,
-         &propdata->perms, &propdata->log10groupsize, &propdata->nmovedvars, &propdata->isnonlinvar,
-         &propdata->binvaraffected, &propdata->compressed, &successful) );
+   SCIP_CALL( computeSymmetryGroup(scip, (SYM_SYMTYPE) propdata->symtype,
+         propdata->compresssymmetries, propdata->compressthreshold,
+         maxgenerators, symspecrequirefixed, propdata->checksymmetries, &propdata->permvars,
+         &propdata->npermvars, &propdata->nbinpermvars, &propdata->permvardomaincenter,
+         &propdata->isproperperm, &propdata->perms, &propdata->nperms, &propdata->nmaxperms,
+         &propdata->nmovedvars, &propdata->binvaraffected, &propdata->compressed,
+         &propdata->log10groupsize, &symcodetime, &successful) );
 
    /* mark that we have computed the symmetry group */
    propdata->computedsymmetry = TRUE;
@@ -2864,10 +2477,6 @@ SCIP_RETCODE determineSymmetry(
       assert( checkSymmetryDataFree(propdata) );
       SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) could not compute symmetry\n", SCIPgetSolvingTime(scip));
 
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
-
       return SCIP_OKAY;
    }
 
@@ -2875,14 +2484,12 @@ SCIP_RETCODE determineSymmetry(
    if ( propdata->nperms == 0 )
    {
       assert( checkSymmetryDataFree(propdata) );
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) no symmetry present\n", SCIPgetSolvingTime(scip));
-
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      propdata->sstenabled = FALSE;
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) no symmetry present (symcode time: %.2f)\n", SCIPgetSolvingTime(scip), symcodetime);
 
       return SCIP_OKAY;
    }
+   assert( propdata->nperms > 0 );
+   assert( propdata->npermvars > 0 );
 
    /* display statistics */
    SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) symmetry computation finished: %d generators found (max: ",
@@ -2895,7 +2502,7 @@ SCIP_RETCODE determineSymmetry(
       SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "%d", maxgenerators);
 
    /* display statistics: log10 group size, number of affected vars*/
-   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, ", log10 of symmetry group size: %.1f", propdata->log10groupsize);
+   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, ", log10 of symmetry group size: %.2f", propdata->log10groupsize);
 
    if ( propdata->displaynorbitvars )
    {
@@ -2906,240 +2513,12 @@ SCIP_RETCODE determineSymmetry(
       }
       SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, ", number of affected variables: %d)\n", propdata->nmovedvars);
    }
-   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, ")\n");
+   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, ") (symcode time: %.2f)\n", symcodetime);
 
-   /* exit if no binary variables are affected by symmetry and we cannot handle non-binary symmetries */
-   if ( ! propdata->binvaraffected )
+   /* capture all variables while they are in the permvars array */
+   for (i = 0; i < propdata->npermvars; ++i)
    {
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) no symmetry on binary variables present.\n", SCIPgetSolvingTime(scip));
-
-      /* disable OF and symmetry handling constraints based on symretopes */
-      propdata->ofenabled = FALSE;
-      propdata->symconsenabled = FALSE;
-      if ( ! propdata->sstenabled ||
-         ! ( ISSSTINTACTIVE(propdata->sstleadervartype) || ISSSTIMPLINTACTIVE(propdata->sstleadervartype)
-            || ISSSTCONTACTIVE(propdata->sstleadervartype) ) )
-      {
-         propdata->sstenabled = FALSE;
-
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) -> no handable symmetry found, free symmetry data.\n",
-            SCIPgetSolvingTime(scip));
-
-         /* free data and exit */
-         SCIP_CALL( freeSymmetryData(scip, propdata) );
-
-         return SCIP_OKAY;
-      }
-   }
-
-   assert( propdata->nperms > 0 );
-   assert( propdata->npermvars > 0 );
-
-   /* compute components */
-   assert( propdata->components == NULL );
-   assert( propdata->componentbegins == NULL );
-   assert( propdata->vartocomponent == NULL );
-
-#ifdef SCIP_OUTPUT_COMPONENT
-   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) component computation started\n", SCIPgetSolvingTime(scip));
-#endif
-
-   /* we only need the components for orbital fixing, orbitope and subgroup detection, and Schreier Sims constraints */
-   if ( propdata->ofenabled || ( propdata->symconsenabled && propdata->detectorbitopes )
-      || propdata->detectsubgroups || propdata->sstenabled )
-   {
-      SCIP_CALL( SCIPcomputeComponentsSym(scip, propdata->perms, propdata->nperms, propdata->permvars,
-            propdata->npermvars, FALSE, &propdata->components, &propdata->componentbegins,
-            &propdata->vartocomponent, &propdata->componentblocked, &propdata->ncomponents) );
-   }
-
-#ifdef SCIP_OUTPUT_COMPONENT
-   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "   (%.1fs) component computation finished\n", SCIPgetSolvingTime(scip));
-#endif
-
-   /* set up data for OF */
-   if ( propdata->ofenabled )
-   {
-      int componentidx;
-      int v;
-
-      /* transpose symmetries matrix here if necessary */
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->permstrans, propdata->npermvars) );
-      for (v = 0; v < propdata->npermvars; ++v)
-      {
-         SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(propdata->permstrans[v]), propdata->nmaxperms) );
-         for (p = 0; p < propdata->nperms; ++p)
-         {
-            if ( SCIPvarIsBinary(propdata->permvars[v]) || propdata->sstenabled )
-               propdata->permstrans[v][p] = propdata->perms[p][v];
-            else
-               propdata->permstrans[v][p] = v; /* ignore symmetry information on non-binary variables */
-         }
-      }
-
-      /* prepare array for active permutations */
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->inactiveperms, propdata->nperms) );
-      for (v = 0; v < propdata->nperms; ++v)
-         propdata->inactiveperms[v] = FALSE;
-
-      /* create hashmap for storing the indices of variables */
-      assert( propdata->permvarmap == NULL );
-      SCIP_CALL( SCIPhashmapCreate(&propdata->permvarmap, SCIPblkmem(scip), propdata->npermvars) );
-
-      /* prepare data structures */
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->permvarsevents, propdata->npermvars) );
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->bg0, propdata->npermvars) );
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->bg0list, propdata->npermvars) );
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->bg1, propdata->npermvars) );
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->bg1list, propdata->npermvars) );
-
-      /* insert variables into hashmap  */
-      assert( propdata->nmovedpermvars == -1 );
-      propdata->nmovedpermvars = 0;
-      for (v = 0; v < propdata->npermvars; ++v)
-      {
-         SCIP_CALL( SCIPhashmapInsertInt(propdata->permvarmap, propdata->permvars[v], v) );
-
-         propdata->bg0[v] = FALSE;
-         propdata->bg1[v] = FALSE;
-         propdata->permvarsevents[v] = -1;
-
-         /* collect number of moved permvars */
-         componentidx = propdata->vartocomponent[v];
-         if ( componentidx > -1 && ! propdata->componentblocked[componentidx] )
-         {
-            propdata->nmovedpermvars += 1;
-
-            if ( SCIPvarGetType(propdata->permvars[v]) == SCIP_VARTYPE_BINARY )
-               ++propdata->nmovedbinpermvars;
-            else if ( SCIPvarGetType(propdata->permvars[v]) == SCIP_VARTYPE_INTEGER )
-               ++propdata->nmovedintpermvars;
-            else if ( SCIPvarGetType(propdata->permvars[v]) == SCIP_VARTYPE_IMPLINT )
-               ++propdata->nmovedimplintpermvars;
-            else
-               ++propdata->nmovedcontpermvars;
-         }
-
-         /* Only catch binary variables, since integer variables should be fixed pointwise; implicit integer variables
-          * are not branched on. */
-         if ( SCIPvarGetType(propdata->permvars[v]) == SCIP_VARTYPE_BINARY )
-         {
-            /* catch whether binary variables are globally fixed; also store filter position */
-            SCIP_CALL( SCIPcatchVarEvent(scip, propdata->permvars[v], SCIP_EVENTTYPE_GLBCHANGED | SCIP_EVENTTYPE_GUBCHANGED,
-                  propdata->eventhdlr, (SCIP_EVENTDATA*) propdata, &propdata->permvarsevents[v]) );
-         }
-      }
-      assert( propdata->nbg1 == 0 );
-   }
-
-   /* set up data for Schreier Sims constraints or subgroup detection */
-   if ( (propdata->sstenabled || propdata->detectsubgroups) && ! propdata->ofenabled )
-   {
-      int v;
-
-      /* transpose symmetries matrix here if necessary */
-      assert( propdata->permstrans == NULL );
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->permstrans, propdata->npermvars) );
-      for (v = 0; v < propdata->npermvars; ++v)
-      {
-         SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(propdata->permstrans[v]), propdata->nmaxperms) );
-         for (p = 0; p < propdata->nperms; ++p)
-            propdata->permstrans[v][p] = propdata->perms[p][v];
-      }
-
-      /* create hashmap for storing the indices of variables */
-      assert( propdata->permvarmap == NULL );
-      SCIP_CALL( SCIPhashmapCreate(&propdata->permvarmap, SCIPblkmem(scip), propdata->npermvars) );
-
-      /* insert variables into hashmap  */
-      for (v = 0; v < propdata->npermvars; ++v)
-      {
-         SCIP_CALL( SCIPhashmapInsertInt(propdata->permvarmap, propdata->permvars[v], v) );
-      }
-   }
-
-   /* handle several general aspects */
-#ifndef NDEBUG
-   /* store objective coefficients for debug purposes */
-   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->permvarsobj, propdata->npermvars) );
-   for (j = 0; j < propdata->npermvars; ++j)
-      propdata->permvarsobj[j] = SCIPvarGetObj(propdata->permvars[j]);
-#endif
-
-   /* capture symmetric variables and forbid multi aggregation */
-
-   /* binary symmetries are always handled
-    *
-    * note: binary variables are in the beginning of permvars
-    */
-   if ( propdata->binvaraffected )
-   {
-      for (j = 0; j < propdata->nbinpermvars; ++j)
-      {
-         SCIP_CALL( SCIPcaptureVar(scip, propdata->permvars[j]) );
-
-         if ( propdata->compressed )
-         {
-            SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, propdata->permvars[j]) );
-         }
-         else
-         {
-            for (p = 0; p < propdata->nperms; ++p)
-            {
-               if ( propdata->perms[p][j] != j )
-               {
-                  SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, propdata->permvars[j]) );
-                  break;
-               }
-            }
-         }
-      }
-   }
-
-   /* if Schreier-Sims constraints are enabled, also capture symmetric variables and forbid multi aggregation of handable vars */
-   if ( propdata->sstenabled && propdata->sstleadervartype != (int) SCIP_SSTTYPE_BINARY )
-   {
-      int cnt;
-
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->nonbinpermvarcaptured,
-            propdata->npermvars - propdata->nbinpermvars) );
-      for (j = propdata->nbinpermvars, cnt = 0; j < propdata->npermvars; ++j, ++cnt)
-      {
-         if ( ! isLeadervartypeCompatible(propdata->permvars[j], propdata->sstleadervartype) )
-         {
-            propdata->nonbinpermvarcaptured[cnt] = FALSE;
-            continue;
-         }
-
-         SCIP_CALL( SCIPcaptureVar(scip, propdata->permvars[j]) );
-         propdata->nonbinpermvarcaptured[cnt] = TRUE;
-
-         if ( propdata->compressed )
-         {
-            SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, propdata->permvars[j]) );
-         }
-         else
-         {
-            for (p = 0; p < propdata->nperms; ++p)
-            {
-               if ( propdata->perms[p][j] != j )
-               {
-                  SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, propdata->permvars[j]) );
-                  break;
-               }
-            }
-         }
-      }
-   }
-
-   /* free original perms matrix if no symmetry constraints are added */
-   if ( ! propdata->symconsenabled && ! propdata->sstenabled )
-   {
-      for (p = 0; p < propdata->nperms; ++p)
-      {
-         SCIPfreeBlockMemoryArray(scip, &(propdata->perms)[p], propdata->npermvars);
-      }
-      SCIPfreeBlockMemoryArrayNull(scip, &propdata->perms, propdata->nmaxperms);
+      SCIP_CALL( SCIPcaptureVar(scip, propdata->permvars[i]) );
    }
 
    return SCIP_OKAY;
@@ -3156,7 +2535,7 @@ SCIP_RETCODE determineSymmetry(
  *  If @p activevars == NULL, then the function assumes all permutations of the component are active and therefore all
  *  moved vars are considered.
  *
- *  We need to keep track of the number of generatored columns, because we might not be able to detect all orbitopes.
+ *  We need to keep track of the number of generated columns, because we might not be able to detect all orbitopes.
  *  For example (1,2), (2,3), (3,4), (3,5) defines the symmetric group on {1,2,3,4,5}, but the generators we expect
  *  in our construction need shape (1,2), (2,3), (3,4), (4,5).
  *
@@ -3169,14 +2548,14 @@ SCIP_RETCODE checkTwoCyclePermsAreOrbitope(
    SCIP*                 scip,               /**< SCIP instance */
    SCIP_VAR**            permvars,           /**< array of all permutation variables */
    int                   npermvars,          /**< number of permutation variables */
-   int**                 perms,              /**< array of all permutations of the symmety group */
+   int**                 perms,              /**< array of all permutations of the symmetry group */
    int*                  activeperms,        /**< indices of the relevant permutations in perms */
    int                   ntwocycles,         /**< number of 2-cycles in the permutations */
    int                   nactiveperms,       /**< number of active permutations */
    int**                 orbitopevaridx,     /**< pointer to store variable index matrix */
    int*                  columnorder,        /**< pointer to store column order */
    int*                  nusedelems,         /**< pointer to store how often each element was used */
-   int*                  nusedcols,          /**< pointer to store numer of columns used in orbitope (or NULL) */
+   int*                  nusedcols,          /**< pointer to store number of columns used in orbitope (or NULL) */
    SCIP_Shortbool*       rowisbinary,        /**< pointer to store which rows are binary (or NULL) */
    SCIP_Bool*            isorbitope,         /**< buffer to store result */
    SCIP_Shortbool*       activevars          /**< bitset to store whether a variable is active (or NULL) */
@@ -3253,7 +2632,7 @@ SCIP_RETCODE checkTwoCyclePermsAreOrbitope(
    }
 
    /* in the subgroup case it might happen that a generator has less than ntwocycles many 2-cyles */
-   if ( row < ntwocycles )
+   if ( row != ntwocycles )
    {
       *isorbitope = FALSE;
       SCIPfreeBufferArray(scip, &usedperm);
@@ -3481,7 +2860,7 @@ SCIP_RETCODE buildSubgroupGraph(
    assert( propdata->ncomponents > 0 );
    assert( propdata->components != NULL );
    assert( propdata->componentbegins != NULL );
-   assert( !propdata->componentblocked[compidx] );
+   assert( ! propdata->componentblocked[compidx] );
 
    perms = propdata->perms;
    npermvars = propdata->npermvars;
@@ -3711,8 +3090,7 @@ SCIP_RETCODE addOrbitopeSubgroup(
    int**                 lexorder,           /**< pointer to array storing lexicographic order defined by sub orbitopes */
    int*                  nvarslexorder,      /**< number of variables in lexicographic order */
    int*                  maxnvarslexorder,   /**< maximum number of variables in lexicographic order */
-   SCIP_Bool             mayinteract,        /**< whether orbitope's symmetries might interact with other symmetries */
-   SCIP_Bool*            success             /**< whether the orbitpe could be added */
+   SCIP_Bool*            success             /**< whether the orbitope could be added */
    )
 {  /*lint --e{571}*/
    char name[SCIP_MAXSTRLEN];
@@ -3724,7 +3102,9 @@ SCIP_RETCODE addOrbitopeSubgroup(
    SCIP_CONS* cons;
    SCIP_Bool isorbitope;
    SCIP_Bool infeasible = FALSE;
+#ifndef NDEBUG
    int nactivevars = 0;
+#endif
    int ngencols = 0;
    int k;
 
@@ -3782,7 +3162,9 @@ SCIP_RETCODE addOrbitopeSubgroup(
          assert( ! activevars[varidx] );
 
          activevars[varidx] = TRUE;
+#ifndef NDEBUG
          ++nactivevars;
+#endif
       }
    }
    assert( nactivevars == nrows * ncols );
@@ -3807,6 +3189,10 @@ SCIP_RETCODE addOrbitopeSubgroup(
    {
       SCIPfreeBufferArray(scip, &nusedelems);
       SCIPfreeBufferArray(scip, &columnorder);
+      for (k = nrows - 1; k >= 0; --k)
+      {
+         SCIPfreeBufferArray(scip, &orbitopevaridx[k]);
+      }
       SCIPfreeBufferArray(scip, &orbitopevaridx);
       SCIPfreeBufferArray(scip, &activevars);
 
@@ -3881,13 +3267,22 @@ SCIP_RETCODE addOrbitopeSubgroup(
    (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "suborbitope_%d_%d", graphcoloridx, propdata->norbitopes);
 
    SCIP_CALL( SCIPcreateConsOrbitope(scip, &cons, name, orbitopevarmatrix,
-         SCIP_ORBITOPETYPE_FULL, nrows, ngencols, FALSE, mayinteract, FALSE, FALSE, propdata->conssaddlp,
-         TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+         SCIP_ORBITOPETYPE_FULL, nrows, ngencols, FALSE, FALSE, FALSE,
+         propdata->conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
    SCIP_CALL( SCIPaddCons(scip, cons) );
    *success = TRUE;
 
+   if( propdata->dispsyminfo )
+   {
+      SCIPinfoMessage(scip, NULL, "  detected subgroup acting as symmetric group on columns of %d x %d matrix\n",
+         nrows, ngencols);
+      SCIPinfoMessage(scip, NULL, "  use full orbitope constraint\n");
+   }
+
    /* do not release constraint here - will be done later */
+   SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genorbconss,
+      &propdata->genorbconsssize, propdata->ngenorbconss + 1) );
    propdata->genorbconss[propdata->ngenorbconss++] = cons;
    ++propdata->norbitopes;
 
@@ -3934,7 +3329,7 @@ SCIP_RETCODE addStrongSBCsSubgroup(
    {
       if ( *maxnvarsorder == 0 )
       {
-         *maxnvarsorder = graphcompbegins[graphcompidx + 1] - graphcompbegins[graphcompidx + 1];
+         *maxnvarsorder = graphcompbegins[graphcompidx + 1] - graphcompbegins[graphcompidx];
          *nvarsorder = 0;
 
          SCIP_CALL( SCIPallocBlockMemoryArray(scip, lexorder, *maxnvarsorder) );
@@ -3943,7 +3338,7 @@ SCIP_RETCODE addStrongSBCsSubgroup(
       {
          assert( *nvarsorder == *maxnvarsorder );
 
-         *maxnvarsorder += graphcompbegins[graphcompidx + 1] - graphcompbegins[graphcompidx + 1];
+         *maxnvarsorder += graphcompbegins[graphcompidx + 1] - graphcompbegins[graphcompidx];
 
          SCIP_CALL( SCIPreallocBlockMemoryArray(scip, lexorder, *nvarsorder, *maxnvarsorder) );
       }
@@ -3969,7 +3364,7 @@ SCIP_RETCODE addStrongSBCsSubgroup(
 
       SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, vars, vals, 0.0,
             SCIPinfinity(scip), propdata->conssaddlp, propdata->conssaddlp, TRUE,
-            FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+            TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
       SCIP_CALL( SCIPaddCons(scip, cons) );
 
@@ -3979,21 +3374,15 @@ SCIP_RETCODE addStrongSBCsSubgroup(
 #endif
 
       /* check whether we need to resize */
-      if ( propdata->ngenlinconss >= propdata->genlinconsssize )
-      {
-         int newsize;
-
-         newsize = SCIPcalcMemGrowSize(scip, propdata->ngenlinconss + 1);
-         assert( newsize > propdata->ngenlinconss );
-
-         SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &propdata->genlinconss, propdata->genlinconsssize, newsize) );
-
-         propdata->genlinconsssize = newsize;
-      }
-
+      SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genlinconss,
+         &propdata->genlinconsssize, propdata->ngenlinconss + 1) );
       propdata->genlinconss[propdata->ngenlinconss] = cons;
       ++propdata->ngenlinconss;
    }
+
+   if( propdata->dispsyminfo )
+      SCIPinfoMessage(scip, NULL, "  use %d SST cuts to sort first row\n",
+         graphcompbegins[graphcompidx+1] - graphcompbegins[graphcompidx] - 1);
 
    return SCIP_OKAY;
 }
@@ -4067,13 +3456,18 @@ SCIP_RETCODE addWeakSBCsSubgroup(
       {
          /* add element from lexorder to hashmap.
           * Use insert, as duplicate entries in lexorder is not permitted. */
-         assert( ! SCIPhashmapExists(varsinlexorder, (void*) (long) (*lexorder)[k]) ); /* Use int as pointer */
-         SCIP_CALL( SCIPhashmapInsertInt(varsinlexorder, (void*) (long) (*lexorder)[k], k) );
+         assert((*lexorder)[k] >= 0);
+         assert( ! SCIPhashmapExists(varsinlexorder, (void*) (size_t) (*lexorder)[k]) ); /* Use int as pointer */
+         SCIP_CALL( SCIPhashmapInsertInt(varsinlexorder, (void*) (size_t) (*lexorder)[k], k) );
       }
    }
 
    /* We will store the newest and the largest orbit and activeorb will be used to mark at which entry of the array
     * orbit the newly computed one will be stored. */
+   if ( ncompcolors > 0 )
+   {
+      SCIP_CALL( ensureSymmetryPermstransComputed(scip, propdata) );
+   }
    for (j = 0; j < ncompcolors; ++j)
    {
       int graphcomp;
@@ -4089,6 +3483,7 @@ SCIP_RETCODE addWeakSBCsSubgroup(
       graphcomp = chosencomppercolor[j];
       graphcompsize = graphcompbegins[graphcomp+1] - graphcompbegins[graphcomp];
       varidx = firstvaridxpercolor[j];
+      assert(varidx >= 0);
 
       /* if the first variable was already contained in another orbit or if there are no variables left anyway, skip the
        * component */
@@ -4097,7 +3492,7 @@ SCIP_RETCODE addWeakSBCsSubgroup(
 
       /* If varidx is in lexorder, then it must be the first entry of lexorder. */
       if ( varsinlexorder != NULL
-         && SCIPhashmapExists(varsinlexorder, (void*) (long) varidx)
+         && SCIPhashmapExists(varsinlexorder, (void*) (size_t) varidx)
          && lexorder != NULL && *lexorder != NULL && *maxnvarsorder > 0 && *nvarsorder > 0
          && (*lexorder)[0] != varidx )
          continue;
@@ -4155,7 +3550,7 @@ SCIP_RETCODE addWeakSBCsSubgroup(
 
          SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, vars, vals, 0.0,
                SCIPinfinity(scip), propdata->conssaddlp, propdata->conssaddlp, TRUE,
-               FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+               TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
          SCIP_CALL( SCIPaddCons(scip, cons) );
 
@@ -4165,21 +3560,13 @@ SCIP_RETCODE addWeakSBCsSubgroup(
 #endif
 
          /* check whether we need to resize */
-         if ( propdata->ngenlinconss >= propdata->genlinconsssize )
-         {
-            int newsize;
-
-            newsize = SCIPcalcMemGrowSize(scip, propdata->ngenlinconss + 1);
-            assert( newsize > propdata->ngenlinconss );
-
-            SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &propdata->genlinconss, propdata->genlinconsssize, newsize) );
-
-            propdata->genlinconsssize = newsize;
-         }
-
+         SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genlinconss,
+            &propdata->genlinconsssize, propdata->ngenlinconss + 1) );
          propdata->genlinconss[propdata->ngenlinconss] = cons;
          ++propdata->ngenlinconss;
       }
+      if ( orbitsize[activeorb] > 0 && propdata->dispsyminfo )
+         SCIPinfoMessage(scip, NULL, "  use %d SST cuts for leader %s\n", orbitsize[activeorb] - 1, SCIPvarGetName(vars[0]));
 
       /* possibly store lexicographic order defined by weak SBCs */
       if ( storelexorder )
@@ -4187,6 +3574,7 @@ SCIP_RETCODE addWeakSBCsSubgroup(
          int varidx;
 
          varidx = orbit[activeorb][0];
+         assert(varidx >= 0);
 
          if ( *maxnvarsorder == 0 )
          {
@@ -4207,13 +3595,13 @@ SCIP_RETCODE addWeakSBCsSubgroup(
             if ( varidx == (*lexorder)[0] )
             {
                /* lexorder is already ok!! */
-               assert( SCIPhashmapExists(varsinlexorder, (void*) (long) varidx) );
+               assert( SCIPhashmapExists(varsinlexorder, (void*) (size_t) varidx) );
             }
             else
             {
                /* Then varidx must not be in the lexorder,
                 * We must add it at the front of the array, and maintain the current order. */
-               assert( ! SCIPhashmapExists(varsinlexorder, (void*) (long) varidx) );
+               assert( ! SCIPhashmapExists(varsinlexorder, (void*) (size_t) varidx) );
 
                ++(*maxnvarsorder);
                ++(*nvarsorder);
@@ -4412,11 +3800,12 @@ int getNOrbitopesInComp(
 static
 SCIP_RETCODE detectAndHandleSubgroups(
    SCIP*                 scip,               /**< SCIP instance */
-   SCIP_PROPDATA*        propdata            /**< pointer to data of symmetry propagator */
+   SCIP_PROPDATA*        propdata,           /**< pointer to data of symmetry propagator */
+   int                   cidx                /**< index of component which shall be handled */
    )
 {
    int* genorder;
-   int i;
+   int p;
 #ifdef SCIP_DEBUG
    int norbitopes = 0;
    int nstrongsbcs = 0;
@@ -4426,16 +3815,37 @@ SCIP_RETCODE detectAndHandleSubgroups(
    SCIP_VAR** modifiedpermvars;
    int* nvarsincomponent;
 
+   int* graphcomponents;
+   int* graphcompbegins;
+   int* compcolorbegins;
+   int* chosencomppercolor = NULL;
+   int* firstvaridxpercolor = NULL;
+   int* usedperms;
+   int usedpermssize;
+   int ngraphcomponents;
+   int ncompcolors;
+   int ntwocycleperms;
+   int npermsincomp;
+   int nusedperms;
+   int ntrivialcolors = 0;
+   int j;
+   int* lexorder = NULL;
+   int nvarslexorder = 0;
+   int maxnvarslexorder = 0;
+   SCIP_Shortbool* permused;
+   SCIP_Bool handlednonbinarysymmetry = FALSE;
+   int norbitopesincomp;
+
    assert( scip != NULL );
    assert( propdata != NULL );
    assert( propdata->computedsymmetry );
+   assert( propdata->nperms >= 0 );
+   assert( 0 <= cidx && cidx < propdata->ncomponents );
    assert( propdata->components != NULL );
    assert( propdata->componentbegins != NULL );
-   assert( propdata->ncomponents > 0 );
-   assert( propdata->nperms >= 0 );
 
-   /* exit if no symmetry is present */
-   if ( propdata->nperms == 0 )
+   /* exit if no symmetry is present or component is blocked */
+   if ( propdata->nperms == 0 || propdata->componentblocked[cidx] )
       return SCIP_OKAY;
 
    /* exit if instance is too large */
@@ -4452,455 +3862,450 @@ SCIP_RETCODE detectAndHandleSubgroups(
 
    /* create arrays for modified permutations in case we adapt the lexicographic order because of suborbitopes */
    SCIP_CALL( SCIPallocBufferArray(scip, &modifiedperms, propdata->nperms) );
-   for (i = 0; i < propdata->nperms; ++i)
+   for (p = 0; p < propdata->nperms; ++p)
    {
-      SCIP_CALL( SCIPallocBufferArray(scip, &modifiedperms[i], propdata->npermvars) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &modifiedperms[p], propdata->npermvars) );
    }
    SCIP_CALL( SCIPallocBufferArray(scip, &modifiedpermvars, propdata->npermvars) );
 
    SCIP_CALL( SCIPallocClearBufferArray(scip, &nvarsincomponent, propdata->npermvars) );
-   for (i = 0; i < propdata->npermvars; ++i)
+   for (p = 0; p < propdata->npermvars; ++p)
    {
-      if ( propdata->vartocomponent[i] >= 0 )
-         ++nvarsincomponent[propdata->vartocomponent[i]];
+      if ( propdata->vartocomponent[p] >= 0 )
+         ++nvarsincomponent[propdata->vartocomponent[p]];
    }
 
-   SCIPdebugMsg(scip, "starting subgroup detection routine for %d components\n", propdata->ncomponents);
+   SCIPdebugMsg(scip, "starting subgroup detection routine for component %d\n", cidx);
 
-   /* iterate over components */
-   for (i = 0; i < propdata->ncomponents; ++i)
-   {
-      int* graphcomponents;
-      int* graphcompbegins;
-      int* compcolorbegins;
-      int* chosencomppercolor = NULL;
-      int* firstvaridxpercolor = NULL;
-      int* usedperms;
-      int usedpermssize;
-      int ngraphcomponents;
-      int ncompcolors;
-      int ntwocycleperms;
-      int npermsincomp;
-      int nusedperms;
-      int ntrivialcolors = 0;
-      int j;
-      int* lexorder = NULL;
-      int nvarslexorder = 0;
-      int maxnvarslexorder = 0;
-      SCIP_Shortbool* permused;
-      SCIP_Bool allpermsused = FALSE;
-      SCIP_Bool handlednonbinarysymmetry = FALSE;
-      int norbitopesincomp;
+   npermsincomp = propdata->componentbegins[cidx + 1] - propdata->componentbegins[cidx];
 
-      /* if component is blocked, skip it */
-      if ( propdata->componentblocked[i] )
-      {
-         SCIPdebugMsg(scip, "component %d has already been handled and will be skipped\n", i);
-         continue;
-      }
+   /* set the first npermsincomp entries of genorder; the others are not used for this component */
+   for (j = 0; j < npermsincomp; ++j)
+      genorder[j] = j;
 
-      npermsincomp = propdata->componentbegins[i + 1] - propdata->componentbegins[i];
+   SCIP_CALL( chooseOrderOfGenerators(scip, propdata, cidx, &genorder, &ntwocycleperms) );
 
-      /* set the first npermsincomp entries of genorder; the others are not used for this component */
-      for (j = 0; j < npermsincomp; ++j)
-         genorder[j] = j;
+   assert( ntwocycleperms >= 0 );
+   assert( ntwocycleperms <= npermsincomp );
 
-      SCIP_CALL( chooseOrderOfGenerators(scip, propdata, i, &genorder, &ntwocycleperms) );
-
-      assert( ntwocycleperms >= 0 );
-      assert( ntwocycleperms <= npermsincomp );
-
-      SCIPdebugMsg(scip, "component %d has %d permutations consisting of 2-cycles\n", i, ntwocycleperms);
+   SCIPdebugMsg(scip, "component %d has %d permutations consisting of 2-cycles\n", cidx, ntwocycleperms);
 
 #ifdef SCIP_MORE_DEBUG
-      SCIP_Bool* used;
-      int perm;
-      int p;
+   SCIP_Bool* used;
+   int perm;
+   int p;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &used, propdata->npermvars) );
+   for (p = propdata->componentbegins[cidx]; p < propdata->componentbegins[cidx+1]; ++p)
+   {
       int k;
 
-      SCIP_CALL( SCIPallocBufferArray(scip, &used, propdata->npermvars) );
-      for (p = propdata->componentbegins[i]; p < propdata->componentbegins[i+1]; ++p)
+      perm = propdata->components[p];
+
+      for (k = 0; k < propdata->npermvars; ++k)
+         used[k] = FALSE;
+
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "permutation %d\n", perm);
+
+      for (k = 0; k < propdata->npermvars; ++k)
       {
-         perm = propdata->components[p];
+         if ( used[k] )
+            continue;
 
-         for (k = 0; k < propdata->npermvars; ++k)
-            used[k] = FALSE;
+         j = propdata->perms[perm][k];
 
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "permutation %d\n", perm);
+         if ( k == j )
+            continue;
 
-         for (k = 0; k < propdata->npermvars; ++k)
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "(%s,", SCIPvarGetName(propdata->permvars[k]));
+         used[k] = TRUE;
+         while (j != k)
          {
-            if ( used[k] )
-               continue;
+            SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "%s,", SCIPvarGetName(propdata->permvars[j]));
+            used[j] = TRUE;
 
-            j = propdata->perms[perm][k];
-
-            if ( k == j )
-               continue;
-
-            SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "(%s,", SCIPvarGetName(propdata->permvars[k]));
-            used[k] = TRUE;
-            while (j != k)
-            {
-               SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "%s,", SCIPvarGetName(propdata->permvars[j]));
-               used[j] = TRUE;
-
-               j = propdata->perms[perm][j];
-            }
-            SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, ")");
+            j = propdata->perms[perm][j];
          }
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "\n");
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, ")");
       }
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "\n");
+   }
 
-      SCIPfreeBufferArray(scip, &used);
+   SCIPfreeBufferArray(scip, &used);
 #endif
 
-      if ( ntwocycleperms < 2 )
-      {
-         SCIPdebugMsg(scip, "  --> skip\n");
-         continue;
-      }
+   if ( ntwocycleperms < 2 )
+   {
+      SCIPdebugMsg(scip, "  --> skip\n");
+      goto FREEBASICMEM;
+   }
 
-      usedpermssize = ntwocycleperms / 2;
-      SCIP_CALL( SCIPallocBufferArray(scip, &usedperms, usedpermssize) );
-      SCIP_CALL( SCIPallocClearBufferArray(scip, &permused, npermsincomp) );
+   usedpermssize = ntwocycleperms / 2;
+   SCIP_CALL( SCIPallocBufferArray(scip, &usedperms, usedpermssize) );
+   SCIP_CALL( SCIPallocClearBufferArray(scip, &permused, npermsincomp) );
 
-      SCIP_CALL( buildSubgroupGraph(scip, propdata, genorder, ntwocycleperms, i,
-            &graphcomponents, &graphcompbegins, &compcolorbegins, &ngraphcomponents,
-            &ncompcolors, &usedperms, &nusedperms, usedpermssize, permused) );
+   SCIP_CALL( buildSubgroupGraph(scip, propdata, genorder, ntwocycleperms, cidx,
+         &graphcomponents, &graphcompbegins, &compcolorbegins, &ngraphcomponents,
+         &ncompcolors, &usedperms, &nusedperms, usedpermssize, permused) );
 
-      SCIPdebugMsg(scip, "  created subgroup detection graph using %d of the permutations\n", nusedperms);
+   SCIPdebugMsg(scip, "  created subgroup detection graph using %d of the permutations\n", nusedperms);
 
-      if ( nusedperms == npermsincomp )
-         allpermsused = TRUE;
+   assert( graphcomponents != NULL );
+   assert( graphcompbegins != NULL );
+   assert( compcolorbegins != NULL );
+   assert( ngraphcomponents > 0 );
+   assert( ncompcolors > 0 );
+   assert( nusedperms <= ntwocycleperms );
+   assert( ncompcolors < propdata->npermvars );
 
-      assert( graphcomponents != NULL );
-      assert( graphcompbegins != NULL );
-      assert( compcolorbegins != NULL );
-      assert( ngraphcomponents > 0 );
-      assert( ncompcolors > 0 );
-      assert( nusedperms <= ntwocycleperms );
-      assert( ncompcolors < propdata->npermvars );
+   if ( nusedperms == 0 )
+   {
+      SCIPdebugMsg(scip, "  -> skipping component, since less no permutation was used\n");
 
-      if ( nusedperms == 0 )
-      {
-         SCIPdebugMsg(scip, "  -> skipping component, since less no permutation was used\n");
+      SCIPfreeBufferArray(scip, &permused);
+      SCIPfreeBufferArray(scip, &usedperms);
 
-         SCIPfreeBufferArray(scip, &permused);
-         SCIPfreeBufferArray(scip, &usedperms);
+      goto FREEBASICMEM;
+   }
 
-         continue;
-      }
+   SCIPdebugMsg(scip, "  number of different colors in the graph: %d\n", ncompcolors);
 
-      SCIPdebugMsg(scip, "  number of different colors in the graph: %d\n", ncompcolors);
+   if ( propdata->addstrongsbcs || propdata->addweaksbcs )
+   {
+      SCIP_CALL( SCIPallocBufferArray(scip, &chosencomppercolor, ncompcolors) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &firstvaridxpercolor, ncompcolors) );
 
-      if ( propdata->addstrongsbcs || propdata->addweaksbcs )
-      {
-         SCIP_CALL( SCIPallocBufferArray(scip, &chosencomppercolor, ncompcolors) );
-         SCIP_CALL( SCIPallocBufferArray(scip, &firstvaridxpercolor, ncompcolors) );
-
-         /* Initialize the arrays with -1 to encode that we have not added orbitopes/strong SBCs
-          * yet. In case we do not modify this entry, no weak inequalities are added based on
-          * this component.
-          */
-         for (j = 0; j < ncompcolors; ++j)
-         {
-            chosencomppercolor[j] = -1;
-            firstvaridxpercolor[j] = -1;
-         }
-      }
-
-      norbitopesincomp = getNOrbitopesInComp(propdata->permvars, graphcomponents, graphcompbegins, compcolorbegins,
-         ncompcolors, nvarsincomponent[i]);
-
-      /* if there is just one orbitope satisfying the requirements, handle the full component by symresacks */
-      if ( norbitopesincomp == 1 )
-      {
-         int k;
-
-         for (k = 0; k < npermsincomp; ++k)
-         {
-            SCIP_CONS* cons;
-            char name[SCIP_MAXSTRLEN];
-
-            (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "symresack_comp%d_perm%d", i, k);
-
-            SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name, propdata->perms[propdata->components[propdata->componentbegins[i] + k]],
-                  propdata->permvars, propdata->npermvars, FALSE,
-                  propdata->conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
-            SCIP_CALL( SCIPaddCons(scip, cons));
-
-            /* do not release constraint here - will be done later */
-            propdata->genorbconss[propdata->ngenorbconss++] = cons;
-            ++propdata->nsymresacks;
-
-            if ( ! propdata->componentblocked[i] )
-            {
-               propdata->componentblocked[i] |= SYM_HANDLETYPE_SYMBREAK;
-               ++propdata->ncompblocked;
-            }
-
-            SCIPdebugMsg(scip, "  add symresack for permutation %d of component %d\n", k, i);
-         }
-
-         goto FREELOOPMEMORY;
-      }
-
+      /* Initialize the arrays with -1 to encode that we have not added orbitopes/strong SBCs
+       * yet. In case we do not modify this entry, no weak inequalities are added based on
+       * this component.
+       */
       for (j = 0; j < ncompcolors; ++j)
       {
-         int nbinarycomps = 0;
-         int largestcolorcomp = -1;
-         int largestcompsize = 0;
-         int k;
-         SCIP_Bool isorbitope = TRUE;
-         SCIP_Bool orbitopeadded = FALSE;
-         SCIP_Bool useorbitope;
-#ifdef SCIP_DEBUG
-         SCIP_Bool binaffected = FALSE;
-         SCIP_Bool intaffected = FALSE;
-         SCIP_Bool contaffected = FALSE;
-#endif
+         chosencomppercolor[j] = -1;
+         firstvaridxpercolor[j] = -1;
+      }
+   }
 
-         /* skip trivial components */
-         if ( graphcompbegins[compcolorbegins[j+1]] - graphcompbegins[compcolorbegins[j]] < 2 )
+   norbitopesincomp = getNOrbitopesInComp(propdata->permvars, graphcomponents, graphcompbegins, compcolorbegins,
+      ncompcolors, nvarsincomponent[cidx]);
+
+   /* if there is just one orbitope satisfying the requirements, handle the full component by symresacks */
+   if ( norbitopesincomp == 1 )
+   {
+      int k;
+
+      if( propdata->dispsyminfo )
+      {
+         SCIPinfoMessage(scip, NULL, "  detected subgroup acting as symmetric group on columns of 1 x %d matrix\n",
+            npermsincomp + 1);
+         SCIPinfoMessage(scip, NULL, "  use %d orbisack constraints to handle column permutations\n", npermsincomp);
+      }
+
+      for (k = 0; k < npermsincomp; ++k)
+      {
+         SCIP_CONS* cons;
+         char name[SCIP_MAXSTRLEN];
+
+         (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "symresack_comp%d_perm%d", cidx, k);
+
+         SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name,
+               propdata->perms[propdata->components[propdata->componentbegins[cidx] + k]],
+               propdata->permvars, propdata->npermvars, FALSE,
+               propdata->conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+
+         /* do not release constraint here - will be done later */
+         SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genorbconss,
+               &propdata->genorbconsssize, propdata->ngenorbconss + 1) );
+         propdata->genorbconss[propdata->ngenorbconss++] = cons;
+         ++propdata->nsymresacks;
+
+         if ( ! propdata->componentblocked[cidx] )
          {
-            if( chosencomppercolor != NULL )
-               chosencomppercolor[j] = -1;
-
-            ++ntrivialcolors;
-            continue;
+            propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
+            ++propdata->ncompblocked;
          }
 
-         SCIPdebugMsg(scip, "    color %d has %d components with overall %d variables\n", j, compcolorbegins[j+1] - compcolorbegins[j],
-            graphcompbegins[compcolorbegins[j+1]] - graphcompbegins[compcolorbegins[j]]);
+         SCIPdebugMsg(scip, "  add symresack for permutation %d of component %d\n", k, cidx);
+      }
 
-         /* check whether components of this color might build an orbitope (with > 2 columns) */
-         for (k = compcolorbegins[j]; k < compcolorbegins[j+1]; ++k)
+      goto FREEMEMORY;
+   }
+
+   for (j = 0; j < ncompcolors; ++j)
+   {
+      int nbinarycomps = 0;
+      int largestcolorcomp = -1;
+      int largestcompsize = 0;
+      int k;
+      SCIP_Bool isorbitope = TRUE;
+      SCIP_Bool orbitopeadded = FALSE;
+      SCIP_Bool useorbitope;
+#ifdef SCIP_DEBUG
+      SCIP_Bool binaffected = FALSE;
+      SCIP_Bool intaffected = FALSE;
+      SCIP_Bool contaffected = FALSE;
+#endif
+
+      /* skip trivial components */
+      if ( graphcompbegins[compcolorbegins[j+1]] - graphcompbegins[compcolorbegins[j]] < 2 )
+      {
+         if( chosencomppercolor != NULL )
+            chosencomppercolor[j] = -1;
+
+         ++ntrivialcolors;
+         continue;
+      }
+
+      SCIPdebugMsg(scip, "    color %d has %d components with overall %d variables\n", j, compcolorbegins[j+1] - compcolorbegins[j],
+         graphcompbegins[compcolorbegins[j+1]] - graphcompbegins[compcolorbegins[j]]);
+
+      /* check whether components of this color might build an orbitope (with > 2 columns) */
+      for (k = compcolorbegins[j]; k < compcolorbegins[j+1]; ++k)
+      {
+         SCIP_VAR* firstvar;
+         int compsize;
+
+         compsize = graphcompbegins[k+1] - graphcompbegins[k];
+
+         /* the first component that we are looking at for this color */
+         if ( largestcompsize < 1 )
          {
-            SCIP_VAR* firstvar;
-            int compsize;
-
-            compsize = graphcompbegins[k+1] - graphcompbegins[k];
-
-            /* the first component that we are looking at for this color */
-            if ( largestcompsize < 1 )
+            if ( compsize < 3 )
             {
-               if ( compsize < 3 )
-               {
-                  isorbitope = FALSE;
-                  break;
-               }
-
-               largestcompsize = compsize;
-               largestcolorcomp = k;
-            }
-            else if ( compsize != largestcompsize )
-            {
-               /* variable orbits (compsize) have not the same size, cannot define orbitope */
                isorbitope = FALSE;
                break;
             }
 
-            firstvar = propdata->permvars[graphcomponents[graphcompbegins[k]]];
-
-            /* count number of binary orbits (comps) */
-            if ( SCIPvarIsBinary(firstvar) )
-               ++nbinarycomps;
+            largestcompsize = compsize;
+            largestcolorcomp = k;
          }
+         else if ( compsize != largestcompsize )
+         {
+            /* variable orbits (compsize) have not the same size, cannot define orbitope */
+            isorbitope = FALSE;
+            break;
+         }
+
+         firstvar = propdata->permvars[graphcomponents[graphcompbegins[k]]];
+
+         /* count number of binary orbits (comps) */
+         if ( SCIPvarIsBinary(firstvar) )
+            ++nbinarycomps;
+      }
 
 #ifdef SCIP_DEBUG
-         for (k = compcolorbegins[j]; k < compcolorbegins[j+1]; ++k)
-         {
-            SCIP_VAR* firstvar;
+      for (k = compcolorbegins[j]; k < compcolorbegins[j+1]; ++k)
+      {
+         SCIP_VAR* firstvar;
 
-            firstvar = propdata->permvars[graphcomponents[graphcompbegins[k]]];
+         firstvar = propdata->permvars[graphcomponents[graphcompbegins[k]]];
 
-            if ( SCIPvarIsBinary(firstvar) )
-               binaffected = TRUE;
-            else if (SCIPvarIsIntegral(firstvar) )
-               intaffected = TRUE;
-            else
-               contaffected = TRUE;
-         }
+         if ( SCIPvarIsBinary(firstvar) )
+            binaffected = TRUE;
+         else if (SCIPvarIsIntegral(firstvar) )
+            intaffected = TRUE;
+         else
+            contaffected = TRUE;
+      }
 
-         SCIPdebugMsg(scip, "      affected types (bin,int,cont): (%d,%d,%d)\n", binaffected, intaffected, contaffected);
+      SCIPdebugMsg(scip, "      affected types (bin,int,cont): (%d,%d,%d)\n", binaffected, intaffected, contaffected);
 #endif
 
-         /* only use the orbitope if there are binary rows */
-         useorbitope = FALSE;
-         if ( norbitopesincomp > 0 && nbinarycomps > 0 )
-            useorbitope = TRUE;
+      /* only use the orbitope if there are binary rows */
+      useorbitope = FALSE;
+      if ( norbitopesincomp > 0 && nbinarycomps > 0 )
+         useorbitope = TRUE;
 
-         if ( isorbitope && useorbitope )
+      if ( isorbitope && useorbitope )
+      {
+         int firstvaridx;
+         int chosencomp;
+
+         SCIPdebugMsg(scip, "      detected an orbitope with %d rows and %d columns\n", nbinarycomps, largestcompsize);
+
+         assert( nbinarycomps > 0 );
+         assert( largestcompsize > 2 );
+
+         /* add the orbitope constraint for this color
+          *
+          * It might happen that we cannot generate the orbitope matrix if the orbitope is not generated by permutations
+          * all having the same number of 2-cycles, e.g., the orbitope generated by (1,2)(4,5), (2,3), (5,6).
+          */
+         SCIP_CALL( addOrbitopeSubgroup(scip, propdata, usedperms, nusedperms, compcolorbegins,
+               graphcompbegins, graphcomponents, j, nbinarycomps, largestcompsize, &firstvaridx, &chosencomp,
+               &lexorder, &nvarslexorder, &maxnvarslexorder, &orbitopeadded) );
+
+         if ( orbitopeadded )
          {
-            int firstvaridx;
-            int chosencomp;
-
-            SCIPdebugMsg(scip, "      detected an orbitope with %d rows and %d columns\n", nbinarycomps, largestcompsize);
-
-            assert( nbinarycomps > 0 );
-            assert( largestcompsize > 2 );
-
-            /* add the orbitope constraint for this color
-             *
-             * It might happen that we cannot generate the orbitope matrix if the orbitope is not generated by permutations
-             * all having the same number of 2-cycles, e.g., the orbitope generated by (1,2)(4,5), (2,3), (5,6).
-             */
-            SCIP_CALL( addOrbitopeSubgroup(scip, propdata, usedperms, nusedperms, compcolorbegins,
-                  graphcompbegins, graphcomponents, j, nbinarycomps, largestcompsize, &firstvaridx, &chosencomp,
-                  &lexorder, &nvarslexorder, &maxnvarslexorder, allpermsused, &orbitopeadded) );
-
-            if ( orbitopeadded )
-            {
-               if ( propdata->addstrongsbcs || propdata->addweaksbcs )
-               {
-                  assert( chosencomppercolor != NULL );
-                  assert( firstvaridxpercolor != NULL );
-
-                  /* adapt the first variable per color to be compatible with the created orbiope (upper left variable) */
-                  assert( compcolorbegins[j] <= chosencomp && chosencomp < compcolorbegins[j+1] );
-                  assert( 0 <= firstvaridx && firstvaridx < propdata->npermvars );
-
-                  chosencomppercolor[j] = chosencomp;
-                  firstvaridxpercolor[j] = firstvaridx;
-               }
-
-               if ( ! propdata->componentblocked[i] )
-               {
-                  propdata->componentblocked[i] |= SYM_HANDLETYPE_SYMBREAK;
-                  ++propdata->ncompblocked;
-               }
-
-#ifdef SCIP_DEBUG
-               ++norbitopes;
-#endif
-            }
-         }
-
-         /* if no (useable) orbitope was found, possibly add strong SBCs */
-         if ( propdata->addstrongsbcs && ! orbitopeadded )
-         {
-            assert( largestcolorcomp >= 0 );
-            assert( largestcolorcomp < ngraphcomponents );
-            assert( largestcompsize > 0 );
-
-            if( propdata->addweaksbcs )
+            if ( propdata->addstrongsbcs || propdata->addweaksbcs )
             {
                assert( chosencomppercolor != NULL );
                assert( firstvaridxpercolor != NULL );
 
-               chosencomppercolor[j] = largestcolorcomp;
-               firstvaridxpercolor[j] = graphcomponents[graphcompbegins[largestcolorcomp]];
+               /* adapt the first variable per color to be compatible with the created orbiope (upper left variable) */
+               assert( compcolorbegins[j] <= chosencomp && chosencomp < compcolorbegins[j+1] );
+               assert( 0 <= firstvaridx && firstvaridx < propdata->npermvars );
+
+               chosencomppercolor[j] = chosencomp;
+               firstvaridxpercolor[j] = firstvaridx;
             }
 
-            SCIPdebugMsg(scip, "      choosing component %d with %d variables and adding strong SBCs\n",
-               largestcolorcomp, graphcompbegins[largestcolorcomp+1] - graphcompbegins[largestcolorcomp]);
-
-            /* add the strong SBCs for the corresponding component */
-            SCIP_CALL( addStrongSBCsSubgroup(scip, propdata, graphcompbegins, graphcomponents, largestcolorcomp,
-                  propdata->addsymresacks, &lexorder, &nvarslexorder, &maxnvarslexorder) );
-
-            /* store whether symmetries on non-binary symmetries have been handled */
-            if ( ! SCIPvarIsBinary(propdata->permvars[graphcomponents[graphcompbegins[largestcolorcomp]]]) )
-               handlednonbinarysymmetry = TRUE;
-
-            if ( ! propdata->componentblocked[i] )
+            if ( ! propdata->componentblocked[cidx] )
             {
-               propdata->componentblocked[i] |= SYM_HANDLETYPE_SYMBREAK;
+               propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
                ++propdata->ncompblocked;
             }
 
 #ifdef SCIP_DEBUG
-            nstrongsbcs += graphcompbegins[largestcolorcomp+1] - graphcompbegins[largestcolorcomp] - 1;
+            ++norbitopes;
 #endif
-         }
-         else if ( ! orbitopeadded )
-         {
-            SCIPdebugMsg(scip, "      no useable orbitope found and no SBCs added\n");
-
-            /* mark the color as not handled */
-            if ( propdata->addweaksbcs )
-            {
-               assert( chosencomppercolor != NULL );
-               chosencomppercolor[j] = -1; /*lint !e613*/
-            }
          }
       }
 
-      SCIPdebugMsg(scip, "    skipped %d trivial colors\n", ntrivialcolors);
-
-      /* possibly add weak SBCs for enclosing orbit of first component */
-      if ( propdata->addweaksbcs && propdata->componentblocked[i] && nusedperms < npermsincomp )
+      /* if no (useable) orbitope was found, possibly add strong SBCs */
+      if ( propdata->addstrongsbcs && ! orbitopeadded )
       {
-         int naddedconss;
+         assert( largestcolorcomp >= 0 );
+         assert( largestcolorcomp < ngraphcomponents );
+         assert( largestcompsize > 0 );
 
-         assert( firstvaridxpercolor != NULL );
-         assert( chosencomppercolor != NULL );
+         if( propdata->addweaksbcs )
+         {
+            assert( chosencomppercolor != NULL );
+            assert( firstvaridxpercolor != NULL );
 
-         SCIP_CALL( addWeakSBCsSubgroup(scip, propdata, compcolorbegins, graphcompbegins,
-               graphcomponents, ncompcolors, chosencomppercolor, firstvaridxpercolor,
-               i, &naddedconss, propdata->addsymresacks, &lexorder, &nvarslexorder, &maxnvarslexorder) );
+            chosencomppercolor[j] = largestcolorcomp;
+            firstvaridxpercolor[j] = graphcomponents[graphcompbegins[largestcolorcomp]];
+         }
 
-         assert( naddedconss < propdata->npermvars );
+         SCIPdebugMsg(scip, "      choosing component %d with %d variables and adding strong SBCs\n",
+            largestcolorcomp, graphcompbegins[largestcolorcomp+1] - graphcompbegins[largestcolorcomp]);
+
+         /* add the strong SBCs for the corresponding component */
+         SCIP_CALL( addStrongSBCsSubgroup(scip, propdata, graphcompbegins, graphcomponents, largestcolorcomp,
+               propdata->addsymresacks, &lexorder, &nvarslexorder, &maxnvarslexorder) );
+
+         /* store whether symmetries on non-binary symmetries have been handled */
+         if ( ! SCIPvarIsBinary(propdata->permvars[graphcomponents[graphcompbegins[largestcolorcomp]]]) )
+            handlednonbinarysymmetry = TRUE;
+
+         if ( ! propdata->componentblocked[cidx] )
+         {
+            propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
+            ++propdata->ncompblocked;
+         }
 
 #ifdef SCIP_DEBUG
-         nweaksbcs += naddedconss;
+         nstrongsbcs += graphcompbegins[largestcolorcomp+1] - graphcompbegins[largestcolorcomp] - 1;
 #endif
       }
-      else
-         SCIPdebugMsg(scip, "  don't add weak sbcs because all generators were used or the settings forbid it\n");
-
-      /* if suborbitopes or strong group actions have been found, potentially add symresacks adapted to
-       * variable order given by lexorder if no symmetries on non-binary variables have been handled
-       */
-      if ( nvarslexorder > 0 && propdata->addsymresacks && ! handlednonbinarysymmetry )
+      else if ( ! orbitopeadded )
       {
-         int k;
+         SCIPdebugMsg(scip, "      no useable orbitope found and no SBCs added\n");
 
-         SCIP_CALL( adaptSymmetryDataSST(scip, propdata->perms, modifiedperms, propdata->nperms,
-               propdata->permvars, modifiedpermvars, propdata->npermvars, lexorder, nvarslexorder) );
-
-         for (k = 0; k < npermsincomp; ++k)
+         /* mark the color as not handled */
+         if ( propdata->addweaksbcs )
          {
-            SCIP_CONS* cons;
-            char name[SCIP_MAXSTRLEN];
-
-            /* skip permutations that have been used to build an orbitope */
-            if ( permused[k] )
-               continue;
-
-            (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "symresack_comp%d_perm%d", i, k);
-
-            SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name, modifiedperms[propdata->components[propdata->componentbegins[i] + k]],
-                  modifiedpermvars, propdata->npermvars, FALSE,
-                  propdata->conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
-            SCIP_CALL( SCIPaddCons(scip, cons));
-
-            /* do not release constraint here - will be done later */
-            propdata->genorbconss[propdata->ngenorbconss++] = cons;
-            ++propdata->nsymresacks;
-
-            if ( ! propdata->componentblocked[i] )
-            {
-               propdata->componentblocked[i] |= SYM_HANDLETYPE_SYMBREAK;
-               ++propdata->ncompblocked;
-            }
-
-            SCIPdebugMsg(scip, "  add symresack for permutation %d of component %d adapted to suborbitope lexorder\n", k, i);
+            assert( chosencomppercolor != NULL );
+            chosencomppercolor[j] = -1; /*lint !e613*/
          }
       }
-
-   FREELOOPMEMORY:
-      SCIPfreeBlockMemoryArrayNull(scip, &lexorder, maxnvarslexorder);
-
-      SCIPfreeBufferArrayNull(scip, &firstvaridxpercolor);
-      SCIPfreeBufferArrayNull(scip, &chosencomppercolor);
-      SCIPfreeBlockMemoryArrayNull(scip, &compcolorbegins, ncompcolors + 1);
-      SCIPfreeBlockMemoryArrayNull(scip, &graphcompbegins, ngraphcomponents + 1);
-      SCIPfreeBlockMemoryArrayNull(scip, &graphcomponents, propdata->npermvars);
-      SCIPfreeBufferArrayNull(scip, &permused);
-      SCIPfreeBufferArrayNull(scip, &usedperms);
    }
+
+   SCIPdebugMsg(scip, "    skipped %d trivial colors\n", ntrivialcolors);
+
+   /* possibly add weak SBCs for enclosing orbit of first component */
+   if ( propdata->addweaksbcs && propdata->componentblocked[cidx] && nusedperms < npermsincomp )
+   {
+      int naddedconss;
+
+      assert( firstvaridxpercolor != NULL );
+      assert( chosencomppercolor != NULL );
+
+      SCIP_CALL( addWeakSBCsSubgroup(scip, propdata, compcolorbegins, graphcompbegins,
+            graphcomponents, ncompcolors, chosencomppercolor, firstvaridxpercolor,
+            cidx, &naddedconss, propdata->addsymresacks, &lexorder, &nvarslexorder, &maxnvarslexorder) );
+
+      assert( naddedconss < propdata->npermvars );
+
+#ifdef SCIP_DEBUG
+      nweaksbcs += naddedconss;
+#endif
+   }
+   else
+      SCIPdebugMsg(scip, "  don't add weak sbcs because all generators were used or the settings forbid it\n");
+
+   /* if suborbitopes or strong group actions have been found, potentially add symresacks adapted to
+    * variable order given by lexorder if no symmetries on non-binary variables have been handled
+    */
+   if ( nvarslexorder > 0 && propdata->addsymresacks && ! handlednonbinarysymmetry )
+   {
+      int naddedconss = 0;
+      int k;
+
+      SCIP_CALL( adaptSymmetryDataSST(scip, propdata->perms, modifiedperms, propdata->nperms,
+            propdata->permvars, modifiedpermvars, propdata->npermvars, lexorder, nvarslexorder) );
+
+      for (k = 0; k < npermsincomp; ++k)
+      {
+         SCIP_CONS* cons;
+         char name[SCIP_MAXSTRLEN];
+         int* symresackperm;
+         SCIP_Bool actsonbinary = FALSE;
+
+         /* skip permutations that have been used to build an orbitope */
+         if ( permused[k] )
+            continue;
+
+         /* skip permutations that do not act on binary variables */
+         symresackperm = modifiedperms[propdata->components[propdata->componentbegins[cidx] + k]];
+         for (j = 0; j < propdata->nperms && !actsonbinary; ++j)
+         {
+            if ( symresackperm[j] != j && SCIPvarIsBinary(modifiedpermvars[j]) )
+               actsonbinary = TRUE;
+         }
+
+         if ( ! actsonbinary )
+            continue;
+
+         (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "symresack_comp%d_perm%d", cidx, k);
+
+         SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name,
+               symresackperm, modifiedpermvars, propdata->npermvars, FALSE,
+               propdata->conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+
+         /* do not release constraint here - will be done later */
+         SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genorbconss,
+               &propdata->genorbconsssize, propdata->ngenorbconss + 1) );
+         propdata->genorbconss[propdata->ngenorbconss++] = cons;
+         ++propdata->nsymresacks;
+         ++naddedconss;
+
+         if ( ! propdata->componentblocked[cidx] )
+         {
+            propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
+            ++propdata->ncompblocked;
+         }
+
+         SCIPdebugMsg(scip, "  add symresack for permutation %d of component %d adapted to suborbitope lexorder\n", k, cidx);
+      }
+
+      if ( propdata->dispsyminfo )
+         SCIPinfoMessage(scip, NULL, "  use %d symresack constraints\n", naddedconss);
+   }
+
+ FREEMEMORY:
+   SCIPfreeBlockMemoryArrayNull(scip, &lexorder, maxnvarslexorder);
+
+   SCIPfreeBufferArrayNull(scip, &firstvaridxpercolor);
+   SCIPfreeBufferArrayNull(scip, &chosencomppercolor);
+   SCIPfreeBlockMemoryArrayNull(scip, &compcolorbegins, ncompcolors + 1);
+   SCIPfreeBlockMemoryArrayNull(scip, &graphcompbegins, ngraphcomponents + 1);
+   SCIPfreeBlockMemoryArrayNull(scip, &graphcomponents, propdata->npermvars);
+   SCIPfreeBufferArrayNull(scip, &permused);
+   SCIPfreeBufferArrayNull(scip, &usedperms);
 
 #ifdef SCIP_DEBUG
    SCIPdebugMsg(scip, "total number of added (sub-)orbitopes: %d\n", norbitopes);
@@ -4908,12 +4313,13 @@ SCIP_RETCODE detectAndHandleSubgroups(
    SCIPdebugMsg(scip, "total number of added weak sbcs: %d\n", nweaksbcs);
 #endif
 
+ FREEBASICMEM:
    SCIPfreeBufferArray(scip, &nvarsincomponent);
 
    SCIPfreeBufferArray(scip, &modifiedpermvars);
-   for (i = propdata->nperms - 1; i >= 0; --i)
+   for (p = propdata->nperms - 1; p >= 0; --p)
    {
-      SCIPfreeBufferArray(scip, &modifiedperms[i]);
+      SCIPfreeBufferArray(scip, &modifiedperms[p]);
    }
    SCIPfreeBufferArray(scip, &modifiedperms);
    SCIPfreeBufferArray(scip, &genorder);
@@ -4927,307 +4333,13 @@ SCIP_RETCODE detectAndHandleSubgroups(
  */
 
 
-/** sorts orbitope vars matrix such that rows are sorted increasingly w.r.t. minimum variable index in row;
- *  columns are sorted such that first row is sorted increasingly w.r.t. variable indices
- */
-static
-SCIP_RETCODE SCIPsortOrbitope(
-   SCIP*                 scip,               /**< SCIP instance */
-   int**                 orbitopevaridx,     /**< variable index matrix of orbitope */
-   SCIP_VAR***           vars,               /**< variable matrix of orbitope */
-   int                   nrows,              /**< number of binary rows of orbitope */
-   int                   ncols               /**< number of columns of orbitope */
-   )
-{
-   SCIP_VAR** sortedrow;
-   int* colorder;
-   int* idcs;
-   int arrlen;
-   int minrowidx = INT_MAX;
-   int minrow = INT_MAX;
-   int i;
-   int j;
-
-   assert( scip != NULL );
-   assert( orbitopevaridx != NULL );
-   assert( vars != NULL );
-   assert( nrows > 0 );
-   assert( ncols > 0 );
-
-   arrlen = MAX(nrows, ncols);
-   SCIP_CALL( SCIPallocBufferArray(scip, &idcs, arrlen) );
-
-   /* detect minimum index per row */
-   for (i = 0; i < nrows; ++i)
-   {
-      int idx;
-
-      idcs[i] = INT_MAX;
-
-      for (j = 0; j < ncols; ++j)
-      {
-         idx = orbitopevaridx[i][j];
-
-         if ( idx < idcs[i] )
-            idcs[i] = idx;
-
-         if ( idx < minrowidx )
-         {
-            minrowidx = idx;
-            minrow = i;
-         }
-      }
-   }
-
-   /* sort rows increasingly w.r.t. minimum variable indices */
-   SCIPsortIntPtr(idcs, (void**) vars, nrows);
-
-   /* sort columns increasingly w.r.t. variable indices of first row */
-   SCIP_CALL( SCIPallocBufferArray(scip, &colorder, ncols) );
-   for (j = 0; j < ncols; ++j)
-   {
-      idcs[j] = orbitopevaridx[minrow][j];
-      colorder[j] = j;
-   }
-
-   /* sort columns of first row and store new column order */
-   SCIPsortIntIntPtr(idcs, colorder, (void**) vars[0], ncols);
-
-   /* adapt rows 1, ..., nrows - 1 to new column order*/
-   SCIP_CALL( SCIPallocBufferArray(scip, &sortedrow, ncols) );
-   for (i = 1; i < nrows; ++i)
-   {
-      for (j = 0; j < ncols; ++j)
-         sortedrow[j] = vars[i][colorder[j]];
-      for (j = 0; j < ncols; ++j)
-         vars[i][j] = sortedrow[j];
-   }
-
-   SCIPfreeBufferArray(scip, &sortedrow);
-   SCIPfreeBufferArray(scip, &colorder);
-   SCIPfreeBufferArray(scip, &idcs);
-
-   return SCIP_OKAY;
-}
-
-
-/** checks whether components of the symmetry group can be completely handled by orbitopes */
-static
-SCIP_RETCODE detectOrbitopes(
-   SCIP*                 scip,               /**< SCIP instance */
-   SCIP_PROPDATA*        propdata,           /**< pointer to data of symmetry propagator */
-   int*                  components,         /**< array containing components of symmetry group */
-   int*                  componentbegins,    /**< array containing begin positions of components in components array */
-   int                   ncomponents         /**< number of components */
-   )
-{
-   SCIP_VAR** permvars;
-   int** perms;
-   int npermvars;
-   int i;
-
-   assert( scip != NULL );
-   assert( propdata != NULL );
-   assert( components != NULL );
-   assert( componentbegins != NULL );
-   assert( ncomponents > 0 );
-   assert( propdata->nperms >= 0 );
-
-   /* exit if no symmetry is present */
-   if ( propdata->nperms == 0 )
-      return SCIP_OKAY;
-
-   assert( propdata->nperms > 0 );
-   assert( propdata->perms != NULL );
-   assert( propdata->nbinpermvars >= 0 );
-   assert( propdata->npermvars >= 0 );
-   assert( propdata->permvars != NULL );
-
-   /* exit if no symmetry on binary variables is present */
-   if ( propdata->nbinpermvars == 0 )
-   {
-      assert( ! propdata->binvaraffected );
-      return SCIP_OKAY;
-   }
-
-   perms = propdata->perms;
-   npermvars = propdata->npermvars;
-   permvars = propdata->permvars;
-
-   /* iterate over components */
-   for (i = 0; i < ncomponents; ++i)
-   {
-      SCIP_VAR*** vars;
-      SCIP_VAR*** varsallocorder;
-      SCIP_CONS* cons;
-      SCIP_Shortbool* rowisbinary;
-      SCIP_Bool isorbitope = TRUE;
-      SCIP_Bool infeasibleorbitope;
-      int** orbitopevaridx;
-      int* columnorder;
-      int npermsincomponent;
-      int ntwocyclescomp = INT_MAX;
-      int nbincyclescomp = INT_MAX;
-      int* nusedelems;
-      int j;
-      int cnt;
-
-      /* orbitopes are detected first, so no component should be blocked */
-      assert( ! propdata->componentblocked[i] );
-
-      /* get properties of permutations */
-      npermsincomponent = componentbegins[i + 1] - componentbegins[i];
-      assert( npermsincomponent > 0 );
-      for (j = componentbegins[i]; j < componentbegins[i + 1]; ++j)
-      {
-         int ntwocyclesperm = 0;
-         int nbincyclesperm = 0;
-
-         SCIP_CALL( SCIPisInvolutionPerm(perms[components[j]], permvars, npermvars,
-               &ntwocyclesperm, &nbincyclesperm, FALSE) );
-
-         if ( ntwocyclescomp == 0 )
-         {
-            isorbitope = FALSE;
-            break;
-         }
-
-         /* if we are checking the first permutation */
-         if ( ntwocyclescomp == INT_MAX )
-         {
-            ntwocyclescomp = ntwocyclesperm;
-            nbincyclescomp = nbincyclesperm;
-
-            /* if there are no binary rows */
-            if ( nbincyclescomp == 0 )
-            {
-               isorbitope = FALSE;
-               break;
-            }
-         }
-
-         /* no or different number of 2-cycles or not all vars binary: permutations cannot generate orbitope */
-         if ( ntwocyclescomp != ntwocyclesperm || nbincyclesperm != nbincyclescomp )
-         {
-            isorbitope = FALSE;
-            break;
-         }
-      }
-
-      /* if no orbitope was detected */
-      if ( ! isorbitope )
-         continue;
-      assert( ntwocyclescomp > 0 );
-      assert( ntwocyclescomp < INT_MAX );
-
-      /* iterate over permutations and check whether for each permutation there exists
-       * another permutation whose 2-cycles intersect pairwise in exactly one element */
-
-      /* orbitope matrix for indices of variables in permvars array */
-      SCIP_CALL( SCIPallocBufferArray(scip, &orbitopevaridx, ntwocyclescomp) );
-      for (j = 0; j < ntwocyclescomp; ++j)
-      {
-         SCIP_CALL( SCIPallocBufferArray(scip, &orbitopevaridx[j], npermsincomponent + 1) ); /*lint !e866*/
-      }
-
-      /* order of columns of orbitopevaridx */
-      SCIP_CALL( SCIPallocBufferArray(scip, &columnorder, npermsincomponent + 1) );
-      for (j = 0; j < npermsincomponent + 1; ++j)
-         columnorder[j] = npermsincomponent + 2;
-
-      /* count how often an element was used in the potential orbitope */
-      SCIP_CALL( SCIPallocClearBufferArray(scip, &nusedelems, npermvars) );
-
-      /* store whether a row of the potential orbitope contains only binary variables */
-      SCIP_CALL( SCIPallocClearBufferArray(scip, &rowisbinary, ntwocyclescomp) );
-
-      /* check if the permutations fulfill properties of an orbitope */
-      SCIP_CALL( checkTwoCyclePermsAreOrbitope(scip, permvars, npermvars, perms,
-            &(components[componentbegins[i]]), ntwocyclescomp, npermsincomponent,
-            orbitopevaridx, columnorder, nusedelems, NULL, rowisbinary, &isorbitope, NULL) );
-
-      if ( ! isorbitope )
-         goto FREEDATASTRUCTURES;
-
-      /* we have found a potential orbitope, prepare data for orbitope conshdlr */
-      SCIP_CALL( SCIPallocBufferArray(scip, &vars, nbincyclescomp) );
-      SCIP_CALL( SCIPallocBufferArray(scip, &varsallocorder, nbincyclescomp) );
-      cnt = 0;
-      for (j = 0; j < ntwocyclescomp; ++j)
-      {
-         if ( ! rowisbinary[j] )
-            continue;
-
-         SCIP_CALL( SCIPallocBufferArray(scip, &vars[cnt], npermsincomponent + 1) ); /*lint !e866*/
-         varsallocorder[cnt] = vars[cnt]; /* to ensure that we can free the buffer in reverse order */
-         ++cnt;
-      }
-      assert( cnt == nbincyclescomp );
-
-      /* prepare variable matrix (reorder columns of orbitopevaridx) */
-      infeasibleorbitope = FALSE;
-      SCIP_CALL( SCIPgenerateOrbitopeVarsMatrix(scip, &vars, ntwocyclescomp, npermsincomponent + 1, permvars,
-            npermvars, orbitopevaridx, columnorder, nusedelems, rowisbinary, &infeasibleorbitope, FALSE, NULL, NULL, NULL) );
-
-      if ( ! infeasibleorbitope )
-      {
-         char name[SCIP_MAXSTRLEN];
-
-         SCIPdebugMsg(scip, "found an orbitope of size %d x %d in component %d\n", ntwocyclescomp, npermsincomponent + 1, i);
-
-         (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "orbitope_component%d", i);
-
-         /* to ensure same orbitope is added if different sets of generators are found */
-         SCIP_CALL( SCIPsortOrbitope(scip, orbitopevaridx, vars, nbincyclescomp, npermsincomponent + 1) );
-
-         SCIP_CALL( SCIPcreateConsOrbitope(scip, &cons, name, vars, SCIP_ORBITOPETYPE_FULL,
-               nbincyclescomp, npermsincomponent + 1, propdata->usedynamicprop, FALSE, FALSE, FALSE,
-               propdata->conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
-
-         SCIP_CALL( SCIPaddCons(scip, cons) );
-
-         /* do not release constraint here - will be done later */
-         propdata->genorbconss[propdata->ngenorbconss++] = cons;
-         ++propdata->norbitopes;
-
-         propdata->componentblocked[i] |= SYM_HANDLETYPE_SYMBREAK;
-      }
-
-      /* free data structures */
-      for (j = nbincyclescomp - 1; j >= 0; --j)
-      {
-         SCIPfreeBufferArray(scip, &varsallocorder[j]);
-      }
-      SCIPfreeBufferArray(scip, &varsallocorder);
-      SCIPfreeBufferArray(scip, &vars);
-
-   FREEDATASTRUCTURES:
-      SCIPfreeBufferArray(scip, &rowisbinary);
-      SCIPfreeBufferArray(scip, &nusedelems);
-      SCIPfreeBufferArray(scip, &columnorder);
-      for (j = ntwocyclescomp - 1; j >= 0; --j)
-      {
-         SCIPfreeBufferArray(scip, &orbitopevaridx[j]);
-      }
-      SCIPfreeBufferArray(scip, &orbitopevaridx);
-   }
-
-   return SCIP_OKAY;
-}
-
-
 /** update symmetry information of conflict graph */
 static
 SCIP_RETCODE updateSymInfoConflictGraphSST(
    SCIP*                 scip,               /**< SCIP instance */
-   SCIP_DIGRAPH*         conflictgraph,      /**< conflict graph */
-   SCIP_VAR**            graphvars,          /**< variables encoded in conflict graph (either all vars or permvars) */
-   int                   ngraphvars,         /**< number of nodes/vars in conflict graph */
-   SCIP_VAR**            permvars,           /**< variables considered in permutations */
-   int                   npermvars,          /**< number of permvars */
-   SCIP_Bool             onlypermvars,       /**< whether conflict graph contains only permvars */
-   SCIP_HASHMAP*         varmap,             /**< map from graphvar to node label in conflict graph
-                                              *   (or NULL if onlypermvars == TRUE) */
+   SCIP_CONFLICTDATA*    varconflicts,       /**< conflict structure */
+   SCIP_VAR**            conflictvars,       /**< variables encoded in conflict structure */
+   int                   nconflictvars,      /**< number of nodes/vars in conflict structure */
    int*                  orbits,             /**< array of non-trivial orbits */
    int*                  orbitbegins,        /**< array containing begin positions of new orbits in orbits array */
    int                   norbits             /**< number of non-trivial orbits */
@@ -5235,122 +4347,93 @@ SCIP_RETCODE updateSymInfoConflictGraphSST(
 {
    int i;
    int j;
+   int ii;
+   int jj;
+   int r; /* r from orbit, the orbit index. */
 
    assert( scip != NULL );
-   assert( conflictgraph != NULL );
-   assert( graphvars != NULL );
-   assert( ngraphvars > 0 );
-   assert( permvars != NULL );
-   assert( npermvars > 0 );
-   assert( onlypermvars || varmap != NULL );
+   assert( varconflicts != NULL );
+   assert( conflictvars != NULL );
+   assert( nconflictvars > 0 );
    assert( orbits != NULL );
    assert( orbitbegins != NULL );
    assert( norbits >= 0 );
 
    /* initialize/reset variable information of nodes in conflict graph */
-   for (i = 0; i < ngraphvars; ++i)
+   for (i = 0; i < nconflictvars; ++i)
    {
-      SCIP_NODEDATA* nodedata;
-
-      nodedata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, i);
-
-      /* possibly create node data */
-      if ( nodedata == NULL )
-      {
-         SCIP_CALL( SCIPallocBlockMemory(scip, &nodedata) );
-         nodedata->var = graphvars[i];
-         nodedata->active = TRUE;
-      }
-
       /* (re-)set node data */
-      nodedata->orbitidx = -1;
-      nodedata->nconflictinorbit = 0;
-      nodedata->orbitsize = -1;
-      nodedata->posinorbit = -1;
-
-      /* set node data */
-      SCIPdigraphSetNodeData(conflictgraph, (void*) nodedata, i);
+      varconflicts[i].orbitidx = -1;
+      varconflicts[i].nconflictinorbit = 0;
+      varconflicts[i].orbitsize = -1;
+      varconflicts[i].posinorbit = -1;
    }
 
    /* add orbit information to nodes of conflict graph */
-   for (j = 0; j < norbits; ++j)
+   for (r = 0; r < norbits; ++r)
    {
       int posinorbit = 0;
       int orbitsize;
 
-      orbitsize = orbitbegins[j + 1] - orbitbegins[j];
+      orbitsize = orbitbegins[r + 1] - orbitbegins[r];
       assert( orbitsize >= 0 );
 
-      for (i = orbitbegins[j]; i < orbitbegins[j + 1]; ++i)
+      for (i = orbitbegins[r]; i < orbitbegins[r + 1]; ++i)
       {
-         SCIP_NODEDATA* nodedata;
-         SCIP_VAR* var;
          int pos;
 
          /* get variable and position in conflict graph */
-         if ( onlypermvars )
-         {
-            pos = orbits[i];
-            var = permvars[pos];
-         }
-         else
-         {
-            var = permvars[orbits[i]];
-            assert( var != NULL );
+         pos = orbits[i];
+         assert( pos < nconflictvars );
+         assert( varconflicts[pos].var == conflictvars[pos] );
 
-            assert( SCIPhashmapExists(varmap, var) );
-            pos = SCIPhashmapGetImageInt(varmap, var);
-            assert( pos != INT_MAX );
-         }
-
-         /* get node data */
-         nodedata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, pos);
-         assert( nodedata != NULL );
-         assert( nodedata->var == var );
-
-         nodedata->orbitidx = j;
-         nodedata->orbitsize = orbitsize;
-         nodedata->posinorbit = posinorbit++;
+         varconflicts[pos].orbitidx = r;
+         varconflicts[pos].nconflictinorbit = 0;
+         varconflicts[pos].orbitsize = orbitsize;
+         varconflicts[pos].posinorbit = posinorbit++;
       }
-   }
 
-   /* add information on number of conflicts within orbit to conflict graph */
-   for (i = 0; i < ngraphvars; ++i)
-   {
-      SCIP_NODEDATA* nodedata;
-      SCIP_NODEDATA* nodedataconflict;
-      int* conflictvaridx;
-      int nconflictinorbit = 0;
-      int curorbit;
-
-      nodedata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, i);
-      conflictvaridx = SCIPdigraphGetSuccessors(conflictgraph, i);
-
-      assert( nodedata != NULL );
-      assert( nodedata->nconflictinorbit == 0 );
-      assert( conflictvaridx != NULL || SCIPdigraphGetNSuccessors(conflictgraph, i) == 0 );
-
-      curorbit = nodedata->orbitidx;
-
-      /* i-th variable is fixed by all permutations */
-      if ( curorbit == -1 )
+      /* determine nconflictsinorbit
+       *
+       * For each pair of active variables in this orbit, check if it is part of a conflict clique.
+       * Use that we store the cliques of this type in varconflicts[pos].cliques.
+       * These lists are sorted (by the address of the constraint), so we only need to check for each i, j in the orbit
+       * whether they are contained in the same clique.
+       */
+      for (i = orbitbegins[r]; i < orbitbegins[r + 1]; ++i)
       {
-         nodedata->nconflictinorbit = 0;
-         continue;
+         ii = orbits[i];
+         assert( varconflicts[ii].orbitidx == r );
+
+         /* skip inactive variables */
+         if ( ! varconflicts[ii].active )
+            continue;
+
+         for (j = i + 1; j < orbitbegins[r + 1]; ++j)
+         {
+            jj = orbits[j];
+            assert( varconflicts[jj].orbitidx == r );
+
+            /* skip inactive variables */
+            if ( ! varconflicts[jj].active )
+               continue;
+
+            /* Check if i and j are overlapping in some clique, where only one of the two could have value 1.
+             * Use that cliques are sorted by the constraint address.
+             *
+             * @todo A better sorted order would be: First constraints with large variables (higher hitting probability)
+             *  and then by a unique constraint identifier (address, or conspos).
+             */
+            if ( checkSortedArraysHaveOverlappingEntry((void**)varconflicts[ii].cliques,
+               varconflicts[ii].ncliques, (void**)varconflicts[jj].cliques, varconflicts[jj].ncliques,
+               sortByPointerValue) )
+            {
+               /* there is overlap! */
+               ++varconflicts[ii].nconflictinorbit;
+               ++varconflicts[jj].nconflictinorbit;
+            }
+         }
       }
-
-      /* get conflicts in orbit by couting the active neighbors of i in the same orbit */
-      for (j = 0; j < SCIPdigraphGetNSuccessors(conflictgraph, i); ++j)
-      {
-         assert( conflictvaridx != NULL );
-         nodedataconflict = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, conflictvaridx[j]);
-         assert( nodedataconflict != NULL );
-
-         if ( nodedataconflict->active && nodedataconflict->orbitidx == curorbit )
-            ++nconflictinorbit;
-      }
-
-      nodedata->nconflictinorbit = nconflictinorbit;
    }
 
    return SCIP_OKAY;
@@ -5361,162 +4444,198 @@ SCIP_RETCODE updateSymInfoConflictGraphSST(
  *
  *  This routine just creates the graph, but does not add (symmetry) information to its nodes.
  *  This has to be done separately by the routine updateSymInfoConflictGraphSST().
+ *
+ *  The function returns with varconflicts as NULL when we do not create it.
  */
 static
 SCIP_RETCODE createConflictGraphSST(
    SCIP*                 scip,               /**< SCIP instance */
-   SCIP_DIGRAPH**        conflictgraph,      /**< pointer to store conflict graph */
-   SCIP_VAR**            graphvars,          /**< variables encoded in conflict graph */
-   int                   ngraphvars,         /**< number of vars encoded in conflict graph */
-   SCIP_Bool             onlypermvars,       /**< whether conflict graph contains only permvars */
-   SCIP_HASHMAP*         permvarmap,         /**< map of variables to indices in permvars array (or NULL) */
-   SCIP_Bool*            success             /**< pointer to store whether conflict graph could be created successfully */
+   SCIP_CONFLICTDATA**   varconflicts,       /**< pointer to store the variable conflict data */
+   SCIP_VAR**            conflictvars,       /**< array of variables to encode in conflict graph */
+   int                   nconflictvars,      /**< number of vars to encode in conflict graph */
+   SCIP_HASHMAP*         conflictvarmap      /**< map of variables to indices in conflictvars array */
    )
 {
-   SCIP_CONSHDLR* setppcconshdlr;
-   SCIP_CONS** setppcconss;
-   SCIP_VAR** setppcvars;
-   SCIP_CONS* cons;
-   int nsetppcconss;
-   int nsetppcvars;
-   int nodei;
-   int nodej;
+   SCIP_CLIQUE** cliques;
+   SCIP_VAR** cliquevars;
+   SCIP_CLIQUE* clique;
+   int* tmpncliques;
+   int ncliques;
+   int ncliquevars;
+   int node;
    int c;
    int i;
-   int j;
-   int nedges = 0;
+
+#ifdef SCIP_DEBUG
+   int varncliques = 0;
+#endif
 
    assert( scip != NULL );
-   assert( conflictgraph != NULL );
-   assert( graphvars != NULL );
-   assert( ngraphvars > 0 );
-   assert( success != NULL );
+   assert( varconflicts != NULL );
+   assert( conflictvars != NULL );
+   assert( nconflictvars > 0 );
 
-   *success = FALSE;
+   /* we set the pointer of varconflicts to NULL to illustrate that we didn't generate it */
+   *varconflicts = NULL;
 
-   /* get setppcconss for creating conflict graph */
-   setppcconshdlr = SCIPfindConshdlr(scip, "setppc");
-   if ( setppcconshdlr == NULL )
+   /* get cliques for creating conflict structure */
+
+   cliques = SCIPgetCliques(scip);
+   ncliques = SCIPgetNCliques(scip);
+   if ( ncliques == 0 )
    {
-      SCIPdebugMsg(scip, "Could not find setppc conshdlr --> construction of conflict graph aborted.\n");
-      return SCIP_OKAY;
-   }
-   assert( setppcconshdlr != NULL );
-
-   setppcconss = SCIPconshdlrGetConss(setppcconshdlr);
-   nsetppcconss = SCIPconshdlrGetNConss(setppcconshdlr);
-   if ( nsetppcconss == 0 )
-   {
-      SCIPdebugMsg(scip, "No setppc constraints present --> construction of conflict graph aborted.\n");
+      SCIPdebugMsg(scip, "No cliques present --> construction of conflict structure aborted.\n");
       return SCIP_OKAY;
    }
 
-   /* construct conflict graph */
-   SCIP_CALL( SCIPcreateDigraph(scip, conflictgraph, ngraphvars) );
-   *success = TRUE;
-
-   SCIPdebugMsg(scip, "Construction of conflict graph:\n");
-
-   for (c = 0; c < nsetppcconss; ++c)
+   /* construct variable conflicts */
+   SCIPdebugMsg(scip, "Construction of conflict structure:\n");
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, varconflicts, nconflictvars) );
+   for (i = 0; i < nconflictvars; ++i)
    {
-      cons = setppcconss[c];
-      assert( cons != NULL );
+      (*varconflicts)[i].ncliques = 0;
+      (*varconflicts)[i].active = TRUE;
+      (*varconflicts)[i].var = conflictvars[i];
+      /* set remaining variable conflictdata at neutral entries */
+      (*varconflicts)[i].cliques = NULL;
+      (*varconflicts)[i].orbitidx = -1;
+      (*varconflicts)[i].nconflictinorbit = 0;
+      (*varconflicts)[i].orbitsize = -1;
+      (*varconflicts)[i].posinorbit = -1;
+   }
 
-      /* skip covering constraints */
-      if ( SCIPgetTypeSetppc(scip, cons) == SCIP_SETPPCTYPE_COVERING )
-         continue;
+   /* Store, for each variable, the conflict cliques it is contained in.
+    * In three steps:
+    * (1.) Count the number of cliques it's contained in, per var, then
+    * (2.) Create the array of this size, and
+    * (3.) Fill the array with the cliques.
+    * Starting with (1.):
+    */
+   for (c = 0; c < ncliques; ++c)
+   {
+      clique = cliques[c];
+      assert( clique != NULL );
 
-      setppcvars = SCIPgetVarsSetppc(scip, cons);
-      nsetppcvars = SCIPgetNVarsSetppc(scip, cons);
-      assert( setppcvars != NULL );
-      assert( nsetppcvars > 0 );
+      cliquevars = SCIPcliqueGetVars(clique);
+      ncliquevars = SCIPcliqueGetNVars(clique);
+      assert( cliquevars != NULL );
+      assert( ncliquevars > 0 );
 
-      SCIPdebugMsg(scip, "\tAdd edges for constraint %s.\n", SCIPconsGetName(cons));
+      SCIPdebugMsg(scip, "\tIdentify edges for clique ID: %u; Index: %d).\n", SCIPcliqueGetId(clique),
+         SCIPcliqueGetIndex(clique));
 
-      /* iterate over pairs of variables in constraint and add bidirected arc
-       * if both are affected by a symmetry or active */
-      for (i = 0; i < nsetppcvars; ++i)
+      /* for all variables, list which cliques it is part of */
+      for (i = 0; i < ncliquevars; ++i)
       {
-         if ( onlypermvars )
-         {
-            nodei = SCIPhashmapGetImageInt(permvarmap, setppcvars[i]);
+         node = SCIPhashmapGetImageInt(conflictvarmap, cliquevars[i]);
 
-            /* skip variables that are not affected by symmetry */
-            if ( nodei == INT_MAX )
-               continue;
-         }
-         else
-         {
-            nodei = SCIPvarGetProbindex(setppcvars[i]);
+         /* skip variables not in the conflictvars array (so not in hashmap, too) */
+         if ( node == INT_MAX )
+            continue;
+         assert( node >= 0 );
+         assert( node < nconflictvars );
 
-            /* skip inactive variables */
-            if ( nodei < 0 )
-               continue;
-         }
-
-         for (j = i + 1; j < nsetppcvars; ++j)
-         {
-            if ( onlypermvars )
-            {
-               nodej = SCIPhashmapGetImageInt(permvarmap, setppcvars[j]);
-
-               /* skip variables that are not affected by symmetyr */
-               if ( nodej == INT_MAX )
-                  continue;
-            }
-            else
-            {
-               nodej = SCIPvarGetProbindex(setppcvars[j]);
-
-               /* skip inactive variables */
-               if ( nodej < 0 )
-                  continue;
-            }
-
-            SCIP_CALL( SCIPdigraphAddArcSafe(*conflictgraph, nodei, nodej, NULL) );
-            SCIP_CALL( SCIPdigraphAddArcSafe(*conflictgraph, nodej, nodei, NULL) );
-            ++nedges;
-         }
+         assert( (*varconflicts)[node].var == cliquevars[i] );
+         (*varconflicts)[node].active = TRUE;
+         (*varconflicts)[node].ncliques++;
       }
    }
-   SCIPdebugMsg(scip, "Construction of conflict graph terminated; %d conflicts detected.\n", nedges);
+
+   /* (2.) allocate the arrays */
+   for (i = 0; i < nconflictvars; ++i)
+   {
+      assert( (*varconflicts)[i].ncliques >= 0 );
+      assert( (*varconflicts)[i].cliques == NULL );
+      if ( (*varconflicts)[i].ncliques > 0 )
+      {
+         SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(*varconflicts)[i].cliques, (*varconflicts)[i].ncliques) );
+      }
+   }
+
+   /* (3.) fill the clique constraints */
+   SCIP_CALL( SCIPallocClearBufferArray(scip, &tmpncliques, nconflictvars) );
+   for (c = 0; c < ncliques; ++c)
+   {
+      clique = cliques[c];
+      assert( clique != NULL );
+
+      cliquevars = SCIPcliqueGetVars(clique);
+      ncliquevars = SCIPcliqueGetNVars(clique);
+      assert( cliquevars != NULL );
+      assert( ncliquevars > 0 );
+
+      SCIPdebugMsg(scip, "\tAdd edges for clique ID: %u; Index: %d).\n", SCIPcliqueGetId(clique),
+         SCIPcliqueGetIndex(clique));
+
+      /* for all variables, list which cliques it is part of */
+      for (i = 0; i < ncliquevars; ++i)
+      {
+         node = SCIPhashmapGetImageInt(conflictvarmap, cliquevars[i]);
+
+         /* skip variables not in the conflictvars array (so not in hashmap, too) */
+         if ( node == INT_MAX )
+            continue;
+
+         assert( node >= 0 );
+         assert( node < nconflictvars );
+         assert( (*varconflicts)[node].var == cliquevars[i] );
+
+         /* add clique to the cliques */
+         assert( tmpncliques[node] < (*varconflicts)[node].ncliques );
+         assert( (*varconflicts)[node].cliques != NULL );
+         (*varconflicts)[node].cliques[tmpncliques[node]++] = clique;
+
+#ifdef SCIP_DEBUG
+         varncliques++;
+#endif
+      }
+   }
+
+   /* sort the variable cliques by the address, so checkSortedArraysHaveOverlappingEntry can detect intersections */
+   for (i = 0; i < nconflictvars; ++i)
+   {
+      SCIPsortPtr((void**)(*varconflicts)[i].cliques, sortByPointerValue, (*varconflicts)[i].ncliques);
+   }
+
+#ifndef NDEBUG
+   for (i = 0; i < nconflictvars; ++i)
+   {
+      assert( tmpncliques[i] == (*varconflicts)[i].ncliques );
+   }
+#endif
+
+   SCIPfreeBufferArray(scip, &tmpncliques);
+
+#ifdef SCIP_DEBUG
+   SCIPdebugMsg(scip, "Construction of conflict graph terminated; %d variable-clique combinations detected.\n",
+      varncliques);
+#endif
 
    return SCIP_OKAY;
 }
-
 
 /** frees conflict graph */
 static
 SCIP_RETCODE freeConflictGraphSST(
    SCIP*                 scip,               /**< SCIP instance */
-   SCIP_DIGRAPH**        conflictgraph,      /**< conflict graph */
-   int                   nnodes              /**< number of nodes in conflict graph */
+   SCIP_CONFLICTDATA**   varconflicts,       /**< conflict graph */
+   int                   nvars               /**< number of nodes in conflict graph */
    )
 {
    int i;
+   int n;
 
    assert( scip != NULL );
-   assert( conflictgraph != NULL );
-   assert( *conflictgraph != NULL );
-   assert( nnodes > 0 );
+   assert( varconflicts != NULL );
+   assert( *varconflicts != NULL );
+   assert( nvars >= 0 );
 
-   /* free node data */
-   for (i = 0; i < nnodes; ++i)
+   for (i = nvars - 1; i >= 0; --i)
    {
-      SCIP_NODEDATA* nodedata;
-
-      /* get node data */
-      nodedata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(*conflictgraph, i);
-
-      /* free node data (might not have been allocated if all components are already blocked) */
-      if ( nodedata != NULL )
-      {
-         SCIPfreeBlockMemory(scip, &nodedata);
-      }
+      n = (*varconflicts)[i].ncliques;
+      SCIPfreeBlockMemoryArray(scip, &(*varconflicts)[i].cliques, n);
    }
-
-   /* free conflict graph */
-   SCIPdigraphFree(conflictgraph);
+   SCIPfreeBlockMemoryArray(scip, varconflicts, nvars);
 
    return SCIP_OKAY;
 }
@@ -5526,13 +4645,12 @@ SCIP_RETCODE freeConflictGraphSST(
 static
 SCIP_RETCODE addSymresackConss(
    SCIP*                 scip,               /**< SCIP instance */
-   SCIP_PROP*            prop,               /**< symmetry breaking propagator */
-   int*                  components,         /**< array containing components of symmetry group */
-   int*                  componentbegins,    /**< array containing begin positions of components in components array */
-   int                   ncomponents         /**< number of components */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   int                   cidx                /**< index of component to be handled */
    )
 { /*lint --e{641}*/
-   SCIP_PROPDATA* propdata;
+   int* components;
+   int* componentbegins;
    SCIP_VAR** permvars;
    SCIP_Bool conssaddlp;
    int** modifiedperms = NULL;
@@ -5545,9 +4663,6 @@ SCIP_RETCODE addSymresackConss(
    int p;
 
    assert( scip != NULL );
-   assert( prop != NULL );
-
-   propdata = SCIPpropGetData(prop);
    assert( propdata != NULL );
    assert( propdata->npermvars >= 0 );
    assert( propdata->nbinpermvars >= 0 );
@@ -5564,10 +4679,30 @@ SCIP_RETCODE addSymresackConss(
    permvars = propdata->permvars;
    npermvars = propdata->npermvars;
    conssaddlp = propdata->conssaddlp;
+   components = propdata->components;
+   componentbegins = propdata->componentbegins;
 
    assert( nperms <= 0 || perms != NULL );
    assert( permvars != NULL );
    assert( npermvars > 0 );
+   assert( components != NULL );
+   assert( componentbegins != NULL );
+   assert( 0 <= cidx && cidx < propdata->ncomponents );
+
+   /* exit if component is already blocked by incompatible methods */
+   if ( propdata->componentblocked[cidx] & (~SYM_HANDLETYPE_SST) )
+      return SCIP_OKAY;
+   if ( (propdata->componentblocked[cidx] & SYM_HANDLETYPE_SST) )
+   {
+      /* the leader must be binary for compatability */
+      if ( (ISSSTINTACTIVE(propdata->sstleadervartype)
+            || ISSSTCONTACTIVE(propdata->sstleadervartype)) )
+         return SCIP_OKAY;
+   }
+
+   /* skip component if it has signed permutations */
+   if ( propdata->componenthassignedperm[cidx] )
+      return SCIP_OKAY;
 
    /* adapt natural variable order to a variable order that is compatible with Schreier Sims constraints */
    if ( propdata->nleaders > 0 && ISSSTBINACTIVE(propdata->sstleadervartype) )
@@ -5586,86 +4721,45 @@ SCIP_RETCODE addSymresackConss(
             propdata->leaders, propdata->nleaders) );
    }
 
-   /* if components have not been computed */
-   if ( ncomponents == -1 )
+   /* loop through perms in component cidx and add symresack constraints */
+   for (p = componentbegins[cidx]; p < componentbegins[cidx + 1]; ++p)
    {
-      assert( ! propdata->ofenabled );
-      assert( ! propdata->detectorbitopes );
-      assert( ! propdata->sstenabled );
+      SCIP_CONS* cons;
+      int permidx;
+      char name[SCIP_MAXSTRLEN];
 
-      /* loop through perms and add symresack constraints */
-      for (p = 0; p < propdata->nperms; ++p)
+      permidx = components[p];
+
+      (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "symbreakcons_component%d_perm%d", cidx, permidx);
+
+      /* adapt permutation to leader */
+      if ( propdata->nleaders > 0 && ISSSTBINACTIVE(propdata->sstleadervartype) )
       {
-         SCIP_CONS* cons;
-         char name[SCIP_MAXSTRLEN];
+         assert( (propdata->componentblocked[cidx] & SYM_HANDLETYPE_SST) != 0 );
+         assert( modifiedperms != NULL );
+         assert( modifiedpermvars != NULL );
 
-         (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "symbreakcons_perm%d", p);
-
-         SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name, perms[p], permvars, npermvars, FALSE,
-                  conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
-
-         SCIP_CALL( SCIPaddCons(scip, cons) );
-
-         /* do not release constraint here - will be done later */
-         propdata->genorbconss[propdata->ngenorbconss++] = cons;
-         ++propdata->nsymresacks;
-         ++nsymresackcons;
+         SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name, modifiedperms[permidx], modifiedpermvars, npermvars, FALSE,
+               conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
       }
-   }
-   else
-   {
-      /* loop through components */
-      for (i = 0; i < ncomponents; ++i)
+      else
       {
-         SCIP_Bool sstcompatible = TRUE;
-
-         if ( ISSSTINTACTIVE(propdata->sstleadervartype)
-            || ISSSTIMPLINTACTIVE(propdata->sstleadervartype)
-            || ISSSTCONTACTIVE(propdata->sstleadervartype) )
-            sstcompatible = FALSE;
-
-         /* skip components that were treated by incompatible symmetry handling techniques */
-         if ( (propdata->componentblocked[i] & SYM_HANDLETYPE_SYMBREAK) != 0
-            || (propdata->componentblocked[i] & SYM_HANDLETYPE_ORBITALFIXING) != 0
-            || ((propdata->componentblocked[i] & SYM_HANDLETYPE_SST) != 0 && ! sstcompatible) )
-            continue;
-
-         /* loop through perms in component i and add symresack constraints */
-         for (p = componentbegins[i]; p < componentbegins[i + 1]; ++p)
-         {
-            SCIP_CONS* cons;
-            int permidx;
-            char name[SCIP_MAXSTRLEN];
-
-            permidx = components[p];
-
-            (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "symbreakcons_component%d_perm%d", i, permidx);
-
-            /* adapt permutation to leader */
-            if ( propdata->nleaders > 0 && ISSSTBINACTIVE(propdata->sstleadervartype) )
-            {
-               assert( (propdata->componentblocked[i] & SYM_HANDLETYPE_SST) != 0 );
-               assert( modifiedperms != NULL );
-               assert( modifiedpermvars != NULL );
-
-               SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name, modifiedperms[permidx], modifiedpermvars, npermvars, FALSE,
-                     conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
-            }
-            else
-            {
-               SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name, perms[permidx], permvars, npermvars, FALSE,
-                     conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
-            }
-            propdata->componentblocked[i] |= SYM_HANDLETYPE_SYMBREAK;
-            SCIP_CALL( SCIPaddCons(scip, cons) );
-
-            /* do not release constraint here - will be done later */
-            propdata->genorbconss[propdata->ngenorbconss++] = cons;
-            ++propdata->nsymresacks;
-            ++nsymresackcons;
-         }
+         SCIP_CALL( SCIPcreateSymbreakCons(scip, &cons, name, perms[permidx], permvars, npermvars, FALSE,
+               conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
       }
+      propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
+      SCIP_CALL( SCIPaddCons(scip, cons) );
+
+      /* do not release constraint here - will be done later */
+      SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genorbconss,
+            &propdata->genorbconsssize, propdata->ngenorbconss + 1) );
+      propdata->genorbconss[propdata->ngenorbconss++] = cons;
+      ++propdata->nsymresacks;
+      ++nsymresackcons;
    }
+
+   if ( nsymresackcons > 0 && propdata->dispsyminfo )
+      SCIPinfoMessage(scip, NULL, "  use %d symresack constraints\n", nsymresackcons);
 
    if ( propdata->nleaders > 0 && ISSSTBINACTIVE(propdata->sstleadervartype) )
    {
@@ -5690,7 +4784,7 @@ SCIP_RETCODE addSymresackConss(
 static
 SCIP_RETCODE addSSTConssOrbitAndUpdateSST(
    SCIP*                 scip,               /**< SCIP instance */
-   SCIP_DIGRAPH*         conflictgraph,      /**< conflict graph or NULL if useconflictgraph == FALSE */
+   SCIP_CONFLICTDATA*    varconflicts,       /**< conflict graph or NULL if useconflictgraph == FALSE */
    SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
    SCIP_VAR**            permvars,           /**< permvars array */
    int*                  orbits,             /**< symmetry orbits */
@@ -5698,15 +4792,15 @@ SCIP_RETCODE addSSTConssOrbitAndUpdateSST(
    int                   orbitidx,           /**< index of orbit for Schreier Sims constraints */
    int                   orbitleaderidx,     /**< index of leader variable for Schreier Sims constraints */
    SCIP_Shortbool*       orbitvarinconflict, /**< indicator whether orbitvar is in conflict with orbit leader */
-   int                   norbitvarinconflict, /**< number of variables in conflict with orbit leader */
-   int*                  nchgbds,            /**< pointer to store number of bound changes (or NULL) */
-   SCIP_Bool             useconflictgraph    /**< whether conflict graph shall be used */
+   int                   norbitvarinconflict,/**< number of variables in conflict with orbit leader */
+   int*                  nchgbds             /**< pointer to store number of bound changes (or NULL) */
    )
 { /*lint --e{613,641}*/
    SCIP_CONS* cons;
    char name[SCIP_MAXSTRLEN];
    SCIP_VAR* vars[2];
    SCIP_Real vals[2];
+   SCIP_Real rhs = 0.0;
    int orbitsize;
    int posleader;
    int poscur;
@@ -5718,14 +4812,13 @@ SCIP_RETCODE addSSTConssOrbitAndUpdateSST(
 #endif
 
    assert( scip != NULL );
-   assert( conflictgraph != NULL || ! useconflictgraph );
    assert( propdata != NULL );
    assert( permvars != NULL );
    assert( orbits != NULL );
    assert( orbitbegins != NULL );
    assert( orbitidx >= 0 );
    assert( orbitleaderidx >= 0 );
-   assert( orbitvarinconflict != NULL || ! useconflictgraph );
+   assert( orbitvarinconflict != NULL || varconflicts == NULL );
    assert( norbitvarinconflict >= 0 );
    assert( nchgbds != NULL );
 
@@ -5735,12 +4828,31 @@ SCIP_RETCODE addSSTConssOrbitAndUpdateSST(
    if ( propdata->sstaddcuts )
       addcuts = TRUE;
    else if ( propdata->sstleaderrule == SCIP_LEADERRULE_MAXCONFLICTSINORBIT
-      || propdata->sstleaderrule == SCIP_LEADERRULE_MAXCONFLICTS
       || propdata->ssttiebreakrule == SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT )
       addcuts = propdata->addconflictcuts;
 
    if ( addcuts )
       ncuts = orbitsize - norbitvarinconflict - 1;
+
+   if ( propdata->dispsyminfo )
+   {
+      SCIP_VAR* leadervar;
+
+      leadervar = permvars[orbits[orbitbegins[orbitidx] + orbitleaderidx]];
+
+      SCIPinfoMessage(scip, NULL, "  use %d SST cuts for leader %s of type ", orbitsize - 1, SCIPvarGetName(leadervar));
+      switch ( SCIPgetSymInferredVarType(leadervar) )
+      {
+      case SCIP_VARTYPE_BINARY:
+         SCIPinfoMessage(scip, NULL, "BINARY\n");
+         break;
+      case SCIP_VARTYPE_INTEGER:
+         SCIPinfoMessage(scip, NULL, "INTEGER\n");
+         break;
+      default:
+         SCIPinfoMessage(scip, NULL, "CONTINUOUS\n");
+      } /*lint !e788*/
+   }
 
    /* (re-)allocate memory for Schreier Sims constraints and leaders */
    if ( ncuts > 0 )
@@ -5793,29 +4905,28 @@ SCIP_RETCODE addSSTConssOrbitAndUpdateSST(
       }
 #endif
 
+      /* for signed permutations, we need to adapt the rhs of SST cuts (artificially center variables at 0) */
+      if ( propdata->symtype == SYM_SYMTYPE_SIGNPERM )
+         rhs = propdata->permvardomaincenter[orbits[poscur]] - propdata->permvardomaincenter[orbits[posleader]];
+
       /* if the i-th variable in the orbit is in a conflict with the leader, fix it to 0 */
-      if ( useconflictgraph )
+      if ( varconflicts != NULL )
       {
          if ( orbitvarinconflict[i] )
          {
             assert( SCIPvarIsBinary(vars[1]) );
             assert( SCIPvarGetLbLocal(vars[1]) < 0.5 );
-            assert( useconflictgraph );
+            assert( varconflicts != NULL );
 
             /* if variable is fixed */
             if ( SCIPvarGetUbLocal(vars[1]) > 0.5 )
             {
-               SCIP_NODEDATA* nodedata;
-
                SCIP_CALL( SCIPchgVarUb(scip, vars[1], 0.0) );
                ++(*nchgbds);
 
                /* deactivate the fixed variable (cannot contribute to a conflict anymore) */
-               nodedata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, orbits[poscur]);
-               assert( nodedata != NULL );
-               assert( nodedata->active );
-
-               nodedata->active = FALSE;
+               assert( varconflicts[orbits[poscur]].active );
+               varconflicts[orbits[poscur]].active = FALSE;
             }
 
             /* reset value */
@@ -5824,7 +4935,7 @@ SCIP_RETCODE addSSTConssOrbitAndUpdateSST(
          else if ( addcuts )
          {
             (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "SSTcut_%d_%d", orbits[posleader], orbits[poscur]);
-            SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, vars, vals, - SCIPinfinity(scip), 0.0,
+            SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, vars, vals, - SCIPinfinity(scip), rhs,
                   FALSE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
             SCIP_CALL( SCIPaddCons(scip, cons) );
@@ -5834,7 +4945,7 @@ SCIP_RETCODE addSSTConssOrbitAndUpdateSST(
       else if ( addcuts )
       {
          (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "SSTcut_%d_%d", orbits[posleader], orbits[poscur]);
-         SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, vars, vals, - SCIPinfinity(scip), 0.0,
+         SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, vars, vals, - SCIPinfinity(scip), rhs,
                FALSE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
          SCIP_CALL( SCIPaddCons(scip, cons) );
@@ -5850,13 +4961,10 @@ SCIP_RETCODE addSSTConssOrbitAndUpdateSST(
 static
 SCIP_RETCODE selectOrbitLeaderSSTConss(
    SCIP*                 scip,               /**< SCIP instance */
-   SCIP_DIGRAPH*         conflictgraph,      /**< conflict graph or NULL if useconflictgraph == FALSE */
-   SCIP_VAR**            graphvars,          /**< variables encoded in conflict graph */
-   int                   ngraphvars,         /**< number of variables encoded in conflict graph */
-   SCIP_HASHMAP*         varmap,             /**< map from variable to node label in conflict graph or NULL if useconflictgraph == FALSE  */
-   SCIP_VAR**            permvars,           /**< vars encoded in a permutation */
-   int                   npermvars,          /**< number of vars in a permutation */
-   int*                  orbits,             /**< orbits of stabilizer subgroup */
+   SCIP_CONFLICTDATA*    varconflicts,       /**< variable conflicts structure, or NULL if we do not use it */
+   SCIP_VAR**            conflictvars,       /**< variables encoded in conflict graph */
+   int                   nconflictvars,      /**< number of variables encoded in conflict graph */
+   int*                  orbits,             /**< orbits of stabilizer subgroup, expressed in terms of conflictvars */
    int*                  orbitbegins,        /**< array storing the begin position of each orbit in orbits */
    int                   norbits,            /**< number of orbits */
    int                   leaderrule,         /**< rule to select leader */
@@ -5865,36 +4973,26 @@ SCIP_RETCODE selectOrbitLeaderSSTConss(
    int*                  orbitidx,           /**< pointer to index of selected orbit */
    int*                  leaderidx,          /**< pointer to leader in orbit */
    SCIP_Shortbool*       orbitvarinconflict, /**< array to store whether a var in the orbit is conflicting with leader */
-   int*                  norbitvarinconflict, /**< pointer to store number of vars in the orbit in conflict with leader */
-   SCIP_Bool             useconflictgraph,   /**< whether conflict graph shall be used */
+   int*                  norbitvarinconflict,/**< pointer to store number of vars in the orbit in conflict with leader */
    SCIP_Bool*            success             /**< pointer to store whether orbit cut be selected successfully */
    )
 {
-   SCIP_NODEDATA* nodedata;
-   int* conflictvars;
-   int nconflictvars = 0;
    int varidx;
    int orbitcriterion;
    int curcriterion = INT_MIN;
    int orbitsize;
    int i;
-   SCIP_NODEDATA* neighbordata;
    int leader = -1;
-   int j;
 
    assert( scip != NULL );
-   assert( conflictgraph != NULL || ! useconflictgraph );
-   assert( graphvars != NULL );
-   assert( ngraphvars > 0 );
-   assert( varmap != NULL || ! useconflictgraph );
-   assert( permvars != NULL );
-   assert( npermvars > 0 );
+   assert( conflictvars != NULL );
+   assert( nconflictvars > 0 );
    assert( orbits != NULL );
    assert( orbitbegins != NULL );
    assert( norbits > 0 );
    assert( orbitidx != NULL );
    assert( leaderidx != NULL );
-   assert( orbitvarinconflict != NULL || ! useconflictgraph );
+   assert( orbitvarinconflict != NULL || varconflicts == NULL );
    assert( norbitvarinconflict != NULL );
    assert( success != NULL );
 
@@ -5904,8 +5002,7 @@ SCIP_RETCODE selectOrbitLeaderSSTConss(
    *success = FALSE;
 
    /* terminate if leader or tiebreak rule cannot be checked */
-   if ( ! useconflictgraph && (leaderrule == (int) SCIP_LEADERRULE_MAXCONFLICTS
-         || leaderrule == (int) SCIP_LEADERRULE_MAXCONFLICTSINORBIT
+   if ( varconflicts == NULL && (leaderrule == (int) SCIP_LEADERRULE_MAXCONFLICTSINORBIT
          || tiebreakrule == (int) SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT) )
       return SCIP_OKAY;
 
@@ -5918,7 +5015,8 @@ SCIP_RETCODE selectOrbitLeaderSSTConss(
       for (i = 0; i < norbits; ++i)
       {
          /* skip orbits containing vars different to the leader's vartype */
-         if ( SCIPvarGetType(permvars[orbits[orbitbegins[i]]]) != leadervartype )
+         /* Conflictvars is permvars! */
+         if ( SCIPgetSymInferredVarType(conflictvars[orbits[orbitbegins[i]]]) != leadervartype )
             continue;
 
          if ( tiebreakrule == (int) SCIP_LEADERTIEBREAKRULE_MINORBIT )
@@ -5927,38 +5025,41 @@ SCIP_RETCODE selectOrbitLeaderSSTConss(
             curcriterion = orbitbegins[i + 1] - orbitbegins[i];
          else
          {
+            assert( tiebreakrule == (int) SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT );
+
             /* get first or last active variable in orbit */
             if ( leaderrule == (int) SCIP_LEADERRULE_FIRSTINORBIT )
             {
-               int cnt = orbitbegins[i];
+               int cnt;
+
+               cnt = orbitbegins[i];
 
                do
                {
-                  varidx = SCIPvarGetProbindex(permvars[orbits[cnt++]]);
+                  varidx = orbits[cnt++];
                }
-               while ( varidx == -1 && cnt < orbitbegins[i + 1]);
+               while ( SCIPvarGetProbindex(conflictvars[varidx]) == -1 && cnt < orbitbegins[i + 1]);
             }
             else
             {
-               int cnt = orbitbegins[i + 1] - 1;
+               int cnt;
+
+               cnt = orbitbegins[i + 1] - 1;
 
                do
                {
-                  varidx = SCIPvarGetProbindex(permvars[orbits[cnt--]]);
+                  varidx = orbits[cnt--];
                }
-               while ( varidx == -1 && cnt >= orbitbegins[i]);
+               while ( SCIPvarGetProbindex(conflictvars[varidx]) == -1 && cnt >= orbitbegins[i]);
             }
 
             /* skip inactive variables */
-            if ( varidx == -1 )
+            if ( SCIPvarGetProbindex(conflictvars[varidx]) == -1 )
                continue;
 
-            nodedata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, varidx);
-            assert( nodedata != NULL );
-            assert( nodedata->orbitidx == i );
-
-            if ( nodedata->nconflictinorbit > 0 )
-               curcriterion = nodedata->nconflictinorbit;
+            assert( varconflicts[varidx].orbitidx == i );
+            /* coverity[var_deref_op] */
+            curcriterion = varconflicts[varidx].nconflictinorbit;
          }
 
          /* update selected orbit */
@@ -5976,96 +5077,99 @@ SCIP_RETCODE selectOrbitLeaderSSTConss(
       }
 
       /* store variables in conflict with leader */
-      if ( useconflictgraph )
+      if ( *success && varconflicts != NULL )
       {
-         leader = SCIPhashmapGetImageInt(varmap, permvars[orbits[orbitbegins[*orbitidx] + *leaderidx]]);
-         assert( leader < SCIPdigraphGetNNodes(conflictgraph) );
+         leader = orbits[orbitbegins[*orbitidx] + *leaderidx];
+         assert( leader < nconflictvars );
 
-         nconflictvars = SCIPdigraphGetNSuccessors(conflictgraph, leader);
-      }
-
-      if ( *success && tiebreakrule == (int) SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT && nconflictvars > 0 )
-      {
-         SCIP_VAR* var;
-         orbitsize = orbitbegins[*orbitidx + 1] - orbitbegins[*orbitidx];
-         assert( useconflictgraph );
-         assert( leader >= 0 && leader < npermvars );
-
-         conflictvars = SCIPdigraphGetSuccessors(conflictgraph, leader);
-         assert( conflictvars != NULL );
-         assert( orbitvarinconflict != NULL );
-
-         for (i = 0; i < orbitsize; ++i)
+         if ( tiebreakrule == (int) SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT
+            && varconflicts[leader].ncliques > 0 )
          {
-            /* skip the leader */
-            if ( i == *leaderidx )
-               continue;
+            /* count how many active variables in the orbit conflict with "leader"
+             * This is only needed if there are possible conflicts.
+             */
+            int varmapid;
 
-            var = permvars[orbits[orbitbegins[*orbitidx] + i]];
+            orbitsize = orbitbegins[*orbitidx + 1] - orbitbegins[*orbitidx];
+            assert( varconflicts != NULL );
+            assert( leader >= 0 && leader < nconflictvars );
 
-            for (j = 0; j < nconflictvars; ++j)
+            assert( orbitvarinconflict != NULL );
+
+            for (i = 0; i < orbitsize; ++i)
             {
-               neighbordata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, conflictvars[j]);
+               /* skip the leader */
+               if ( i == *leaderidx )
+                  continue;
 
-               assert( neighbordata != NULL );
+               /* get variable index in conflict graph */
+               varmapid = orbits[orbitbegins[*orbitidx] + i];
 
-               if ( neighbordata->var == var && neighbordata->active )
+               /* only active variables */
+               if ( ! varconflicts[varmapid].active )
+                  continue;
+
+               /* check if leader and var have overlap */
+               if ( checkSortedArraysHaveOverlappingEntry((void**)varconflicts[leader].cliques,
+                  varconflicts[leader].ncliques, (void**)varconflicts[varmapid].cliques,
+                  varconflicts[varmapid].ncliques, sortByPointerValue) )
                {
+                  /* there is overlap! */
                   orbitvarinconflict[i] = TRUE;
-                  *norbitvarinconflict += 1;
-                  break;
+                  ++(*norbitvarinconflict);
                }
             }
          }
       }
    }
-   else if ( useconflictgraph )
+   else
    {
+      /* only three possible values for leaderrules, so it must be MAXCONFLICTSINORBIT
+       * In this case, the code must have computed the conflict graph.
+       */
+      assert( leaderrule == (int) SCIP_LEADERRULE_MAXCONFLICTSINORBIT );
+      assert( varconflicts != NULL );
+
       orbitcriterion = 0;
 
       /* iterate over variables and select the first one that meets the tiebreak rule */
-      for (i = 0; i < ngraphvars; ++i)
+      for (i = 0; i < nconflictvars; ++i)
       {
          /* skip vars different to the leader's vartype */
-         if ( SCIPvarGetType(graphvars[i]) != leadervartype )
+         if ( SCIPgetSymInferredVarType(conflictvars[i]) != leadervartype )
             continue;
-
-         nodedata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, i);
-         assert( nodedata != NULL );
 
          /* skip variables not affected by symmetry */
-         if ( nodedata->orbitidx == -1 )
+         /* coverity[var_deref_op] */
+         if ( varconflicts[i].orbitidx == -1 )
             continue;
 
-         if ( leaderrule == (int) SCIP_LEADERRULE_MAXCONFLICTSINORBIT )
-            curcriterion = nodedata->nconflictinorbit;
-         else
-            curcriterion = SCIPdigraphGetNSuccessors(conflictgraph, i);
+         curcriterion = varconflicts[i].nconflictinorbit;
 
          if ( curcriterion > orbitcriterion )
          {
             orbitcriterion = curcriterion;
-            *orbitidx = nodedata->orbitidx;
-            *leaderidx = nodedata->posinorbit;
+            *orbitidx = varconflicts[i].orbitidx;
+            *leaderidx = varconflicts[i].posinorbit;
             *success = TRUE;
          }
       }
 
       /* store variables in conflict with leader */
-      leader = SCIPhashmapGetImageInt(varmap, permvars[orbits[orbitbegins[*orbitidx] + *leaderidx]]);
-      assert( leader < SCIPdigraphGetNNodes(conflictgraph) );
+      leader = orbits[orbitbegins[*orbitidx] + *leaderidx];
+      assert( leader < nconflictvars );
       assert( norbitvarinconflict != NULL );
 
-      nconflictvars = SCIPdigraphGetNSuccessors(conflictgraph, leader);
-      if ( *success && nconflictvars > 0 )
+      if ( *success && varconflicts[leader].ncliques > 0 )
       {
-         SCIP_VAR* var;
-         assert( orbitvarinconflict != NULL );
+         /* count how many active variables in the orbit conflict with leader */
+         int varmapid;
 
          orbitsize = orbitbegins[*orbitidx + 1] - orbitbegins[*orbitidx];
+         assert( varconflicts != NULL );
+         assert( leader >= 0 && leader < nconflictvars );
 
-         conflictvars = SCIPdigraphGetSuccessors(conflictgraph, leader);
-         assert( conflictvars != NULL );
+         assert( orbitvarinconflict != NULL );
 
          for (i = 0; i < orbitsize; ++i)
          {
@@ -6073,19 +5177,20 @@ SCIP_RETCODE selectOrbitLeaderSSTConss(
             if ( i == *leaderidx )
                continue;
 
-            var = permvars[orbits[orbitbegins[*orbitidx] + i]];
+            /* get variable index in conflict graph */
+            varmapid = orbits[orbitbegins[*orbitidx] + i];
+            /* only active variables */
+            if ( ! varconflicts[varmapid].active )
+               continue;
 
-            for (j = 0; j < nconflictvars; ++j)
+            /* check if leader and var have overlap */
+            if ( checkSortedArraysHaveOverlappingEntry((void**)varconflicts[leader].cliques,
+               varconflicts[leader].ncliques, (void**)varconflicts[varmapid].cliques,
+               varconflicts[varmapid].ncliques, sortByPointerValue) )
             {
-               neighbordata = (SCIP_NODEDATA*) SCIPdigraphGetNodeData(conflictgraph, conflictvars[j]);
-               assert( neighbordata != NULL );
-
-               if ( neighbordata->var == var && neighbordata->active )
-               {
-                  orbitvarinconflict[i] = TRUE;
-                  *norbitvarinconflict += 1;
-                  break;
-               }
+               /* there is overlap! */
+               orbitvarinconflict[i] = TRUE;
+               ++(*norbitvarinconflict);
             }
          }
       }
@@ -6099,15 +5204,13 @@ SCIP_RETCODE selectOrbitLeaderSSTConss(
 static
 SCIP_RETCODE addSSTConss(
    SCIP*                 scip,               /**< SCIP instance */
-   SCIP_PROPDATA*        propdata,           /**< datas of symmetry propagator */
-   int*                  nchgbds             /**< pointer to store number of bound changes (or NULL) */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   SCIP_Bool             onlywithcontvars,   /**< only handle components that contain continuous variables with SST */
+   int*                  nchgbds,            /**< pointer to store number of bound changes (or NULL) */
+   int                   cidx                /**< index of component which shall be handled */
    )
 { /*lint --e{641}*/
-   SCIP_DIGRAPH* conflictgraph = NULL;
-   SCIP_HASHMAP* varmap = NULL;
-   SCIP_VAR** vars;
-   int nvars;
-
+   SCIP_CONFLICTDATA* varconflicts = NULL;
    SCIP_HASHMAP* permvarmap;
    SCIP_VAR** permvars;
    int** permstrans;
@@ -6115,7 +5218,6 @@ SCIP_RETCODE addSSTConss(
    int nmovedpermvars;
    int nmovedbinpermvars;
    int nmovedintpermvars;
-   int nmovedimplintpermvars;
    int nmovedcontpermvars;
    int nperms;
 
@@ -6142,42 +5244,53 @@ SCIP_RETCODE addSSTConss(
    int nvarsselectedtype;
    SCIP_Bool conflictgraphcreated = FALSE;
    SCIP_Bool mixedcomponents;
-   int* norbitleadercomponent;
+   int norbitleadercomponent;
+   int* perm;
+   SCIP_VARTYPE vartype;
 
+   int i;
    int c;
-   int v;
    int p;
+   SCIP_Bool success = TRUE;
 
    assert( scip != NULL );
    assert( propdata != NULL );
+   assert( propdata->computedsymmetry );
 
    permvars = propdata->permvars;
    npermvars = propdata->npermvars;
-   permvarmap = propdata->permvarmap;
-   permstrans = propdata->permstrans;
    nperms = propdata->nperms;
+   assert( permvars != NULL );
+   assert( npermvars > 0 );
+   assert( nperms > 0 );
+
+   SCIP_CALL( ensureSymmetryPermvarmapComputed(scip, propdata) );
+   permvarmap = propdata->permvarmap;
+   assert( permvarmap != NULL );
+
+   SCIP_CALL( ensureSymmetryPermstransComputed(scip, propdata) );
+   permstrans = propdata->permstrans;
+   assert( permstrans != NULL );
+
    components = propdata->components;
    componentbegins = propdata->componentbegins;
    componentblocked = propdata->componentblocked;
    vartocomponent = propdata->vartocomponent;
    ncomponents = propdata->ncomponents;
-   nmovedpermvars = propdata->nmovedpermvars;
-   nmovedbinpermvars = propdata->nmovedbinpermvars;
-   nmovedintpermvars = propdata->nmovedintpermvars;
-   nmovedimplintpermvars = propdata->nmovedimplintpermvars;
-   nmovedcontpermvars = propdata->nmovedcontpermvars;
 
-   assert( permvars != NULL );
-   assert( npermvars > 0 );
-   assert( permvarmap != NULL );
-   assert( permstrans != NULL );
-   assert( nperms > 0 );
    assert( components != NULL );
    assert( componentbegins != NULL );
    assert( vartocomponent != NULL );
+   assert( componentblocked != NULL );
    assert( ncomponents > 0 );
-   assert( nmovedpermvars > 0 || ! propdata->ofenabled );
-   assert( nmovedbinpermvars > 0 || ! propdata->ofenabled );
+   assert( 0 <= cidx && cidx < ncomponents );
+
+   if ( nchgbds != NULL )
+      *nchgbds = 0;
+
+   /* exit if component is blocked */
+   if ( componentblocked[cidx] )
+      return SCIP_OKAY;
 
    leaderrule = propdata->sstleaderrule;
    tiebreakrule = propdata->ssttiebreakrule;
@@ -6185,44 +5298,12 @@ SCIP_RETCODE addSSTConss(
    mixedcomponents = propdata->sstmixedcomponents;
 
    /* if not already computed, get number of affected vars */
-   if ( nmovedpermvars == -1 )
-   {
-      nmovedpermvars = 0;
-
-      for (v = 0; v < npermvars; ++v)
-      {
-         for (p = 0; p < nperms; ++p)
-         {
-            if ( permstrans[v][p] != v )
-            {
-               ++nmovedpermvars;
-
-               switch ( SCIPvarGetType(permvars[v]) )
-               {
-               case SCIP_VARTYPE_BINARY:
-                  ++nmovedbinpermvars;
-                  break;
-               case SCIP_VARTYPE_INTEGER:
-                  ++nmovedintpermvars;
-                  break;
-               case SCIP_VARTYPE_IMPLINT:
-                  ++nmovedimplintpermvars;
-                  break;
-               case SCIP_VARTYPE_CONTINUOUS:
-               default:
-                  ++nmovedcontpermvars;
-               }
-            }
-         }
-      }
-   }
-   propdata->nmovedbinpermvars = nmovedbinpermvars;
-   propdata->nmovedintpermvars = nmovedintpermvars;
-   propdata->nmovedimplintpermvars = nmovedimplintpermvars;
-   propdata->nmovedcontpermvars = nmovedcontpermvars;
-
-   vars = SCIPgetVars(scip);
-   nvars = SCIPgetNVars(scip);
+   SCIP_CALL( ensureSymmetryMovedPermvarsCountsComputed(scip, propdata) );
+   nmovedpermvars = propdata->nmovedpermvars;
+   nmovedbinpermvars = propdata->nmovedbinpermvars;
+   nmovedintpermvars = propdata->nmovedintpermvars;
+   nmovedcontpermvars = propdata->nmovedcontpermvars;
+   assert( nmovedpermvars > 0 );  /* nperms > 0 implies this */
 
    /* determine the leader's vartype */
    nvarsselectedtype = 0;
@@ -6238,12 +5319,6 @@ SCIP_RETCODE addSSTConss(
       nvarsselectedtype = nmovedintpermvars;
    }
 
-   if ( ISSSTIMPLINTACTIVE(leadervartype) && nmovedimplintpermvars > nvarsselectedtype )
-   {
-      selectedtype = SCIP_VARTYPE_IMPLINT;
-      nvarsselectedtype = nmovedimplintpermvars;
-   }
-
    if ( ISSSTCONTACTIVE(leadervartype) && nmovedcontpermvars > nvarsselectedtype )
    {
       selectedtype = SCIP_VARTYPE_CONTINUOUS;
@@ -6254,13 +5329,35 @@ SCIP_RETCODE addSSTConss(
    if ( nvarsselectedtype == 0 )
       return SCIP_OKAY;
 
-   /* possibly create conflict graph; graph is not created if no setppc conss are present */
+   /* ignore this component if no continuous variables are contained */
+   if ( onlywithcontvars )
+   {
+      for (p = componentbegins[cidx]; p < componentbegins[cidx + 1]; ++p)
+      {
+         perm = propdata->perms[p];
+         for (i = 0; i < propdata->npermvars; ++i)
+         {
+            if ( perm[i] == i )
+               continue;
+            vartype = SCIPgetSymInferredVarType(propdata->permvars[i]);
+            if ( vartype == SCIP_VARTYPE_CONTINUOUS )
+               goto COMPONENTOK;
+         }
+      }
+      /* loop terminated naturally, so component does not have continuous or implicitly integer variables. */
+      return SCIP_OKAY;
+
+   COMPONENTOK:
+      ;
+   }
+
+   /* @todo online create the conflict graph for the variable in the current component */
+   /* possibly create conflict graph; graph is not created if no cliques are present */
    if ( selectedtype == SCIP_VARTYPE_BINARY && (leaderrule == SCIP_LEADERRULE_MAXCONFLICTSINORBIT
-         || leaderrule == SCIP_LEADERRULE_MAXCONFLICTS
          || tiebreakrule == SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT) )
    {
-      SCIP_CALL( createConflictGraphSST(scip, &conflictgraph, vars, nvars, FALSE,
-            permvarmap, &conflictgraphcreated) );
+      SCIP_CALL( createConflictGraphSST(scip, &varconflicts, permvars, npermvars, permvarmap) );
+      conflictgraphcreated = varconflicts != NULL;
    }
 
    /* allocate data structures necessary for orbit computations and conflict graph */
@@ -6271,146 +5368,132 @@ SCIP_RETCODE addSSTConss(
    if ( conflictgraphcreated )
    {
       SCIP_CALL( SCIPallocClearBufferArray(scip, &orbitvarinconflict, npermvars) );
-      SCIP_CALL( SCIPhashmapCreate(&varmap, SCIPblkmem(scip), nvars) );
-      for (v = 0; v < nvars; ++v)
-      {
-         assert( ! SCIPhashmapExists(varmap, vars[v]) );
-         SCIP_CALL( SCIPhashmapInsertInt(varmap, vars[v], v) );
-      }
    }
 
    SCIPdebugMsg(scip, "Start selection of orbits and leaders for Schreier Sims constraints.\n");
    SCIPdebugMsg(scip, "orbitidx\tleaderidx\torbitsize\n");
 
-   if ( nchgbds != NULL )
-      *nchgbds = 0;
-
    /* initialize array indicating whether permutations shall not be considered for orbit permutations */
-   for (p = 0; p < nperms; ++p)
-      inactiveperms[p] = TRUE;
-
-   SCIP_CALL( SCIPallocBufferArray(scip, &norbitleadercomponent, ncomponents) );
-   for (c = 0; c < ncomponents; ++c)
-      norbitleadercomponent[c] = 0;
-
-   /* iterate over components and compute orbits */
+   ninactiveperms = 0;
    for (c = 0; c < ncomponents; ++c)
    {
-      SCIP_Bool success = TRUE;
-
-      if ( componentblocked[c] )
-         continue;
-
       for (p = componentbegins[c]; p < componentbegins[c + 1]; ++p)
-         inactiveperms[components[p]] = FALSE;
-      ninactiveperms = nperms - componentbegins[c + 1] + componentbegins[c];
-
-      /* as long as the stabilizer is non-trivial, add Schreier Sims constraints */
-      while ( ninactiveperms < nperms )
       {
-         int nchanges = 0;
-
-         /* compute orbits w.r.t. active perms */
-         SCIP_CALL( SCIPcomputeOrbitsFilterSym(scip, npermvars, permstrans, nperms, inactiveperms,
-               orbits, orbitbegins, &norbits, components, componentbegins, vartocomponent,
-               componentblocked, ncomponents, nmovedpermvars) );
-
-         /* stop if we require pure components and a component contains variables of different types */
-         if ( ! mixedcomponents )
+         if ( c == cidx )
          {
-            for (p = 0; p < norbits; ++p)
+            /* possibly filter signed permutations */
+            if ( propdata->componenthassignedperm[cidx] )
             {
-               /* stop if the first element of an orbits has the wrong vartype */
-               if ( SCIPvarGetType(permvars[orbits[orbitbegins[p]]]) != selectedtype )
-               {
-                  success = FALSE;
-                  break;
-               }
+               inactiveperms[components[p]] = ! propdata->isproperperm[components[p]];
+               if ( inactiveperms[components[p]] )
+                  ++ninactiveperms;
             }
+            else
+               inactiveperms[components[p]] = FALSE;
          }
-
-         if ( ! success )
-            break;
-
-         /* update symmetry information of conflict graph */
-         if ( conflictgraphcreated )
+         else
          {
-            assert( conflictgraph != NULL );
-            SCIP_CALL( updateSymInfoConflictGraphSST(scip, conflictgraph, vars, nvars, permvars, npermvars, FALSE,
-                  varmap, orbits, orbitbegins, norbits) );
+            inactiveperms[components[p]] = TRUE;
+            ++ninactiveperms;
          }
+      }
+   }
 
-         /* possibly adapt the leader and tie-break rule */
-         if ( (leaderrule == SCIP_LEADERRULE_MAXCONFLICTSINORBIT || leaderrule == SCIP_LEADERRULE_MAXCONFLICTS)
-            && ! conflictgraphcreated )
-            leaderrule = SCIP_LEADERRULE_FIRSTINORBIT;
-         if ( (leaderrule == SCIP_LEADERRULE_MAXCONFLICTSINORBIT || leaderrule == SCIP_LEADERRULE_MAXCONFLICTS)
-            && selectedtype != SCIP_VARTYPE_BINARY )
-            leaderrule = SCIP_LEADERRULE_FIRSTINORBIT;
-         if ( tiebreakrule == SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT && ! conflictgraphcreated )
-            tiebreakrule = SCIP_LEADERTIEBREAKRULE_MAXORBIT;
-         if ( tiebreakrule == SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT && selectedtype != SCIP_VARTYPE_BINARY )
-            tiebreakrule = SCIP_LEADERTIEBREAKRULE_MAXORBIT;
+   /* as long as the stabilizer is non-trivial, add Schreier Sims constraints */
+   norbitleadercomponent = 0;
+   while ( ninactiveperms < nperms )
+   {
+      int nchanges = 0;
 
-         /* select orbit and leader */
-         SCIP_CALL( selectOrbitLeaderSSTConss(scip, conflictgraph, vars, nvars, varmap,
-               permvars, npermvars, orbits, orbitbegins, norbits, propdata->sstleaderrule, propdata->ssttiebreakrule, selectedtype,
-               &orbitidx, &orbitleaderidx, orbitvarinconflict, &norbitvarinconflict, conflictgraphcreated, &success) );
+      /* compute orbits w.r.t. active perms */
+      SCIP_CALL( SCIPcomputeOrbitsFilterSym(scip, npermvars, permstrans, nperms, inactiveperms,
+            orbits, orbitbegins, &norbits, components, componentbegins, vartocomponent,
+            componentblocked, ncomponents, nmovedpermvars) );
 
-         if ( ! success )
-            break;
-
-         assert( 0 <= orbitidx && orbitidx < norbits );
-         assert( 0 <= orbitleaderidx && orbitleaderidx < orbitbegins[orbitidx + 1] - orbitbegins[orbitidx] );
-         SCIPdebugMsg(scip, "%d\t\t%d\t\t%d\n", orbitidx, orbitleaderidx, orbitbegins[orbitidx + 1] - orbitbegins[orbitidx]);
-
-         /* add Schreier Sims constraints for the selected orbit and update Schreier Sims table */
-         SCIP_CALL( addSSTConssOrbitAndUpdateSST(scip, conflictgraph, propdata, permvars,
-               orbits, orbitbegins, orbitidx, orbitleaderidx, orbitvarinconflict, norbitvarinconflict, &nchanges, conflictgraphcreated) );
-
-         ++norbitleadercomponent[propdata->vartocomponent[orbits[orbitbegins[orbitidx] + orbitleaderidx]]];
-
-         if ( nchgbds != NULL )
-            *nchgbds += nchanges;
-
-         /* deactivate permutations that move the orbit leader */
-         posleader = orbits[orbitbegins[orbitidx] + orbitleaderidx];
-         for (p = 0; p < nperms; ++p)
+      /* stop if we require pure components and a component contains variables of different types */
+      if ( ! mixedcomponents )
+      {
+         for (p = 0; p < norbits; ++p)
          {
-            if ( inactiveperms[p] )
-               continue;
-
-            if ( permstrans[posleader][p] != posleader )
+            /* stop if the first element of an orbits has the wrong vartype */
+            if ( SCIPgetSymInferredVarType(permvars[orbits[orbitbegins[p]]]) != selectedtype )
             {
-               inactiveperms[p] = TRUE;
-               ++ninactiveperms;
+               success = FALSE;
+               break;
             }
          }
       }
 
-      for (p = componentbegins[c]; p < componentbegins[c + 1]; ++p)
-         inactiveperms[components[p]] = TRUE;
+      if ( ! success )
+         break;
+
+      /* update symmetry information of conflict graph */
+      if ( conflictgraphcreated )
+      {
+         SCIP_CALL( updateSymInfoConflictGraphSST(scip, varconflicts, permvars, npermvars, orbits, orbitbegins,
+               norbits) );
+      }
+
+      /* possibly adapt the leader and tie-break rule */
+      if ( leaderrule == SCIP_LEADERRULE_MAXCONFLICTSINORBIT && ! conflictgraphcreated )
+         leaderrule = SCIP_LEADERRULE_FIRSTINORBIT;
+      if ( leaderrule == SCIP_LEADERRULE_MAXCONFLICTSINORBIT && selectedtype != SCIP_VARTYPE_BINARY )
+         leaderrule = SCIP_LEADERRULE_FIRSTINORBIT;
+      if ( tiebreakrule == SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT && ! conflictgraphcreated )
+         tiebreakrule = SCIP_LEADERTIEBREAKRULE_MAXORBIT;
+      if ( tiebreakrule == SCIP_LEADERTIEBREAKRULE_MAXCONFLICTSINORBIT && selectedtype != SCIP_VARTYPE_BINARY )
+         tiebreakrule = SCIP_LEADERTIEBREAKRULE_MAXORBIT;
+
+      /* select orbit and leader */
+      SCIP_CALL( selectOrbitLeaderSSTConss(scip, varconflicts, permvars, npermvars, orbits, orbitbegins, norbits,
+            propdata->sstleaderrule, propdata->ssttiebreakrule, selectedtype, &orbitidx,
+            &orbitleaderidx, orbitvarinconflict, &norbitvarinconflict, &success) );
+
+      if ( ! success )
+         break;
+
+      assert( 0 <= orbitidx && orbitidx < norbits );
+      assert( 0 <= orbitleaderidx && orbitleaderidx < orbitbegins[orbitidx + 1] - orbitbegins[orbitidx] );
+      SCIPdebugMsg(scip, "%d\t\t%d\t\t%d\n", orbitidx, orbitleaderidx, orbitbegins[orbitidx + 1] - orbitbegins[orbitidx]);
+
+      /* add Schreier Sims constraints for the selected orbit and update Schreier Sims table */
+      SCIP_CALL( addSSTConssOrbitAndUpdateSST(scip, varconflicts, propdata, permvars,
+            orbits, orbitbegins, orbitidx, orbitleaderidx, orbitvarinconflict, norbitvarinconflict, &nchanges) );
+
+      ++norbitleadercomponent;
+
+      if ( nchgbds != NULL )
+         *nchgbds += nchanges;
+
+      /* deactivate permutations that move the orbit leader */
+      posleader = orbits[orbitbegins[orbitidx] + orbitleaderidx];
+      for (p = 0; p < nperms; ++p)
+      {
+         if ( inactiveperms[p] )
+            continue;
+
+         if ( permstrans[posleader][p] != posleader )
+         {
+            inactiveperms[p] = TRUE;
+            ++ninactiveperms;
+         }
+      }
    }
 
    /* if Schreier Sims constraints have been added, store that Schreier Sims has been used for this component */
-   for (c = 0; c < ncomponents; ++c)
-   {
-      if ( norbitleadercomponent[c] > 0 )
-         componentblocked[c] |= SYM_HANDLETYPE_SST;
-   }
-   SCIPfreeBufferArray(scip, &norbitleadercomponent);
+   if ( norbitleadercomponent > 0 )
+      componentblocked[cidx] |= SYM_HANDLETYPE_SST;
 
    if ( conflictgraphcreated )
    {
-      SCIPhashmapFree(&varmap);
       SCIPfreeBufferArray(scip, &orbitvarinconflict);
    }
    SCIPfreeBufferArray(scip, &orbitbegins);
    SCIPfreeBufferArray(scip, &orbits);
-   if ( conflictgraphcreated )
+   if ( varconflicts != NULL )
    {
-      assert( conflictgraph != NULL );
-      SCIP_CALL( freeConflictGraphSST(scip, &conflictgraph, nvars) );
+      /* nconflictvars at construction is npermvars */
+      SCIP_CALL( freeConflictGraphSST(scip, &varconflicts, npermvars) );
    }
    SCIPfreeBufferArray(scip, &inactiveperms);
 
@@ -6418,660 +5501,2284 @@ SCIP_RETCODE addSSTConss(
 }
 
 
-/** finds problem symmetries */
+/** orbitopal reduction */
 static
-SCIP_RETCODE tryAddSymmetryHandlingConss(
+SCIP_RETCODE addOrbitopesDynamic(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< propdata */
+   int                   componentid,        /**< ID of component for which orbitope is added */
+   char*                 partialname,        /**< partial name for orbitope constraint */
+   int**                 varidxmatrix,       /**< matrix containing variable indices in orbitope matrix */
+   int                   nrows,              /**< number of rows of orbitope */
+   int                   ncols,              /**< number of columns of orbitope */
+   SCIP_Bool*            success             /**< pointer to store whether orbitope could be added successfully */
+   )
+{
+   char name[SCIP_MAXSTRLEN];
+   int i;
+   int j;
+
+   SCIP_Bool ispporbitope;
+   SCIP_VAR*** varmatrix;
+   SCIP_Bool* pprows;
+   int npprows;
+   SCIP_ORBITOPETYPE type;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( propdata->usedynamicprop );
+   assert( varidxmatrix != NULL );
+   assert( nrows > 0 );
+   assert( ncols > 0 );
+   assert( success != NULL );
+
+   *success = FALSE;
+
+   /* add linear constraints x_1 >= x_2 >= ... >= x_ncols for single-row orbitopes */
+   if ( nrows == 1 )
+   {
+      /* restrict to the packing and partitioning rows */
+      SCIP_CONS* cons;
+      SCIP_VAR* consvars[2];
+      SCIP_Real conscoefs[2] = { -1.0, 1.0 };
+
+      if ( propdata->dispsyminfo )
+      {
+         SCIPinfoMessage(scip, NULL, "  use %d SST cuts to sort first row\n", ncols - 1);
+      }
+
+      /* for all adjacent column pairs, add linear constraint */
+      SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genlinconss,
+            &propdata->genlinconsssize, propdata->ngenlinconss + ncols - 1) );
+      for (i = 0; i < ncols - 1; ++i)
+      {
+         (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_1row_comp_%d_col%d", partialname, componentid, i);
+
+         consvars[0] = propdata->permvars[varidxmatrix[0][i]];
+         consvars[1] = propdata->permvars[varidxmatrix[0][i + 1]];
+
+         SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, consvars, conscoefs, -SCIPinfinity(scip), 0.0,
+               propdata->conssaddlp, propdata->conssaddlp, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE ) );
+
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+         propdata->genlinconss[propdata->ngenlinconss++] = cons;
+      }
+
+      *success = TRUE;
+      return SCIP_OKAY;
+   }
+
+   /* for only 2 columns, the the component can be completely handled by lexicographic reduction */
+   if ( ncols == 2 && propdata->lexreddata != NULL )
+   {
+      int* orbisackperm;
+
+      if ( propdata->dispsyminfo )
+      {
+         SCIPinfoMessage(scip, NULL, "  use dynamic lexicographic reduction on columns\n");
+      }
+
+      /* If the component is an orbitope with 2 columns, then there is 1 generator of order 2. */
+      orbisackperm = propdata->perms[propdata->components[propdata->componentbegins[componentid]]];
+
+      SCIP_CALL( SCIPlexicographicReductionAddPermutation(scip, propdata->lexreddata,
+            propdata->permvars, propdata->npermvars, orbisackperm, (SYM_SYMTYPE) propdata->symtype,
+            propdata->permvardomaincenter, TRUE, success) );
+      if ( *success )
+         return SCIP_OKAY;
+   }
+
+   /* create orbitope variable matrix */
+   SCIP_CALL( SCIPallocBufferArray(scip, &varmatrix, nrows) );
+   for (i = 0; i < nrows; ++i)
+   {
+      SCIP_CALL( SCIPallocBufferArray(scip, &varmatrix[i], ncols) );
+      for (j = 0; j < ncols; ++j)
+         varmatrix[i][j] = propdata->permvars[varidxmatrix[i][j]];
+   }
+
+   pprows = NULL;
+   SCIP_CALL( SCIPisPackingPartitioningOrbitope(scip, varmatrix, nrows, ncols, &pprows, &npprows, &type) );
+
+   /* does it have at least 3 packing-partitioning rows? */
+   ispporbitope = npprows >= 3;  /* (use same magic number as cons_orbitope.c) */
+
+   if ( ispporbitope ) /* @todo if it's a pporbitope, we do it statically right now. */
+   {
+      /* restrict to the packing and partitioning rows */
+      SCIP_CONS* cons;
+      SCIP_VAR*** ppvarsarrayonlypprows;
+      int r;
+
+      assert( pprows != NULL );
+
+      SCIP_CALL( SCIPallocBufferArray(scip, &ppvarsarrayonlypprows, npprows) );
+
+      r = 0;
+      for (i = 0; i < nrows; ++i)
+      {
+         if ( pprows[i] )
+         {
+            assert( r < npprows );
+            ppvarsarrayonlypprows[r++] = varmatrix[i];
+         }
+      }
+      assert( r == npprows );
+
+      if ( propdata->dispsyminfo )
+      {
+         SCIPinfoMessage(scip, NULL, "  use packing orbitope on %d x %d matrix\n", npprows, ncols);
+      }
+
+      (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_pp", partialname);
+      SCIP_CALL( SCIPcreateConsOrbitope(scip, &cons, name, ppvarsarrayonlypprows, SCIP_ORBITOPETYPE_PACKING,
+            npprows, ncols, FALSE, FALSE, FALSE, propdata->conssaddlp,
+            TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+
+      SCIP_CALL( SCIPaddCons(scip, cons) );
+
+      /* check whether we need to resize */
+      SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genlinconss,
+            &propdata->genlinconsssize, propdata->ngenlinconss + 1) );
+      /* @todo we add orbitopes to the dynamically sized array `genlinconss` instead of `genorbconss` to ensure
+       * compatability with the static orbitope function, which allocates this array statically
+       */
+      propdata->genlinconss[propdata->ngenlinconss++] = cons;
+      *success = TRUE;
+
+      SCIPfreeBufferArray(scip, &ppvarsarrayonlypprows);
+   }
+   else
+   {
+      /* use orbitopal reduction for component */
+      SCIP_COLUMNORDERING columnordering;
+      SCIP_VAR** orbitopevarmatrix;
+      int nelem;
+      int pos = 0;
+
+      if ( propdata->dispsyminfo )
+      {
+         SCIPinfoMessage(scip, NULL, "  use dynamic orbitopal reduction\n");
+      }
+
+      /* variable array */
+      nelem = nrows * ncols;
+      SCIP_CALL( SCIPallocBufferArray(scip, &orbitopevarmatrix, nelem) );
+      for (i = 0; i < nrows; ++i)
+      {
+         for (j = 0; j < ncols; ++j)
+            orbitopevarmatrix[pos++] = varmatrix[i][j];
+      }
+
+      /* get column ordering */
+      columnordering = SCIPorbitopalReductionGetDefaultColumnOrdering(propdata->orbitopalreddata);
+
+      (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_full", partialname);
+      SCIP_CALL( SCIPorbitopalReductionAddOrbitope(scip, propdata->orbitopalreddata,
+            SCIP_ROWORDERING_BRANCHING, columnordering,
+            orbitopevarmatrix, nrows, ncols, success) );
+      *success = TRUE;
+
+      SCIPfreeBufferArray(scip, &orbitopevarmatrix);
+   }
+
+   SCIPfreeBlockMemoryArrayNull(scip, &pprows, nrows);
+
+   for (i = nrows - 1; i >= 0; --i)
+   {
+      SCIPfreeBufferArray(scip, &varmatrix[i]);
+   }
+   SCIPfreeBufferArray(scip, &varmatrix);
+
+   return SCIP_OKAY;
+}
+
+
+/** applies pp-orbitope upgrade if at least 50% of the permutations in a component correspond to pp-orbisacks */
+static
+SCIP_RETCODE componentPackingPartitioningOrbisackUpgrade(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< propdata */
+   int**                 componentperms,     /**< permutations in the component */
+   int                   componentsize,      /**< number of permutations in the component */
+   SCIP_Bool             hassignedperm,      /**< whether the component has a signed permutation */
+   SCIP_Bool*            success,            /**< whether the packing partitioning upgrade succeeded */
+   int*                  naddedconss         /**< pointer to store number of added constraints */
+   )
+{
+   int c;
+   int i;
+   int j;
+   int p;
+   int* perm;
+   SCIP_CONSHDLR* setppcconshdlr;
+   SCIP_CONS** setppcconss;
+   SCIP_CONS* cons;
+   SCIP_CONS** setppconsssort;
+   int nsetppconss;
+   int nsetppcvars;
+   SCIP_VAR** setppcvars;
+   int nsetppcconss;
+   int** pporbisackperms;
+   int npporbisackperms;
+   SCIP_VAR* var;
+   int varid;
+   SCIP_CONS*** permvarssetppcconss;
+   int* npermvarssetppcconss;
+   int* maxnpermvarssetppcconss;
+   int maxntwocycles;
+   int ntwocycles;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( componentperms != NULL );
+   assert( componentsize > 0 );
+   assert( success != NULL );
+
+   /* we did not upgrade yet */
+   *success = FALSE;
+   *naddedconss = 0;
+
+   /* currently, we cannot handle signed permutations */
+   if ( hassignedperm )
+      return SCIP_OKAY;
+
+   setppcconshdlr = SCIPfindConshdlr(scip, "setppc");
+   if ( setppcconshdlr == NULL )
+      return SCIP_OKAY;
+
+   nsetppcconss = SCIPconshdlrGetNConss(setppcconshdlr);
+   if ( nsetppcconss == 0 )
+      return SCIP_OKAY;
+
+   setppcconss = SCIPconshdlrGetConss(setppcconshdlr);
+   assert( setppcconss != NULL );
+
+   SCIP_CALL( ensureSymmetryPermvarmapComputed(scip, propdata) );
+
+   /* collect non-covering constraints and sort by pointer for easy intersection finding */
+   SCIP_CALL( SCIPallocBufferArray(scip, &setppconsssort, nsetppcconss) );
+   nsetppconss = 0;
+   for (c = 0; c < nsetppcconss; ++c)
+   {
+      cons = setppcconss[c];
+
+      /* only packing or partitioning constraints, no covering types */
+      if ( SCIPgetTypeSetppc(scip, cons) == SCIP_SETPPCTYPE_COVERING )
+         continue;
+
+      setppconsssort[nsetppconss++] = cons;
+   }
+   SCIPsortPtr((void**) setppconsssort, sortByPointerValue, nsetppconss);
+
+   /* For each permvar, introduce an array of setppc constraints (initially NULL) for each variable,
+    * and populate it with the setppc constraints that it contains. This array follows the ordering by cons ptr address.
+    */
+   SCIP_CALL( SCIPallocCleanBufferArray(scip, &permvarssetppcconss, propdata->npermvars) );
+   SCIP_CALL( SCIPallocCleanBufferArray(scip, &npermvarssetppcconss, propdata->npermvars) );
+   SCIP_CALL( SCIPallocCleanBufferArray(scip, &maxnpermvarssetppcconss, propdata->npermvars) );
+   for (c = 0; c < nsetppconss; ++c)
+   {
+      assert( c >= 0 );
+      assert( c < nsetppconss );
+      cons = setppconsssort[c];
+      assert( cons != NULL );
+
+      setppcvars = SCIPgetVarsSetppc(scip, cons);
+      nsetppcvars = SCIPgetNVarsSetppc(scip, cons);
+
+      for (i = 0; i < nsetppcvars; ++i)
+      {
+         var = setppcvars[i];
+         assert( var != NULL );
+         varid = SCIPhashmapGetImageInt(propdata->permvarmap, (void*) var);
+         assert( varid == INT_MAX || varid < propdata->npermvars );
+         assert( varid >= 0 );
+         if ( varid < propdata->npermvars )
+         {
+            SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip,
+               &(permvarssetppcconss[varid]), &maxnpermvarssetppcconss[varid], npermvarssetppcconss[varid] + 1) );
+            assert( npermvarssetppcconss[varid] < maxnpermvarssetppcconss[varid] );
+            permvarssetppcconss[varid][npermvarssetppcconss[varid]++] = cons;
+         }
+      }
+   }
+
+   /* for all permutations, test involutions on binary variables and test if they are captured by setppc conss */
+   SCIP_CALL( SCIPallocBufferArray(scip, &pporbisackperms, componentsize) );
+   maxntwocycles = 0;
+   npporbisackperms = 0;
+   for (p = 0; p < componentsize; ++p)
+   {
+      perm = componentperms[p];
+      ntwocycles = 0;
+
+      /* check if the binary orbits are involutions */
+      for (i = 0; i < propdata->npermvars; ++i)
+      {
+         j = perm[i];
+
+         /* ignore fixed points in permutation */
+         if ( i == j )
+            continue;
+         /* only check for situations where i and j are binary variables */
+         assert( ( SCIPgetSymInferredVarType(propdata->permvars[i]) == SCIPgetSymInferredVarType(propdata->permvars[j]) ) );
+         if ( SCIPgetSymInferredVarType(propdata->permvars[i]) != SCIP_VARTYPE_BINARY )
+            continue;
+         /* the permutation must be an involution on binary variables */
+         if ( perm[j] != i )
+            goto NEXTPERMITER;
+         /* i and j are a two-cycle, so we find this once for i and once for j. Only handle this once for i < j. */
+         if ( i > j )
+            continue;
+         /* disqualify permutation if i and j are not in a common set packing constraint */
+         if ( !checkSortedArraysHaveOverlappingEntry((void**) permvarssetppcconss[i], npermvarssetppcconss[i],
+            (void**) permvarssetppcconss[j], npermvarssetppcconss[j], sortByPointerValue) )
+            goto NEXTPERMITER;
+         ++ntwocycles;
+      }
+
+      /* The permutation qualifies if all binary variables are either a reflection or in a 2-cycle. There must be at
+       * least one binary 2-cycle, because otherwise the permutation is the identity, or it permutes
+       * nonbinary variables.
+       */
+      if ( ntwocycles > 0 )
+      {
+         pporbisackperms[npporbisackperms++] = perm;
+         if ( ntwocycles > maxntwocycles )
+            maxntwocycles = ntwocycles;
+      }
+
+   NEXTPERMITER:
+      ;
+   }
+
+   /* if at least 50% of such permutations are packing-partitioning type, apply packing upgrade */
+   if ( npporbisackperms * 2 >= componentsize )
+   {
+      char name[SCIP_MAXSTRLEN];
+      SCIP_VAR** ppvarsblock;
+      SCIP_VAR*** ppvarsmatrix;
+      SCIP_VAR** row;
+      int nrows;
+
+      assert( npporbisackperms > 0 );
+      assert( maxntwocycles > 0 );
+
+      /* instead of allocating and re-allocating multiple times, recycle the ppvars array */
+      SCIP_CALL( SCIPallocBufferArray(scip, &ppvarsblock, 2 * maxntwocycles) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &ppvarsmatrix, maxntwocycles) );
+      for (i = 0; i < maxntwocycles; ++i)
+         ppvarsmatrix[i] = &(ppvarsblock[2 * i]);
+
+      /* for each of these perms, create the packing orbitope matrix and add constraint*/
+      for (p = 0; p < npporbisackperms; ++p)
+      {
+         perm = pporbisackperms[p];
+
+         /* populate ppvarsmatrix */
+         nrows = 0;
+         for (i = 0; i < propdata->npermvars; ++i)
+         {
+            j = perm[i];
+
+            /* ignore fixed points in permutation, and only consider rows with i < j */
+            if ( i >= j )
+               continue;
+            /* only check for situations where i and j are binary variables */
+            assert( SCIPgetSymInferredVarType(propdata->permvars[i]) == SCIPgetSymInferredVarType(propdata->permvars[j]) );
+            if ( SCIPgetSymInferredVarType(propdata->permvars[i]) != SCIP_VARTYPE_BINARY )
+               continue;
+            assert( perm[j] == i );
+            assert( checkSortedArraysHaveOverlappingEntry((void**) permvarssetppcconss[i], npermvarssetppcconss[i],
+               (void**) permvarssetppcconss[j], npermvarssetppcconss[j], sortByPointerValue) );
+
+            assert( nrows < maxntwocycles );
+            row = ppvarsmatrix[nrows++];
+            row[0] = propdata->permvars[i];
+            row[1] = propdata->permvars[j];
+            assert( row[0] != row[1] );
+         }
+         assert( nrows > 0 );
+
+         /* create constraint, use same parameterization as in orbitope packing partitioning checker */
+         (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "orbitope_pp_upgrade_lexred%d", p);
+         SCIP_CALL( SCIPcreateConsOrbitope(scip, &cons, name, ppvarsmatrix, SCIP_ORBITOPETYPE_PACKING, nrows, 2,
+               FALSE, FALSE, FALSE,
+               propdata->conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+
+         SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genlinconss,
+            &propdata->genlinconsssize, propdata->ngenlinconss + 1) );
+         /* @todo we add orbitopes to the dynamically sized array `genlinconss` instead of `genorbconss` to ensure
+          * compatability with the static orbitope function, which allocates this array statically
+          */
+         propdata->genlinconss[propdata->ngenlinconss++] = cons;
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+         ++(*naddedconss);
+      }
+
+      SCIPfreeBufferArray(scip, &ppvarsmatrix);
+      SCIPfreeBufferArray(scip, &ppvarsblock);
+
+      *success = TRUE;
+   }
+
+   /* free pp orbisack array */
+   SCIPfreeBufferArray(scip, &pporbisackperms);
+
+   /* clean the non-clean arrays */
+   for (varid = 0; varid < propdata->npermvars; ++varid)
+   {
+      assert( (permvarssetppcconss[varid] == NULL) == (maxnpermvarssetppcconss[varid] == 0) );
+      assert( npermvarssetppcconss[varid] >= 0 );
+      assert( maxnpermvarssetppcconss[varid] >= 0 );
+      assert( npermvarssetppcconss[varid] <= maxnpermvarssetppcconss[varid] );
+      if ( npermvarssetppcconss[varid] == 0 )
+         continue;
+      SCIPfreeBlockMemoryArray(scip, &permvarssetppcconss[varid], maxnpermvarssetppcconss[varid]);
+      permvarssetppcconss[varid] = NULL;
+      npermvarssetppcconss[varid] = 0;
+      maxnpermvarssetppcconss[varid] = 0;
+   }
+   SCIPfreeCleanBufferArray(scip, &maxnpermvarssetppcconss);
+   SCIPfreeCleanBufferArray(scip, &npermvarssetppcconss);
+   SCIPfreeCleanBufferArray(scip, &permvarssetppcconss);
+   SCIPfreeBufferArray(scip, &setppconsssort);
+
+   return SCIP_OKAY;
+}
+
+
+/** dynamic permutation lexicographic reduction */
+static
+SCIP_RETCODE tryAddOrbitalRedLexRed(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< propdata */
+   int                   cidx                /**< index of component */
+   )
+{
+   int componentsize;
+   int** componentperms = NULL;
+   int** properperms = NULL;
+   int p;
+   int nproperperms;
+
+   SCIP_Bool checkorbired;
+   SCIP_Bool checklexred;
+   SCIP_Bool success;
+   SCIP_PARAM* checkpporbisack;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( propdata->nperms > 0 );
+   assert( 0 <= cidx && cidx < propdata->ncomponents );
+   assert( propdata->componentblocked != NULL );
+
+   /* exit if component is already blocked */
+   if ( propdata->componentblocked[cidx] )
+      return SCIP_OKAY;
+
+   /* in this function orbital reduction or dynamic lexicographic reduction propagation must be enabled */
+   checkorbired = ISORBITALREDUCTIONACTIVE(propdata->usesymmetry);
+   checklexred = ISSYMRETOPESACTIVE(propdata->usesymmetry) && propdata->usedynamicprop && propdata->addsymresacks;
+
+   if ( checkorbired || checklexred )
+   {
+      SCIP_CALL( ensureSymmetryMovedPermvarsCountsComputed(scip, propdata) );
+      assert( propdata->nmovedpermvars );
+   }
+
+   /* collect the permutations of this component */
+   componentsize = propdata->componentbegins[cidx + 1] - propdata->componentbegins[cidx];
+   nproperperms = 0;
+
+   if ( checkorbired || checklexred )
+   {
+      SCIP_CALL( SCIPallocBufferArray(scip, &properperms, componentsize) );
+      for (p = propdata->componentbegins[cidx]; p < propdata->componentbegins[cidx] + componentsize; ++p)
+      {
+         if ( propdata->isproperperm[propdata->components[p]] )
+            properperms[nproperperms++] = propdata->perms[propdata->components[p]];
+      }
+
+      /* possibly collect also signed permutations */
+      if ( propdata->componenthassignedperm[cidx] )
+      {
+         SCIP_CALL( SCIPallocBufferArray(scip, &componentperms, componentsize) );
+         for (p = 0; p < componentsize; ++p)
+            componentperms[p] = propdata->perms[propdata->components[propdata->componentbegins[cidx] + p]];
+      }
+   }
+
+   /* check if many component permutations contain many packing partitioning orbisacks
+    *
+    * 1. Get the checkpporbisack param from the parameter hashset. This returns NULL if it is not initialized,
+    *    likely because the orbisack constraint handler is not loaded.
+    * 2. If the param is not NULL, then we only do the packing-partitioning upgrade step if its value is TRUE.
+    * Packing-partitioning orbitopes are only implemented for binary orbitopes, so binary variables must be moved.
+    */
+   checkpporbisack = SCIPgetParam(scip, "constraints/orbisack/checkpporbisack");
+   if ( checklexred && ( checkpporbisack == NULL || SCIPparamGetBool(checkpporbisack) == TRUE )
+      && nproperperms > 0 && propdata->nmovedbinpermvars > 0 )
+   {
+      int naddedconss = 0;
+
+      assert( properperms != NULL );
+      SCIP_CALL( componentPackingPartitioningOrbisackUpgrade(scip, propdata,
+            properperms, nproperperms, FALSE /* we filter proper permutations */, &success, &naddedconss) );
+
+      if ( success )
+      {
+         if ( propdata->dispsyminfo )
+            SCIPinfoMessage(scip, NULL, "  use %d packing/partitioning orbisacks\n", naddedconss);
+         propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
+         goto FINISHCOMPONENT;
+      }
+   }
+
+   /* handle component permutations with orbital reduction */
+   if ( checkorbired && nproperperms > 0 )
+   {
+      SCIP_CALL( SCIPorbitalReductionAddComponent(scip, propdata->orbitalreddata,
+            propdata->permvars, propdata->npermvars, properperms, nproperperms, &success) );
+      if ( success )
+      {
+         propdata->componentblocked[cidx] |= SYM_HANDLETYPE_ORBITALREDUCTION;
+
+         if ( propdata->dispsyminfo )
+            SCIPinfoMessage(scip, NULL, "  use orbital reduction\n");
+      }
+   }
+
+   /* handle component permutations with the dynamic lexicographic reduction propagator */
+   if ( checklexred )
+   {
+      assert( componentperms != NULL || componentsize == nproperperms );
+
+      /* handle every permutation in the component with the dynamic lexicographic reduction propagator */
+      for (p = 0; p < componentsize; ++p)
+      {
+         SCIP_CALL( SCIPlexicographicReductionAddPermutation(scip, propdata->lexreddata,
+               propdata->permvars, propdata->npermvars, componentperms != NULL ? componentperms[p] : properperms[p],
+               (SYM_SYMTYPE) propdata->symtype, propdata->permvardomaincenter, TRUE, &success) );
+         if ( success )
+            propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
+      }
+
+      if ( propdata->dispsyminfo )
+         SCIPinfoMessage(scip, NULL, "  use lexicographic reduction for %d permutations\n", componentsize);
+   }
+   else if ( propdata->usesimplesgncomp && ! propdata->componentblocked[cidx] )
+   {
+      /* check if there is a signed permutation in the component that reflects all variables */
+      if ( propdata->componenthassignedperm[cidx] )
+      {
+         int* perm;
+         int v;
+         SCIP_Bool found = FALSE;
+
+         for (p = propdata->componentbegins[cidx]; p < propdata->componentbegins[cidx + 1] && ! found; ++p)
+         {
+            perm = propdata->perms[propdata->components[p]];
+            for (v = 0; v < propdata->npermvars; ++v)
+            {
+               if ( perm[v] != propdata->npermvars + v && perm[v] != v )
+                  break;
+            }
+
+            /* we have found a signed permutation that reflects all variables (the identity is not in perms) */
+            if ( v == propdata->npermvars )
+               found = TRUE;
+         }
+
+         if ( found )
+         {
+            char name[SCIP_MAXSTRLEN];
+            SCIP_CONS* cons;
+            SCIP_VAR** vars;
+            SCIP_Real* vals;
+            SCIP_Real lhs = 0.0;
+            int nvars = 0;
+
+            /* handle symmetries by enforcing that sum of variables is in upper domain */
+            (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "component%d_fullreflection", cidx);
+
+            SCIP_CALL( SCIPallocBufferArray(scip, &vars, propdata->npermvars) );
+            SCIP_CALL( SCIPallocBufferArray(scip, &vals, propdata->npermvars) );
+
+            for (p = 0; p < propdata->npermvars; ++p)
+            {
+               if ( perm[p] == propdata->npermvars + p ) /*lint !e771*/
+               {
+                  vars[nvars] = propdata->permvars[p];
+                  vals[nvars++] = 1.0;
+                  lhs += propdata->permvardomaincenter[p];
+               }
+            }
+
+            SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genlinconss,
+                  &propdata->genlinconsssize, propdata->ngenlinconss + 1) );
+
+            SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, nvars, vars, vals, lhs, SCIPinfinity(scip),
+                  TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+            propdata->genlinconss[propdata->ngenlinconss++] = cons;
+            SCIP_CALL( SCIPaddCons(scip, cons) );
+
+            SCIPfreeBufferArray(scip, &vals);
+            SCIPfreeBufferArray(scip, &vars);
+
+            propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
+
+            if ( propdata->dispsyminfo )
+               SCIPinfoMessage(scip, NULL, "  use simple cut for reflection symmetries of full component\n");
+         }
+      }
+   }
+
+ FINISHCOMPONENT:
+   /* if it got blocked here */
+   if ( propdata->componentblocked[cidx] )
+      ++propdata->ncompblocked;
+
+   SCIPfreeBufferArrayNull(scip, &componentperms);
+   SCIPfreeBufferArrayNull(scip, &properperms);
+
+   return SCIP_OKAY;
+}
+
+
+/** displays statistics on the used symmetry handling methods */
+static
+SCIP_RETCODE SCIPdisplaySymmetryStatistics(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata            /**< data of symmetry propagator */
+   )
+{
+   int ncomponentshandled;
+   int i;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+
+   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "dynamic symmetry handling statistics:\n");
+   if ( propdata->orbitopalreddata )
+   {
+      SCIP_CALL( SCIPorbitopalReductionPrintStatistics(scip, propdata->orbitopalreddata) );
+   }
+   if ( propdata->orbitalreddata )
+   {
+      SCIP_CALL( SCIPorbitalReductionPrintStatistics(scip, propdata->orbitalreddata) );
+   }
+   if ( propdata->lexreddata )
+   {
+      SCIP_CALL( SCIPlexicographicReductionPrintStatistics(scip, propdata->lexreddata) );
+   }
+   if ( propdata->ncomponents >= 0 )
+   {
+      /* report the number of handled components
+       *
+       * Since SST is compatible with static symresacks, the propdata->ncompblocked counter is not the number of
+       * handled components. Compute this statistic based on the componentblocked array.
+       */
+      ncomponentshandled = 0;
+      for (i = 0; i < propdata->ncomponents; ++i)
+      {
+         if ( propdata->componentblocked[i] )
+            ++ncomponentshandled;
+      }
+      assert( propdata->ncompblocked <= ncomponentshandled );
+      assert( ncomponentshandled <= propdata->ncomponents );
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "handled %d out of %d symmetry components\n",
+         ncomponentshandled, propdata->ncomponents);
+   }
+
+   return SCIP_OKAY;
+}
+
+/** checks whether a proper signed permutation flips a (partial) orbitope column */
+static
+SCIP_RETCODE hasOrbitopeColumnFlip(
+   int**                 varidxmatrix,       /**< matrix containing variable indices of orbitope */
+   int                   startrow,           /**< row of varidxmatrix in which orbitope starts */
+   int                   endrow,             /**< row of varidxmatrix after which orbitope ends */
+   int                   startcol,           /**< column of varidxmatrix in which orbitope starts */
+   int                   endcol,             /**< column of varidxmatrix after which orbitope ends */
+   int*                  signedperm,         /**< signed permutation to be checked */
+   int                   npermvars,          /**< number of variables symmetries act on */
+   SCIP_Bool             transposed,         /**< whether the orbitope is transposed in varidxmatrix */
+   int*                  flipablerows,       /**< allocated array to store rows admitting a flip */
+   int*                  nflipablerows       /**< pointer to store number of flipable rows */
+   )
+{
+   int flipcolumn = -1;
+   int i;
+   int j;
+
+   assert( varidxmatrix != NULL );
+   assert( 0 <= startrow && startrow < endrow );
+   assert( 0 <= startcol && startcol < endcol );
+   assert( signedperm != NULL );
+   assert( npermvars >= (endrow - startrow) * (endcol - startcol) );
+   assert( flipablerows != NULL );
+   assert( nflipablerows != NULL );
+
+   *nflipablerows = 0;
+
+   /* iterate over matrix and check for flip */
+   for (i = startrow; i < endrow; ++i)
+   {
+      for (j = startcol; j < endcol; ++j )
+      {
+         if ( signedperm[varidxmatrix[i][j]] == npermvars + varidxmatrix[i][j] )
+         {
+            if ( flipcolumn == -1 )
+            {
+               flipcolumn = transposed ? i : j;
+               flipablerows[(*nflipablerows)++] = transposed ? j : i;
+            }
+            else if ( (transposed && flipcolumn != i) || (!transposed && flipcolumn != j) )
+            {
+               /* variables from two columns are flipped */
+               *nflipablerows = 0;
+               return SCIP_OKAY;
+            }
+            else
+               flipablerows[(*nflipablerows)++] = transposed ? j : i;
+         }
+         else if ( signedperm[varidxmatrix[i][j]] != varidxmatrix[i][j] )
+         {
+            /* variable is not flipped */
+            *nflipablerows = 0;
+            return SCIP_OKAY;
+         }
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+/** returns whether every variable in each row of an orbitope matrix has same center */
+static
+SCIP_Bool isEquallyCenteredOrbitope(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_Real*            vardomaincenter,    /**< array containing domain centers of each variable */
+   int**                 varidxmatrix,       /**< matrix containing variable indices of orbitope */
+   int                   startrow,           /**< row of varidxmatrix in which orbitope begins */
+   int                   endrow,             /**< row of varidxmatrix after which orbitope ends */
+   int                   startcol,           /**< column of varidxmatrix in which orbitope begins */
+   int                   endcol,             /**< column of varidxmatrix after which orbitope ends */
+   SCIP_Bool             equalrowcenters     /**< whether rows are centered equally (otherwise, columns) */
+   )
+{
+   int i;
+   int j;
+
+   assert( scip != NULL );
+   assert( vardomaincenter != NULL );
+   assert( varidxmatrix != NULL );
+   assert( 0 <= startrow && startrow < endrow );
+   assert( 0 <= startcol && startcol < endcol );
+
+   if ( equalrowcenters )
+   {
+      for (i = startrow; i < endrow; ++i)
+      {
+         for (j = startcol; j < endcol - 1; ++j)
+         {
+            /* different centers detected */
+            if ( ! SCIPisEQ(scip, vardomaincenter[varidxmatrix[i][j]],
+                  vardomaincenter[varidxmatrix[i][j + 1]]) )
+               return FALSE;
+         }
+      }
+   }
+   else
+   {
+      for (j = startcol; j < endcol; ++j)
+      {
+         for (i = startrow; i < endrow - 1; ++i)
+         {
+            /* different centers detected */
+            if ( ! SCIPisEQ(scip, vardomaincenter[varidxmatrix[i][j]],
+                  vardomaincenter[varidxmatrix[i + 1][j]]) )
+               return FALSE;
+         }
+      }
+   }
+
+   return TRUE;
+}
+
+/** handles orbitope action by static or dynamic symmetry handling methods */
+static
+SCIP_RETCODE handleOrbitope(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   int                   componentid,        /**< ID of component to which orbitope is added */
+   int**                 varidxmatrix,       /**< matrix containing variable indices of orbitope */
+   int                   nrows,              /**< number of rows of matrix */
+   int                   ncols,              /**< number of columns of matrix */
+   char*                 partialname,        /**< partial name to be extended by constraints */
+   SCIP_Bool             issigned,           /**< whether the first row of the orbitope can be sign-flipped */
+   SCIP_Bool             handlestatically,   /**< whether the orbitope shall be handled statically */
+   SCIP_Bool*            success,            /**< pointer to store whether orbitope could be added successfully */
+   SCIP_Bool             allowchgbds,        /**< whether the method is allowed to change variable bounds */
+   int*                  nchgbds             /**< pointer to store number of bound changes (or NULL) */
+   )
+{
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( varidxmatrix != NULL );
+   assert( nrows > 0 );
+   assert( ncols > 0 );
+   assert( success != NULL );
+
+   *success = FALSE;
+
+   if ( handlestatically )
+   {
+      char name[SCIP_MAXSTRLEN];
+      SCIP_Real consvals[2] = {-1.0, 1.0};
+      SCIP_VAR* consvars[2];
+      SCIP_VAR** orbitopevarmatrix;
+      SCIP_CONS* cons;
+      int nconss;
+      int nelem;
+      int pos;
+      int i;
+      int j;
+
+      /* handle orbitope */
+      nelem = nrows * ncols;
+      SCIP_CALL( SCIPallocBufferArray(scip, &orbitopevarmatrix, nelem) );
+      for (i = 0, pos = 0; i < nrows; ++i)
+      {
+         for (j = 0; j < ncols; ++j)
+            orbitopevarmatrix[pos++] = propdata->permvars[varidxmatrix[i][j]];
+      }
+
+      if ( propdata->dispsyminfo )
+      {
+         SCIPinfoMessage(scip, NULL, "  use static orbitopal reduction on %d x %d matrix\n", nrows, ncols);
+         SCIPinfoMessage(scip, NULL, "  use %d SST cuts to sort first row of %d x %d matrix\n",
+            ncols - 1, nrows, ncols);
+         if ( issigned )
+            SCIPinfoMessage(scip, NULL, "  first row in upper variable domain (signed orbitope)\n");
+      }
+
+      SCIP_CALL( SCIPorbitopalReductionAddOrbitope(scip, propdata->orbitopalreddata,
+            SCIP_ROWORDERING_NONE, SCIP_COLUMNORDERING_NONE,
+            orbitopevarmatrix, nrows, ncols, success) );
+
+      /* compute number of constraints to handle signed part of the orbitope */
+      nconss = ncols - 1;
+      if ( issigned )
+         nconss += ncols;
+
+      /* create linear constraints */
+      SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genlinconss,
+            &propdata->genlinconsssize, propdata->ngenlinconss + nconss) );
+
+      /* handle symmetries by enforcing sorted variables in first row */
+      for (j = 0; j < ncols - 1; ++j)
+      {
+         (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_sort_%d", partialname, j);
+         consvars[0] = orbitopevarmatrix[j];
+         consvars[1] = orbitopevarmatrix[j + 1];
+
+         /* enforce constraints to be in LP since this seems to have a positive impact for orbitopes with cont. vars */
+         SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, consvars, consvals, -SCIPinfinity(scip), 0.0,
+               TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+         propdata->genlinconss[propdata->ngenlinconss++] = cons;
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+      }
+
+      if ( issigned )
+      {
+         SCIP_VAR* var;
+         SCIP_Real bound;
+
+         /* the first row is contained in the upper half of the variable domain */
+         for (j = 0; j < ncols; ++j)
+         {
+            var = orbitopevarmatrix[j];
+            bound = propdata->permvardomaincenter[varidxmatrix[0][j]];
+
+            if ( SCIPisLT(scip, SCIPvarGetLbLocal(var), bound) )
+            {
+               /* improve lower bound either by changing the bound or a linear constraint */
+               if ( allowchgbds )
+               {
+                  SCIP_CALL( SCIPchgVarLb(scip, var, bound) );
+
+                  if( nchgbds != NULL )
+                     ++(*nchgbds);
+               }
+               else
+               {
+                  SCIP_Real coef[1] = {1.0};
+
+                  (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_lb_%d", partialname, j);
+
+                  consvars[0] = var;
+                  SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 1, consvars, coef, bound, -SCIPinfinity(scip),
+                        TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+                  propdata->genlinconss[propdata->ngenlinconss++] = cons;
+                  SCIP_CALL( SCIPaddCons(scip, cons) );
+               }
+            }
+         }
+      }
+      SCIPfreeBufferArray(scip, &orbitopevarmatrix);
+
+      *success = TRUE;
+   }
+
+   /* if symmetries have not been handled yet */
+   if ( ! (*success) )
+   {
+      /* dynamic propagation */
+      if ( propdata->usedynamicprop )
+      {
+         SCIP_CALL( addOrbitopesDynamic(scip, propdata, componentid, partialname, varidxmatrix, nrows, ncols, success) );
+      }
+      /* static variant only for binary variables */
+      else if ( propdata->binvaraffected )
+      {
+         SCIP_VAR*** orbitopematrix;
+         SCIP_CONS* cons;
+         int i;
+         int j;
+         int nbinrows = 0;
+
+         SCIP_CALL( SCIPallocBufferArray(scip, &orbitopematrix, nrows) );
+         for (i = 0; i < nrows; ++i)
+         {
+            /* skip rows without binary variables */
+            if ( ! SCIPvarIsBinary(propdata->permvars[varidxmatrix[i][0]]) )
+               continue;
+
+            SCIP_CALL( SCIPallocBufferArray(scip, &orbitopematrix[nbinrows], ncols) );
+            for (j = 0; j < ncols; ++j)
+            {
+               assert( SCIPvarIsBinary(propdata->permvars[varidxmatrix[i][j]]) );
+               orbitopematrix[nbinrows][j] = propdata->permvars[varidxmatrix[i][j]];
+            }
+            ++nbinrows;
+         }
+
+         if ( nbinrows > 0 )
+         {
+            if ( propdata->dispsyminfo )
+            {
+               SCIPinfoMessage(scip, NULL, "  use full orbitope on %d x %d matrix\n", nbinrows, ncols);
+            }
+            SCIP_CALL( SCIPcreateConsOrbitope(scip, &cons, partialname, orbitopematrix, SCIP_ORBITOPETYPE_FULL,
+                  nbinrows, ncols, FALSE, FALSE, TRUE,
+                  propdata->conssaddlp, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+
+            SCIP_CALL( SCIPaddCons(scip, cons) );
+
+            /* do not release constraint here - will be done later */
+            SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genorbconss,
+                  &propdata->genorbconsssize, propdata->ngenorbconss + 1) );
+            propdata->genorbconss[propdata->ngenorbconss++] = cons;
+            ++propdata->norbitopes;
+
+            *success = TRUE;
+
+            for (i = nbinrows - 1; i >= 0; --i)
+            {
+               SCIPfreeBufferArray(scip, &orbitopematrix[i]);
+            }
+         }
+         SCIPfreeBufferArray(scip, &orbitopematrix);
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+/** handles double lex orbitope action by static symmetry handling methods */
+static
+SCIP_RETCODE handleDoubleLexOrbitope(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   int**                 varidxmatrix,       /**< matrix containing variable indices of orbitope */
+   int                   nrows,              /**< number of rows of matrix */
+   int                   ncols,              /**< number of columns of matrix */
+   char*                 partialname,        /**< partial name to be extended by constraints */
+   int                   nsignedrows,        /**< the first number of rows that can be sign-flipped */
+   SCIP_Bool*            success,            /**< pointer to store whether orbitope could be added successfully */
+   SCIP_Bool             allowchgbds,        /**< whether the method is allowed to change variable bounds */
+   int*                  nchgbds             /**< pointer to store number of bound changes (or NULL) */
+   )
+{
+   char name[SCIP_MAXSTRLEN];
+   SCIP_Real consvals[2] = {-1.0, 1.0};
+   SCIP_VAR* consvars[2];
+   SCIP_VAR** orbitopevarmatrix;
+   SCIP_CONS* cons;
+   int nsignedconss;
+   int nsortconss;
+   int nactiverows;
+   int nactrowsprev;
+   int nelem;
+   int pos;
+   int i;
+   int j;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( varidxmatrix != NULL );
+   assert( nrows > 0 );
+   assert( ncols > 0 );
+   assert( 0 <= nsignedrows && nsignedrows <= nrows );
+   assert( success != NULL );
+
+   /* prepare data for orbitope matrices */
+   nelem = nrows * ncols;
+   SCIP_CALL( SCIPallocBufferArray(scip, &orbitopevarmatrix, nelem) );
+
+   /* compute number of constraints to handle signed part of the orbitope */
+   nsignedconss = 0;
+   nsortconss = ncols - 1;
+   if ( nsignedrows > 0 )
+   {
+      nactiverows = nsignedrows;
+      nactrowsprev = nrows;
+
+      for (j = 0; j < ncols; ++j)
+      {
+         nsortconss += MAX(nactrowsprev - nactiverows - 1, 0);
+         nsignedconss += nactiverows;
+         nactrowsprev = nactiverows;
+
+         /* ceil(nactiverows / 2) */
+         nactiverows = (int) ((nactiverows + 1) / 2);
+      }
+      assert( nactiverows >= 1 );
+
+      nsortconss += nactiverows - 1;
+   }
+   else
+      nsortconss += nrows - 1;
+
+   if ( propdata->dispsyminfo )
+   {
+      SCIPinfoMessage(scip, NULL, "  use static orbitopal reduction on %d x %d matrix\n", nrows, ncols);
+      SCIPinfoMessage(scip, NULL, "  use %d SST cuts to sort first row of %d x %d matrix\n",
+         ncols - 1, nrows, ncols);
+      if ( nsignedconss > 0 )
+         SCIPinfoMessage(scip, NULL, "  recursively enforce first half of entries per column to "
+            "upper half and sort by static orbitopal reduction\n");
+   }
+
+   /* create linear constraints */
+   SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genlinconss,
+         &propdata->genlinconsssize, propdata->ngenlinconss + nsortconss + nsignedconss) );
+
+   /* sort variables in first row */
+   for (j = 0; j < ncols - 1; ++j)
+   {
+      (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_sort_%d", partialname, j);
+      consvars[0] = propdata->permvars[varidxmatrix[0][j]];
+      consvars[1] = propdata->permvars[varidxmatrix[0][j + 1]];
+
+      SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, consvars, consvals, -SCIPinfinity(scip), 0.0,
+            TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+      propdata->genlinconss[propdata->ngenlinconss++] = cons;
+      SCIP_CALL( SCIPaddCons(scip, cons) );
+   }
+
+   /* handle symmetries by enforcing sorted columns via orbitopal reduction */
+   for (i = 0, pos = 0; i < nrows; ++i)
+   {
+      for (j = 0; j < ncols; ++j)
+         orbitopevarmatrix[pos++] = propdata->permvars[varidxmatrix[i][j]];
+   }
+   SCIP_CALL( SCIPorbitopalReductionAddOrbitope(scip, propdata->orbitopalreddata,
+         SCIP_ROWORDERING_NONE, SCIP_COLUMNORDERING_NONE,
+         orbitopevarmatrix, nrows, ncols, success) );
+
+   if ( nsignedconss > 0 )
+   {
+      int k;
+
+      nactiverows = nsignedrows;
+      nactrowsprev = nrows;
+      for (j = 0; j < ncols; ++j)
+      {
+         /* ceil(nactiverows / 2) */
+         nactiverows = (int) ((nactiverows + 1) / 2);
+
+         /* the second half of active rows can be sorted by linear inequalities */
+         for (i = nactiverows; i < nactrowsprev - 1; ++i)
+         {
+            (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_sort_col_%d_row_%d", partialname, j, i);
+
+            consvars[0] = propdata->permvars[varidxmatrix[i][0]];
+            consvars[1] = propdata->permvars[varidxmatrix[i + 1][0]];
+
+            SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, consvars, consvals,
+                  -SCIPinfinity(scip), 0.0,
+                  TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+            propdata->genlinconss[propdata->ngenlinconss++] = cons;
+            SCIP_CALL( SCIPaddCons(scip, cons) );
+         }
+
+         /* we can also sort the second half of rows by orbitopal reduction */
+         if ( nactrowsprev - nactiverows > 1 )
+         {
+            for (k = 0, pos = 0; k < ncols; ++k)
+            {
+               for (i = nactiverows; i < nactrowsprev; ++i)
+                  orbitopevarmatrix[pos++] = propdata->permvars[varidxmatrix[i][k]];
+            }
+            SCIP_CALL( SCIPorbitopalReductionAddOrbitope(scip, propdata->orbitopalreddata,
+                  SCIP_ROWORDERING_NONE, SCIP_COLUMNORDERING_NONE,
+                  orbitopevarmatrix, ncols, nactrowsprev - nactiverows, success) );
+         }
+         nactrowsprev = nactiverows;
+
+         /* the first half of the active rows are in the upper part of the variable domain */
+         for (i = 0; i < nactiverows; ++i)
+         {
+            SCIP_Real bound;
+
+            consvars[0] = propdata->permvars[varidxmatrix[i][j]];
+            bound = propdata->permvardomaincenter[varidxmatrix[i][j]];
+
+            /* improve lower bound either by changing the bound or a linear constraint */
+            if ( SCIPisLT(scip, SCIPvarGetLbLocal(consvars[0]), bound) )
+            {
+               if ( allowchgbds )
+               {
+                  SCIP_CALL( SCIPchgVarLb(scip, consvars[0], bound) );
+                  if ( nchgbds != NULL )
+                     ++(*nchgbds);
+               }
+               else
+               {
+                  SCIP_Real coef[1] = {1.0};
+
+                  (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_lb_col_%d_row_%d", partialname, j, i);
+                  SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 1, consvars, coef, bound, -SCIPinfinity(scip),
+                        TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+                  propdata->genlinconss[propdata->ngenlinconss++] = cons;
+                  SCIP_CALL( SCIPaddCons(scip, cons) );
+               }
+            }
+         }
+      }
+
+      /* within the remaining active rows, the rows can be sorted */
+      if ( nactiverows > 1 )
+      {
+         for (i = 0; i < nactiverows - 1; ++i)
+         {
+            (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_sortfirstactive_%d", partialname, i);
+
+            consvars[0] = propdata->permvars[varidxmatrix[i][0]];
+            consvars[1] = propdata->permvars[varidxmatrix[i + 1][0]];
+
+            SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, consvars, consvals,
+                  -SCIPinfinity(scip), 0.0,
+                  TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+            propdata->genlinconss[propdata->ngenlinconss++] = cons;
+            SCIP_CALL( SCIPaddCons(scip, cons) );
+         }
+
+         /* also apply orbitopal reduction */
+         for (j = 0, pos = 0; j < ncols; ++j)
+         {
+            for (i = 0; i < nactiverows; ++i)
+               orbitopevarmatrix[pos++] = propdata->permvars[varidxmatrix[i][j]];
+         }
+         SCIP_CALL( SCIPorbitopalReductionAddOrbitope(scip, propdata->orbitopalreddata,
+               SCIP_ROWORDERING_NONE, SCIP_COLUMNORDERING_NONE,
+               orbitopevarmatrix, ncols, nactiverows, success) );
+      }
+      assert( propdata->ngenlinconss <= propdata->genlinconsssize );
+   }
+   else
+   {
+      /* sort first column */
+      for (i = 0; i < nrows - 1; ++i)
+      {
+         (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "%s_sort_col_0_row_%d", partialname, i);
+
+         consvars[0] = propdata->permvars[varidxmatrix[i][0]];
+         consvars[1] = propdata->permvars[varidxmatrix[i + 1][0]];
+
+         SCIP_CALL( SCIPcreateConsLinear(scip, &cons, name, 2, consvars, consvals,
+               -SCIPinfinity(scip), 0.0,
+               TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+         propdata->genlinconss[propdata->ngenlinconss++] = cons;
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+      }
+
+      /* apply orbitopal fixing to row permutations */
+      for (j = 0, pos = 0; j < ncols; ++j)
+      {
+         for (i = 0; i < nrows; ++i)
+            orbitopevarmatrix[pos++] = propdata->permvars[varidxmatrix[i][j]];
+      }
+      SCIP_CALL( SCIPorbitopalReductionAddOrbitope(scip, propdata->orbitopalreddata,
+            SCIP_ROWORDERING_NONE, SCIP_COLUMNORDERING_NONE,
+            orbitopevarmatrix, ncols, nrows, success) );
+   }
+
+   SCIPfreeBufferArray(scip, &orbitopevarmatrix);
+
+   *success = TRUE;
+
+   return SCIP_OKAY;
+}
+
+/** handles double lex matrix */
+static
+SCIP_RETCODE handleDoublelLexMatrix(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   int                   id,                 /**< ID of component that is handled */
+   int**                 varidxmatrix,       /**< matrix containing variable indices of double lex matrix */
+   int                   nrows,              /**< number of rows of matrix */
+   int                   ncols,              /**< number of columns of matrix */
+   int*                  rowsbegin,          /**< array indicating where a new row block begins */
+   int*                  colsbegin,          /**< array indicating where a new column block begins */
+   int                   nrowblocks,         /**< number of row blocks */
+   int                   ncolblocks,         /**< number of column blocks */
+   int**                 signedperms,        /**< array of proper signed permutations */
+   int                   nsignedperms,       /**< number of proper signed permutations */
+   SCIP_Bool*            success,            /**< pointer to store whether orbitope could be added successfully */
+   SCIP_Bool             allowchgbds,        /**< whether the method is allowed to change variable bounds */
+   int*                  nchgbds             /**< pointer to store number of bound changes (or NULL) */
+   )
+{
+   char partialname[SCIP_MAXSTRLEN];
+   int** orbitopematrix;
+   int* flipableidx;
+   int nflipableidx;
+   SCIP_VAR** consvars;
+   SCIP_Real* consvals;
+   SCIP_Bool tmpsuccess;
+   int maxdim;
+   int i;
+   int p;
+   int j;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( varidxmatrix != NULL );
+   assert( nrows > 0 );
+   assert( ncols > 0 );
+   assert( rowsbegin != NULL );
+   assert( colsbegin != NULL );
+   assert( nrowblocks > 0 );
+   assert( ncolblocks > 0 );
+   assert( signedperms != NULL );
+   assert( nsignedperms >= 0 );
+   assert( success != NULL );
+
+   *success = FALSE;
+
+   maxdim = MAX(nrows, ncols);
+   SCIP_CALL( SCIPallocBufferArray(scip, &orbitopematrix, maxdim) );
+   for (i = 0; i < maxdim; ++i)
+   {
+      SCIP_CALL( SCIPallocBufferArray(scip, &orbitopematrix[i], maxdim) );
+   }
+   SCIP_CALL( SCIPallocBufferArray(scip, &flipableidx, maxdim) );
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &consvars, 2) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &consvals, 2) );
+
+   /* detect how double-lex matrices can be handled
+    *
+    * We use the following strategy:
+    *
+    * (1) In case of 1 column- and row-block, we check whether one of them can be handled
+    *     by signed orbitopes. If this is the case, reorder the rows or columns based
+    *     on the signed permutations.
+    *
+    * (2) If there are multiple column- and row-blocks, just handle classical permutation symmetries.
+    */
+
+   if ( nrowblocks == 1 && ncolblocks == 1 )
+   {
+      /* Case 1 */
+      SCIP_Bool hascolflip = FALSE;
+      SCIP_Bool hasrowflip = FALSE;
+      SCIP_Bool canusecolorbitope = FALSE;
+      SCIP_Bool canuseroworbitope = FALSE;
+      int q;
+
+      /* check whether orbitopes can be used to handle column and row swaps (requires equally centered rows/columns) */
+      if ( isEquallyCenteredOrbitope(scip, propdata->permvardomaincenter, varidxmatrix, 0, nrows, 0, ncols, TRUE) )
+         canusecolorbitope = TRUE;
+      if ( isEquallyCenteredOrbitope(scip, propdata->permvardomaincenter, varidxmatrix, 0, nrows, 0, ncols, FALSE) )
+         canuseroworbitope = TRUE;
+
+      nflipableidx = 0;
+      if ( propdata->handlesignedorbitopes && canusecolorbitope )
+      {
+         /* check whether the signed permutations flip entries within a single column of the orbitope matrix */
+         for (q = 0; q < nsignedperms && nflipableidx == 0; ++q)
+         {
+            SCIP_CALL( hasOrbitopeColumnFlip(varidxmatrix, 0, nrows, 0, ncols,
+                  signedperms[q], propdata->npermvars, FALSE, flipableidx, &nflipableidx) );
+         }
+
+         /* a signed orbitope can be used to handle the column symmetries */
+         if ( nflipableidx > 0 )
+            hascolflip = TRUE;
+      }
+
+      if ( propdata->handlesignedorbitopes && !hascolflip && canuseroworbitope )
+      {
+         assert( nflipableidx == 0 );
+
+         /* check whether the signed permutations flip entries within a single column of transposed orbitope matrix */
+         for (q = 0; q < nsignedperms && nflipableidx == 0; ++q)
+         {
+            SCIP_CALL( hasOrbitopeColumnFlip(varidxmatrix, 0, nrows, 0, ncols,
+                  signedperms[q], propdata->npermvars, TRUE, flipableidx, &nflipableidx) );
+         }
+
+         /* a signed orbitope can be used to handle the row symmetries */
+         if ( nflipableidx > 0 )
+            hasrowflip = TRUE;
+      }
+
+      /* handle row and column symmetries by potentially reordered orbitopes */
+      if ( hascolflip )
+      {
+         int isigned = 0;
+         int iunsigned;
+
+         /* handle column symmetries by reordering the rows of the orbitope */
+         iunsigned = nflipableidx;
+         for (i = 0; i < nrows; ++i)
+         {
+            if ( isigned < nflipableidx && flipableidx[isigned] == i )
+            {
+               for (j = 0; j < ncols; ++j)
+                  orbitopematrix[isigned][j] = varidxmatrix[i][j];
+               ++isigned;
+            }
+            else
+            {
+               for (j = 0; j < ncols; ++j)
+                  orbitopematrix[iunsigned][j] = varidxmatrix[i][j];
+               ++iunsigned;
+            }
+         }
+         assert( isigned == nflipableidx );
+         assert( iunsigned == nrows );
+
+         (void) SCIPsnprintf(partialname, SCIP_MAXSTRLEN, "orbitope_component_%d_doublelex_col_0", id);
+
+         SCIP_CALL( handleDoubleLexOrbitope(scip, propdata, orbitopematrix, nrows, ncols, partialname,
+               nflipableidx, &tmpsuccess, allowchgbds, nchgbds) );
+         *success = *success || tmpsuccess;
+      }
+      else if ( hasrowflip )
+      {
+         int jsigned = 0;
+         int junsigned;
+
+         /* handle row symmetries by reordering the columns of the orbitope */
+         junsigned = nflipableidx;
+         for (j = 0; j < ncols; ++j)
+         {
+            if ( jsigned < nflipableidx && flipableidx[jsigned] == j )
+            {
+               for (i = 0; i < nrows; ++i)
+                  orbitopematrix[jsigned][i] = varidxmatrix[i][j];
+               ++jsigned;
+            }
+            else
+            {
+               for (i = 0; i < nrows; ++i)
+                  orbitopematrix[junsigned][i] = varidxmatrix[i][j];
+               ++junsigned;
+            }
+         }
+         assert( jsigned == nflipableidx );
+         assert( junsigned == ncols );
+
+         (void) SCIPsnprintf(partialname, SCIP_MAXSTRLEN, "orbitope_component_%d_doublelex_row_0", id);
+
+         SCIP_CALL( handleDoubleLexOrbitope(scip, propdata, orbitopematrix, ncols, nrows, partialname,
+               nflipableidx, &tmpsuccess, allowchgbds, nchgbds) );
+         *success = *success || tmpsuccess;
+      }
+   }
+
+   /* if no symmetries have been handled yet, handle column and row symmetries without signed permutations */
+   if ( !(*success) )
+   {
+      /* ensure that we can store orbitope constraints in probdata */
+      SCIP_CALL( ensureDynamicConsArrayAllocatedAndSufficientlyLarge(scip, &propdata->genorbconss,
+            &propdata->genorbconsssize, propdata->ngenorbconss + nrowblocks + ncolblocks) );
+
+      /* handle column symmetries via original column and row ordering */
+      for (p = 0; p < ncolblocks; ++p)
+      {
+         int jj;
+         j = 0;
+
+         /* we can only handle the orbitope if all variables in a row have the same domain center */
+         if ( ! isEquallyCenteredOrbitope(scip, propdata->permvardomaincenter, varidxmatrix, 0, nrows,
+               colsbegin[p], colsbegin[p + 1], TRUE) )
+            continue;
+
+         /* create the orbitope matrix */
+         for (i = 0; i < nrows; ++i)
+         {
+            for (j = 0, jj = colsbegin[p]; jj < colsbegin[p + 1]; ++j, ++jj)
+               orbitopematrix[i][j] = varidxmatrix[i][jj];
+         }
+
+         (void) SCIPsnprintf(partialname, SCIP_MAXSTRLEN, "orbitope_component_%d_doublelex_col_%d", id, p);
+
+         SCIP_CALL( handleOrbitope(scip, propdata, id, orbitopematrix, nrows, j, partialname, FALSE, TRUE,
+               &tmpsuccess, allowchgbds, nchgbds) );
+         *success = *success || tmpsuccess;
+      }
+
+      /* handle row symmetries via original column and row ordering */
+      for (p = 0; p < nrowblocks; ++p)
+      {
+         int ii;
+
+         /* we can only handle the orbitope if all variables in a row have the same domain center */
+         if ( ! isEquallyCenteredOrbitope(scip, propdata->permvardomaincenter, varidxmatrix,
+               rowsbegin[p], rowsbegin[p + 1], 0, ncols, FALSE) )
+            continue;
+
+         /* create the orbitope matrix */
+         for (i = 0, ii = rowsbegin[p]; ii < rowsbegin[p + 1]; ++i, ++ii)
+         {
+            for (j = 0; j < ncols; ++j)
+               orbitopematrix[j][i] = varidxmatrix[ii][j];
+         }
+
+         (void) SCIPsnprintf(partialname, SCIP_MAXSTRLEN, "orbitope_component_%d_doublelex_row_%d", id, p);
+
+         SCIP_CALL( handleOrbitope(scip, propdata, id, orbitopematrix, ncols, i, partialname, FALSE, TRUE,
+               &tmpsuccess, allowchgbds, nchgbds) );
+         *success = *success || tmpsuccess;
+      }
+   }
+
+   SCIPfreeBufferArray(scip, &consvals);
+   SCIPfreeBufferArray(scip, &consvars);
+   SCIPfreeBufferArray(scip, &flipableidx);
+
+   for (i = maxdim - 1; i >= 0; --i)
+   {
+      SCIPfreeBufferArray(scip, &orbitopematrix[i]);
+   }
+   SCIPfreeBufferArray(scip, &orbitopematrix);
+
+   return SCIP_OKAY;
+}
+
+/** tries to handle symmetries of single lex matrices (orbitopes) or double lex matrices */
+static
+SCIP_RETCODE tryHandleSingleOrDoubleLexMatricesComponent(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   SCIP_Bool             detectsinglelex,    /**< whether single lex matrices shall be detected */
+   int                   cidx,               /**< index of component */
+   SCIP_Bool             allowchgbds,        /**< whether the method is allowed to change variable bounds */
+   int*                  nchgbds             /**< pointer to store number of bound changes (or NULL) */
+   )
+{
+   int** lexmatrix = NULL;
+   int* lexrowsbegin = NULL;
+   int* lexcolsbegin = NULL;
+   int nrows;
+   int ncols;
+   int nrowmatrices;
+   int ncolmatrices;
+   int** perms;
+   int compsize;
+   int i;
+   int permidx;
+   int nonpermidx = -1;
+   SCIP_Real percentageunsigned;
+   SCIP_Bool isorbitope;
+   SCIP_Bool success = FALSE;
+   int nselectedperms = 0;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( 0 <= cidx && cidx < propdata->ncomponents );
+
+   if ( nchgbds != NULL )
+      *nchgbds = 0;
+
+   /* exit if component is already blocked */
+   if ( propdata->componentblocked[cidx] )
+      return SCIP_OKAY;
+
+   /* get proper permutations of component and possibly store index of one non-permutation */
+   compsize = propdata->componentbegins[cidx + 1] - propdata->componentbegins[cidx];
+   SCIP_CALL( SCIPallocBufferArray(scip, &perms, compsize) );
+   for (i = propdata->componentbegins[cidx]; i < propdata->componentbegins[cidx + 1]; ++i)
+   {
+      permidx = propdata->components[i];
+      if ( propdata->isproperperm[permidx] )
+         perms[nselectedperms++] = propdata->perms[permidx];
+      else
+         nonpermidx = i;
+   }
+   percentageunsigned = (SCIP_Real) nselectedperms / (SCIP_Real) compsize;
+
+   if ( nselectedperms == 0 )
+   {
+      SCIPfreeBufferArray(scip, &perms);
+      return SCIP_OKAY;
+   }
+
+   SCIP_CALL( SCIPdetectSingleOrDoubleLexMatrices(scip, detectsinglelex, perms, nselectedperms, propdata->npermvars,
+         &success, &isorbitope, &lexmatrix, &nrows, &ncols,
+         &lexrowsbegin, &lexcolsbegin, &nrowmatrices, &ncolmatrices) );
+
+   /* possibly handle double lex matrix or orbitope */
+   if ( success )
+   {
+      assert( lexmatrix != NULL );
+      assert( nrows > 0 );
+      assert( ncols > 0 );
+
+      /* possibly store non-permutation symmetries (in many cases, there is only one) */
+      if ( nselectedperms != compsize )
+      {
+         assert( nselectedperms < compsize );
+
+         if ( nselectedperms == compsize - 1 )
+         {
+            perms[0] = propdata->perms[nonpermidx];
+            nselectedperms = 1;
+         }
+         else
+         {
+            nselectedperms = 0;
+            for (i = propdata->componentbegins[cidx]; i < propdata->componentbegins[cidx + 1]; ++i)
+            {
+               permidx = propdata->components[i];
+               if ( ! propdata->isproperperm[permidx] )
+                  perms[nselectedperms++] = propdata->perms[permidx];
+            }
+         }
+      }
+
+      if ( isorbitope )
+      {
+         int** orbitopematrix;
+         char partialname[SCIP_MAXSTRLEN];
+
+         success = FALSE;
+
+         /* signed permutations can only handle the orbitope if all variables per row have the same domain center */
+         if ( propdata->symtype != (int) SYM_SYMTYPE_PERM )
+         {
+            if ( ! isEquallyCenteredOrbitope(scip, propdata->permvardomaincenter, lexmatrix, 0, nrows, 0, ncols, TRUE) )
+               goto FREEMEMORY;
+         }
+
+         if ( propdata->dispsyminfo )
+         {
+            SCIP_CALL( printSyminfoGroupAction(scip, TRUE, FALSE, nrows, ncols, 0, 0, NULL, NULL) );
+         }
+
+         (void) SCIPsnprintf(partialname, SCIP_MAXSTRLEN, "orbitope_component_%d", cidx);
+
+         if ( propdata->handlesignedorbitopes )
+         {
+            int* flipablerows;
+            int nflipablerows = 0;
+            int p;
+
+            SCIP_CALL( SCIPallocBufferArray(scip, &flipablerows, nrows) );
+
+            /* check whether the signed permutations flip entries within a single column of the orbitope matrix
+             *
+             * It is sufficient to find one such signed permutations, because only one row will incorporate
+             * information about the sign change.
+             */
+            for (p = 0; p < nselectedperms && nflipablerows == 0; ++p)
+            {
+               SCIP_CALL( hasOrbitopeColumnFlip(lexmatrix, 0, nrows, 0, ncols, perms[p], propdata->npermvars, FALSE,
+                     flipablerows, &nflipablerows) );
+            }
+
+            /* possibly flip rows to be able to handle signed orbitopes */
+            if ( nflipablerows > 0 )
+            {
+               int j;
+               int isigned = 0;
+               int iunsigned;
+
+               iunsigned = nflipablerows;
+               SCIP_CALL( SCIPallocBufferArray(scip, &orbitopematrix, nrows) );
+               for (i = 0; i < nrows; ++i)
+               {
+                  SCIP_CALL( SCIPallocBufferArray(scip, &orbitopematrix[i], ncols) );
+
+                  if ( isigned < nflipablerows && flipablerows[isigned] == i )
+                  {
+                     for (j = 0; j < ncols; ++j)
+                        orbitopematrix[isigned][j] = lexmatrix[i][j];
+                     ++isigned;
+                  }
+                  else
+                  {
+                     for (j = 0; j < ncols; ++j)
+                        orbitopematrix[iunsigned][j] = lexmatrix[i][j];
+                     ++iunsigned;
+                  }
+               }
+               assert( isigned == nflipablerows );
+               assert( iunsigned == nrows );
+
+               SCIP_CALL( handleOrbitope(scip, propdata, cidx, orbitopematrix, nrows, ncols, partialname,
+                     TRUE, TRUE, &success, allowchgbds, nchgbds) );
+
+               for (i = nrows - 1; i >= 0; --i)
+               {
+                  SCIPfreeBufferArray(scip, &orbitopematrix[i]);
+               }
+               SCIPfreeBufferArray(scip, &orbitopematrix);
+            }
+            SCIPfreeBufferArray(scip, &flipablerows);
+         }
+
+         /* if we have not handled the orbitope yet, handle it as unsigned orbitope and the orbitope is large */
+         if ( (!success) && percentageunsigned > 0.8 )
+         {
+            SCIP_CALL( handleOrbitope(scip, propdata, cidx, lexmatrix, nrows, ncols, partialname,
+                  FALSE, FALSE, &success, allowchgbds, nchgbds) );
+         }
+      }
+      else
+      {
+         if ( propdata->dispsyminfo )
+         {
+            SCIP_CALL( printSyminfoGroupAction(scip, FALSE, TRUE, nrows, ncols,
+                  nrowmatrices, ncolmatrices, lexrowsbegin, lexcolsbegin) );
+         }
+
+         SCIP_CALL( handleDoublelLexMatrix(scip, propdata, cidx, lexmatrix, nrows, ncols,
+               lexrowsbegin, lexcolsbegin, nrowmatrices, ncolmatrices, perms, nselectedperms, &success,
+               allowchgbds, nchgbds) );
+      }
+
+   FREEMEMORY:
+      /* free memory not needed anymore */
+      for (i = nrows - 1; i >= 0; --i)
+      {
+         SCIPfreeBlockMemoryArray(scip, &lexmatrix[i], ncols);
+      }
+      SCIPfreeBlockMemoryArray(scip, &lexmatrix, nrows);
+      if ( ncolmatrices > 0 )
+      {
+         SCIPfreeBlockMemoryArray(scip, &lexcolsbegin, ncolmatrices + 1);
+      }
+      if ( nrowmatrices > 0 )
+      {
+         SCIPfreeBlockMemoryArray(scip, &lexrowsbegin, nrowmatrices + 1);
+      }
+   }
+   SCIPfreeBufferArray(scip, &perms);
+
+   if ( success )
+   {
+      propdata->componentblocked[cidx] |= SYM_HANDLETYPE_SYMBREAK;
+      ++(propdata->ncompblocked);
+   }
+
+   return SCIP_OKAY;
+}
+
+/** tries to handle subgroups of component */
+static
+SCIP_RETCODE tryHandleSubgroups(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   int                   cidx                /**< index of component */
+   )
+{
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( 0 <= cidx && cidx < propdata->ncomponents );
+
+   /* exit if component is already blocked */
+   if ( propdata->componentblocked[cidx] )
+      return SCIP_OKAY;
+
+   /* skip component if it has signed permutations */
+   if ( propdata->componenthassignedperm[cidx] )
+      return SCIP_OKAY;
+
+   /* only run if subgroups shall be detected and we can handle them */
+   if ( !propdata->usedynamicprop && ISSYMRETOPESACTIVE(propdata->usesymmetry) && propdata->detectsubgroups
+      && propdata->binvaraffected && propdata->ncompblocked < propdata->ncomponents )
+   {
+      /* @todo also implement a dynamic variant */
+      SCIP_CALL( detectAndHandleSubgroups(scip, propdata, cidx) );
+   }
+
+   return SCIP_OKAY;
+}
+
+
+/** returns whether a permutation is already contained in a list of permutations */
+static
+SCIP_Bool isPermKnown(
+   int*                  perm,               /**< permutation to be checked */
+   int                   permlen,            /**< length of permutation */
+   int**                 knownperms,         /**< list of known permutations (possibly longer than nknownperms) */
+   int                   nknownperms,        /**< number of known permutations to be checked */
+   int*                  permmap             /**< indices in knownperms to be checked (or NULL for full list) */
+   )
+{
+   int pidx;
+   int p;
+   int i;
+
+   assert( perm != NULL );
+   assert( permlen >= 0 );
+   assert( knownperms != NULL );
+   assert( nknownperms >= 0 );
+
+   for (p = 0; p < nknownperms; ++p)
+   {
+      pidx = permmap == NULL ? p : permmap[p];
+
+      for (i = 0; i < permlen; ++i)
+      {
+         /* knownperms[pidx] and perm differ */
+         if ( perm[i] != knownperms[pidx][i] )
+            break;
+      }
+      /* loop did not terminate early, knownperms[pidx] and perm coincide */
+      if ( i == permlen )
+         return TRUE;
+   }
+
+   return FALSE;
+}
+
+
+/** returns whether a permutation is an involution */
+static
+SCIP_Bool isInvolution(
+   int*                  perm,               /**< permutation */
+   int                   lenperm,            /**< length of permutation */
+   SCIP_Bool*            istransposition     /**< pointer to store whether permutation is a transposition */
+   )
+{
+   int lensupport = 0;
+   int i;
+
+   assert( perm != NULL );
+   assert( lenperm > 0 );
+   assert( istransposition != NULL );
+   *istransposition = FALSE;
+
+   for (i = 0; i < lenperm; ++i)
+   {
+      if ( perm[perm[i]] != i )
+         return FALSE;
+      if ( perm[i] != i )
+         ++lensupport;
+   }
+
+   if ( lensupport == 2 )
+      *istransposition = TRUE;
+   return TRUE;
+}
+
+
+/** tries to generate involutions based on permutations in component
+ *
+ *  An involution is a permutation whose 2-fold application is the identity. Involutions
+ *  are of particular interest, because their support is (in practice) often very small.
+ *  Propagations based on involutions thus can be executed rather quickly. Moreover,
+ *  when computing stabilizer subgroups by a filtering mechanism, it is more likely that
+ *  a (sparse) involution is not filtered in contrast to dense non-involutions.
+ *
+ *  To create new involutions, we are given a list of involutions that have been found
+ *  during symmetry detection. We then iterate through all pairs (p,q) of involutions in
+ *  this list and generate the new involutions p * q (if p and q commute) and p * q * p
+ *  (if p and q do not commute).
+ */
+static
+SCIP_RETCODE tryGenerateInvolutions(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   int                   cidx                /**< index of component */
+   )
+{
+   int** newinvols;
+   int* tmpperm;
+   int* perm1;
+   int* perm2;
+   int newsize;
+   int nnewinvols = 0;
+   int lennewinvols;
+   int nnewperms;
+   int permlen;
+   int complen;
+   int p;
+   int q;
+   int i;
+   SCIP_Bool commute;
+   SCIP_Bool istransposition;
+
+   assert( propdata != NULL );
+
+   /* check whether we shall run */
+   lennewinvols = propdata->maxnnewinvolus;
+   if( lennewinvols == 0 )
+      return SCIP_OKAY;
+
+   assert( scip != NULL );
+   assert( 0 <= cidx && cidx < propdata->ncomponents );
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &newinvols, lennewinvols) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &tmpperm, propdata->npermvars) );
+
+   permlen = propdata->symtype == (int)SYM_SYMTYPE_PERM ? propdata->npermvars : 2 * propdata->npermvars;
+   complen = propdata->componentbegins[cidx + 1] - propdata->componentbegins[cidx];
+
+   /* try to generate new involutions by combining two involutions p and q
+    *
+    * If p and q commute, create involution p*q. Otherwise, create involutions p*q*p and q*p*q.
+    */
+   for( p = propdata->componentbegins[cidx]; p < propdata->componentbegins[cidx + 1]; ++p )
+   {
+      perm1 = propdata->perms[propdata->components[p]];
+      if ( ! isInvolution(perm1, propdata->npermvars, &istransposition) )
+         continue;
+
+      /* it seems promising to only combine involutions with at least two cycles each */
+      if ( istransposition )
+         continue;
+
+      for( q = p + 1; q < propdata->componentbegins[cidx + 1]; ++q )
+      {
+         perm2 = propdata->perms[propdata->components[q]];
+         if ( ! isInvolution(perm2, propdata->npermvars, &istransposition) )
+            continue;
+         if ( istransposition )
+            continue;
+
+         /* check whether perm1 and perm2 commute */
+         commute = TRUE;
+         for (i = 0; i < propdata->npermvars && commute; ++i)
+         {
+            if ( perm1[perm2[i]] != perm2[perm1[i]] )
+               commute = FALSE;
+         }
+         /* only consider involutions that have non-disjoint support */
+         if( commute )
+         {
+            /* permutations commute, store perm1 * perm2 if we do not know it yet */
+            for (i = 0; i < propdata->npermvars; ++i)
+               tmpperm[i] = perm1[perm2[i]];
+
+            if ( isPermKnown(tmpperm, propdata->npermvars, propdata->perms, complen,
+                  &propdata->components[propdata->componentbegins[cidx]]) )
+               continue;
+            if ( isPermKnown(tmpperm, propdata->npermvars, newinvols, nnewinvols, NULL) )
+               continue;
+            assert( nnewinvols < lennewinvols );
+
+            /* recompute permutation, because we possibly also need the entries for negated variables */
+            SCIP_CALL( SCIPallocBufferArray(scip, &newinvols[nnewinvols], permlen) );
+            for (i = 0; i < permlen; ++i)
+               newinvols[nnewinvols][i] = perm1[perm2[i]];
+            ++nnewinvols;
+         }
+         else
+         {
+            /* permutations do not commute, compute perm1 * perm2 * perm1 */
+            for (i = 0; i < propdata->npermvars; ++i)
+               tmpperm[i] = perm1[perm2[perm1[i]]];
+
+            /* do not store the permutation if it is already known
+             * (also for signed permutations, it is sufficient to iterate over the first propdata->npermvars
+             *  entries, because the permutation on the negated variables can be derived from these entries)
+             **/
+            if ( isPermKnown(tmpperm, propdata->npermvars, propdata->perms, complen,
+                  &propdata->components[propdata->componentbegins[cidx]]) )
+               continue;
+            if ( isPermKnown(tmpperm, propdata->npermvars, newinvols, nnewinvols, NULL) )
+               continue;
+
+            /* we do not know the permutation yet, store it */
+            assert( nnewinvols < lennewinvols );
+
+            /* recompute permutation, because we possibly also need the entries for negated variables */
+            SCIP_CALL( SCIPallocBufferArray(scip, &newinvols[nnewinvols], permlen) );
+            for (i = 0; i < permlen; ++i)
+               newinvols[nnewinvols][i] = perm1[perm2[perm1[i]]];
+            ++nnewinvols;
+
+            if ( nnewinvols == lennewinvols )
+               break;
+
+            /* compute perm2 * perm1 * perm2 */
+            for (i = 0; i < propdata->npermvars; ++i)
+               tmpperm[i] = perm2[perm1[perm2[i]]];
+
+            /* do not store the permutation if it is already known */
+            if ( isPermKnown(tmpperm, propdata->npermvars, propdata->perms, complen,
+                  &propdata->components[propdata->componentbegins[cidx]]) )
+               continue;
+            if ( isPermKnown(tmpperm, propdata->npermvars, newinvols, nnewinvols, NULL) )
+               continue;
+
+            /* recompute permutation, because we possibly also need the entries for negated variables */
+            SCIP_CALL( SCIPallocBufferArray(scip, &newinvols[nnewinvols], permlen) );
+            for (i = 0; i < permlen; ++i)
+               newinvols[nnewinvols][i] = perm2[perm1[perm2[i]]];
+            ++nnewinvols;
+         }
+
+         if ( nnewinvols >= lennewinvols )
+            break;
+      }
+      if ( nnewinvols >= lennewinvols )
+         break;
+   }
+
+   if ( nnewinvols == 0 )
+      goto FREEMEMORY;
+
+   /*
+    * extend symmetry information in propdata
+    */
+
+   /* extend perms array */
+   nnewperms = propdata->nperms + nnewinvols;
+   newsize = propdata->nmaxperms;
+   if ( nnewperms > propdata->nmaxperms )
+   {
+      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &propdata->perms, propdata->nmaxperms, nnewperms) );
+      newsize = nnewperms;
+   }
+   for (p = 0, q = propdata->nperms; p < nnewinvols; ++p, ++q)
+   {
+      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->perms[q], permlen) );
+      for (i = 0; i < permlen; ++i)
+         propdata->perms[q][i] = newinvols[p][i];
+   }
+
+   /* update permstrans if it exists */
+   if ( propdata->permstrans != NULL )
+   {
+      for (i = 0; i < permlen; ++i)
+      {
+         if ( newsize > propdata->nmaxperms )
+         {
+            SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &propdata->permstrans[i], propdata->nmaxperms, nnewperms) );
+         }
+         for (p = propdata->nperms; p < nnewperms; ++p)
+            propdata->permstrans[i][p] = propdata->perms[p][i];
+      }
+   }
+   propdata->nmaxperms = newsize;
+
+   /* shift components array by nnewinvols positions for all components later than the current one */
+   SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &propdata->components, propdata->nperms, nnewperms) );
+   for (i = propdata->nperms - 1; i >= propdata->componentbegins[cidx + 1]; --i)
+      propdata->components[i + nnewinvols] = propdata->components[i];
+
+   /* extend components array */
+   for (p = propdata->nperms, q = propdata->componentbegins[cidx + 1]; p < nnewperms; ++p, ++q)
+      propdata->components[q] = p;
+
+   /* update starting positions of components */
+   for (i = cidx + 1; i <= propdata->ncomponents; ++i)
+      propdata->componentbegins[i] += nnewinvols;
+
+   /* update isproperperm */
+   SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &propdata->isproperperm, propdata->nperms, nnewperms) );
+   for (p = propdata->nperms; p < nnewperms; ++p)
+   {
+      propdata->isproperperm[p] = TRUE;
+      if ( propdata->symtype == (int)SYM_SYMTYPE_SIGNPERM )
+      {
+         for (i = 0; i < propdata->npermvars; ++i)
+         {
+            if ( propdata->perms[p][i] >= propdata->npermvars )
+            {
+               propdata->isproperperm[p] = FALSE;
+               break;
+            }
+         }
+      }
+   }
+   propdata->nperms = nnewperms;
+
+ FREEMEMORY:
+   for (i = nnewinvols - 1; i >= 0; --i)
+   {
+      SCIPfreeBufferArray(scip, &newinvols[i]);
+   }
+   SCIPfreeBufferArray(scip, &tmpperm);
+   SCIPfreeBufferArray(scip, &newinvols);
+
+   return SCIP_OKAY;
+}
+
+
+/** tries to add symmetry handling methods to component of symmetry group
+ *
+ * For a component, we handle the symmetries as follows:
+ * 1. If orbitope detection is enabled and the component is an orbitope: Apply one of the following:
+ *   1.1. If dynamic symmetry handling methods are used:
+ *     1.1.1. If the orbitope has a single row, add linear constraints x_1 >= x_2 ... >= x_n.
+ *     1.1.2. If it has only two columns only, use lexicographic reduction; cf. symmetry_lexred.c
+ *     1.1.3. If there are at least 3 binary rows with packing-partitioning constraints,
+ *       use a static packing-partitioning orbitopal fixing; cf. cons_orbitope.c
+ *       @todo make a dynamic adaptation for packing-partitioning orbitopes.
+ *     1.1.4. If none of these standard cases apply, use dynamic orbitopal reduction; cf. symmetry_orbitopal.c
+ *   1.2. If static symmetry handling methods are used: Use static orbitopal fixing (binary variables only);
+ *     cf. cons_orbitope.c
+ * 2. If no dynamic symmetry handling methods are used, and if (orbitopal) subgroup detection is enabled,
+ *      detect those and add static orbitopes if necessary.
+ * 3. Otherwise, if orbital reduction is enabled, or if dynamic methods are enabled and lexicographic reduction
+ *     propagations can be applied:
+ *   3.1. If orbital reduction is enabled: Use orbital reduction.
+ *   3.2. And, if dynamic methods and lexicographic for single permutations reduction are enabled, use that.
+ * 4. Otherwise, if possible, use SST cuts.
+ * 5. Otherwise, if possible, add symresacks (lexicographic reduction on binary variables using a static ordering).
+ */
+static
+SCIP_RETCODE tryAddSymmetryHandlingMethodsComponent(
+   SCIP*                 scip,               /**< SCIP instance */
+   SCIP_PROPDATA*        propdata,           /**< data of symmetry propagator */
+   int                   cidx,               /**< index of component */
+   SCIP_Bool             allowchgbds,        /**< whether the method is allowed to change variable bounds */
+   int*                  nchgbds             /**< pointer to store number of bound changes (or NULL)*/
+   )
+{
+   int nlocchgs;
+
+   assert( scip != NULL );
+   assert( propdata != NULL );
+   assert( propdata->ncomponents >= 0 );
+   assert( 0 <= cidx && cidx < propdata->ncomponents );
+
+   /* ignore blocked components */
+   if ( propdata->componentblocked[cidx] )
+      return SCIP_OKAY;
+
+   if ( propdata->dispsyminfo )
+   {
+      SCIP_CALL( printSyminfoComponentHeader(scip, propdata, cidx) );
+   }
+
+   /* try to apply symmetry handling methods */
+   if ( propdata->detectdoublelex || propdata->detectorbitopes )
+   {
+      SCIP_Bool detectsinglelex;
+
+      detectsinglelex = propdata->detectdoublelex ? FALSE : TRUE;
+
+      nlocchgs = 0;
+      SCIP_CALL( tryHandleSingleOrDoubleLexMatricesComponent(scip, propdata, detectsinglelex, cidx,
+            allowchgbds, &nlocchgs) );
+
+      if ( nchgbds != NULL )
+         (*nchgbds) += nlocchgs;
+   }
+
+   /* try to detect symmetric subgroups that are handled by specialized techniques */
+   SCIP_CALL( tryHandleSubgroups(scip, propdata, cidx) );
+
+   /* try to create more involutions in a component if component is not handled already */
+   if ( ! propdata->componentblocked[cidx] )
+   {
+      SCIP_CALL( tryGenerateInvolutions(scip, propdata, cidx) );
+   }
+
+   if ( ISSSTACTIVE(propdata->usesymmetry) )
+   {
+      SCIP_Bool sstonlycontvars;
+
+      /* only run SST cuts on continuous variables orbital reduction or lexicographic reduction is active */
+      sstonlycontvars = ISORBITALREDUCTIONACTIVE(propdata->usesymmetry)
+         || ( ISSYMRETOPESACTIVE(propdata->usesymmetry) && propdata->usedynamicprop && propdata->addsymresacks );
+      nlocchgs = 0;
+      SCIP_CALL( addSSTConss(scip, propdata, sstonlycontvars, &nlocchgs, cidx) );
+
+      if ( nchgbds != NULL )
+         (*nchgbds) += nlocchgs;
+   }
+   SCIP_CALL( tryAddOrbitalRedLexRed(scip, propdata, cidx) );
+   SCIP_CALL( addSymresackConss(scip, propdata, cidx) );
+
+   return SCIP_OKAY;
+}
+
+
+/** determines problem symmetries and activates symmetry handling methods */
+static
+SCIP_RETCODE tryAddSymmetryHandlingMethods(
    SCIP*                 scip,               /**< SCIP instance */
    SCIP_PROP*            prop,               /**< symmetry breaking propagator */
-   int*                  nchgbds,            /**< pointer to store number of bound changes (or NULL)*/
+   SCIP_Bool             allowchgbds,        /**< whether the method is allowed to change variable bounds */
+   int*                  nchgbds,            /**< pointer to store number of bound changes (or NULL) */
    SCIP_Bool*            earlyterm           /**< pointer to store whether we terminated early (or NULL) */
    )
 {
    SCIP_PROPDATA* propdata;
+   int c;
 
    assert( prop != NULL );
    assert( scip != NULL );
 
+   if ( nchgbds != NULL )
+      *nchgbds = 0;
+   if ( earlyterm != NULL )
+      *earlyterm = FALSE;
+
+   /* only allow symmetry handling methods if strong and weak dual reductions are permitted */
+   if ( !SCIPallowStrongDualReds(scip) || !SCIPallowWeakDualReds(scip) )
+   {
+      if ( earlyterm != NULL )
+         *earlyterm = TRUE;
+      return SCIP_OKAY;
+   }
+
    propdata = SCIPpropGetData(prop);
    assert( propdata != NULL );
-   assert( propdata->symconsenabled || propdata->sstenabled );
+   assert( propdata->usesymmetry >= 0 );
 
-   /* if constraints have already been added */
-   if ( propdata->triedaddconss && isSymmetryRecomputationRequired(scip, propdata) )
+   /* if no symmetries may be handled, stop here */
+   if ( propdata->usesymmetry == 0 )
    {
-      /* remove symmetry handling constraints to be prepared for a recomputation */
-      SCIP_CALL( delSymConss(scip, propdata) );
-      SCIP_CALL( freeSymmetryData(scip, propdata) );
-
-      propdata->lastrestart = SCIPgetNRuns(scip);
-      propdata->offoundreduction = FALSE;
+      if ( earlyterm != NULL )
+         *earlyterm = TRUE;
+      return SCIP_OKAY;
    }
-   else if ( propdata->triedaddconss )
+
+   /* if symmetry handling methods have already been added */
+   if ( propdata->triedaddsymmethods )
    {
-      assert( propdata->nperms > 0 );
+      assert( propdata->nperms >= 0 );
 
       if ( earlyterm != NULL )
          *earlyterm = TRUE;
 
       return SCIP_OKAY;
    }
+   assert( !propdata->triedaddsymmethods );
 
-   /* possibly compute symmetry */
-   if ( propdata->ofenabled && SCIPgetNBinVars(scip) > 1 )
+   /* compute symmetries, if it is not computed before */
+   if ( !propdata->computedsymmetry )
    {
-      SCIP_Bool oldsymconsenabled;
-
-      oldsymconsenabled = propdata->symconsenabled;
-
-      /* in the nonlinear case, all non-binary variables have to be fixed
-         (fix non-binary potential branching variables)
-      */
-      if ( hasNonlinearConstraints(propdata) || propdata->symfixnonbinaryvars )
-      {
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY, SYM_SPEC_INTEGER | SYM_SPEC_REAL) );
-      }
-      else
-      {
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY | SYM_SPEC_REAL, SYM_SPEC_INTEGER) );
-      }
-
-      /* if there is no symmetry compatible with OF, check whether there are more general symmetries */
-      if ( propdata->nperms == 0 && SCIPgetNIntVars(scip) + SCIPgetNImplVars(scip) > 1 )
-      {
-         SCIP_CALL( freeSymmetryData(scip, propdata) );
-         propdata->symconsenabled = oldsymconsenabled;
-         propdata->ofenabled = FALSE;
-         propdata->sstenabled = FALSE;
-
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY | SYM_SPEC_INTEGER | SYM_SPEC_REAL, 0) );
-      }
-   }
-   else
-   {
+      /* verify that no symmetry information is present */
+      assert( checkSymmetryDataFree(propdata) );
       SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY | SYM_SPEC_INTEGER | SYM_SPEC_REAL, 0) );
    }
-   assert( propdata->binvaraffected || ! propdata->ofenabled || ! propdata->symconsenabled );
 
-   if ( propdata->nperms <= 0 || (! propdata->symconsenabled && ! propdata->sstenabled) )
+   /* stop if symmetry computation failed, the reason should be given inside determineSymmetry */
+   if ( !propdata->computedsymmetry )
       return SCIP_OKAY;
 
-   if ( ! propdata->binvaraffected )
-   {
-      SCIPdebugMsg(scip, "Symmetry propagator: problem is linear and no symmetry on binary variables has been found, turning symretope constraints off.\n");
-      propdata->symconsenabled = FALSE;
-   }
-   assert( propdata->nperms > 0 );
-   assert( hasNonlinearConstraints(propdata) || propdata->binvaraffected || propdata->sstenabled );
+   /* mark that symmetry handling methods are now tried to be added */
+   propdata->triedaddsymmethods = TRUE;
+   assert( propdata->nperms >= 0 );
 
-   propdata->triedaddconss = TRUE;
-
-   if ( propdata->symconsenabled )
-   {
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->genorbconss, propdata->nperms) );
-
-      if ( propdata->detectorbitopes )
-      {
-         SCIP_CALL( detectOrbitopes(scip, propdata, propdata->components, propdata->componentbegins, propdata->ncomponents) );
-      }
-   }
-
-   /* disable orbital fixing if all components are handled by orbitopes */
-   if ( propdata->ncomponents == propdata->norbitopes )
-      propdata->ofenabled = FALSE;
-
-   /* possibly stop */
-   if ( SCIPisStopped(scip) )
-   {
-      if ( propdata->ngenorbconss == 0 )
-      {
-         SCIPfreeBlockMemoryArrayNull(scip, &propdata->genorbconss, propdata->nperms);
-      }
-      return SCIP_OKAY;
-   }
-
-   if ( propdata->ncompblocked < propdata->ncomponents && propdata->detectsubgroups && propdata->symconsenabled )
-   {
-      /* @TODO: create array only when needed */
-      propdata->genlinconsssize = propdata->nperms;
-      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &propdata->genlinconss, propdata->genlinconsssize) );
-
-      SCIP_CALL( detectAndHandleSubgroups(scip, propdata) );
-   }
-
-   if ( propdata->sstenabled )
-   {
-      SCIP_CALL( addSSTConss(scip, propdata, nchgbds) );
-   }
-
-   /* possibly stop */
-   if ( SCIPisStopped(scip) || ! propdata->symconsenabled )
+   /* no symmetries present, so nothing to be handled */
+   if ( propdata->nperms == 0 )
       return SCIP_OKAY;
 
-   /* add symmetry breaking constraints if orbital fixing is not used outside orbitopes */
-   if ( ! propdata->ofenabled )
+   /* compute components of symmetry group */
+   SCIP_CALL( ensureSymmetryComponentsComputed(scip, propdata) );
+   assert( propdata->ncomponents > 0 );
+
+   if ( propdata->dispsyminfo )
    {
-      /* exit if no or only trivial symmetry group is available */
-      if ( propdata->nperms < 1 || ! propdata->binvaraffected )
-         return SCIP_OKAY;
-
-      if ( propdata->addsymresacks )
-      {
-         SCIP_CALL( addSymresackConss(scip, prop, propdata->components, propdata->componentbegins, propdata->ncomponents) );
-      }
-
-      /* free symmetry conss if no orbitope/symresack constraints have been found (may happen if Schreier-Sims constraints are active) */
-      if ( propdata->ngenorbconss == 0 )
-         SCIPfreeBlockMemoryArrayNull(scip, &propdata->genorbconss, propdata->nperms);
+      SCIP_CALL( printSyminfoHeader(scip) );
    }
 
-   return SCIP_OKAY;
-}
-
-
-
-/*
- * Local methods for orbital fixing
- */
-
-
-/** performs orbital fixing
- *
- *  Note that we do not have to distinguish between variables that have been fixed or branched to 1, since the
- *  stabilizer is with respect to the variables that have been branched to 1. Thus, if an orbit contains a variable that
- *  has been branched to 1, the whole orbit only contains variables that have been branched to 1 - and nothing can be
- *  fixed.
- */
-static
-SCIP_RETCODE performOrbitalFixing(
-   SCIP*                 scip,               /**< SCIP pointer */
-   SCIP_VAR**            permvars,           /**< variables */
-   int                   npermvars,          /**< number of variables */
-   int*                  orbits,             /**< array of non-trivial orbits */
-   int*                  orbitbegins,        /**< array containing begin positions of new orbits in orbits array */
-   int                   norbits,            /**< number of orbits */
-   SCIP_Bool*            infeasible,         /**< pointer to store whether problem is infeasible */
-   int*                  nfixedzero,         /**< pointer to store number of variables fixed to 0 */
-   int*                  nfixedone           /**< pointer to store number of variables fixed to 1 */
-   )
-{
-   SCIP_Bool tightened;
-   int i;
-
-   assert( scip != NULL );
-   assert( permvars != NULL );
-   assert( orbits != NULL );
-   assert( orbitbegins != NULL );
-   assert( infeasible != NULL );
-   assert( nfixedzero != NULL );
-   assert( nfixedone != NULL );
-   assert( norbits > 0 );
-   assert( orbitbegins[0] == 0 );
-
-   *infeasible = FALSE;
-   *nfixedzero = 0;
-   *nfixedone = 0;
-
-   /* check all orbits */
-   for (i = 0; i < norbits; ++i)
+   /* iterate over components and handle each by suitable symmetry handling methods */
+   for (c = 0; c < propdata->ncomponents; ++c)
    {
-      SCIP_Bool havefixedone = FALSE;
-      SCIP_Bool havefixedzero = FALSE;
-      SCIP_VAR* var;
-      int j;
+      SCIP_CALL( tryAddSymmetryHandlingMethodsComponent(scip, propdata, c, allowchgbds, nchgbds) );
 
-      /* we only have nontrivial orbits */
-      assert( orbitbegins[i+1] - orbitbegins[i] >= 2 );
-
-      /* check all variables in the orbit */
-      for (j = orbitbegins[i]; j < orbitbegins[i+1]; ++j)
-      {
-         assert( 0 <= orbits[j] && orbits[j] < npermvars );
-         var = permvars[orbits[j]];
-         assert( var != NULL );
-
-         /* check whether variable is not binary (and not implicit integer!) */
-         if ( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY )
-         {
-            /* skip orbit if there are non-binary variables */
-            havefixedone = FALSE;
-            havefixedzero = FALSE;
-            break;
-         }
-
-         /* if variable is fixed to 1 -> can fix all variables in orbit to 1 */
-         if ( SCIPvarGetLbLocal(var) > 0.5 )
-            havefixedone = TRUE;
-
-         /* check for zero-fixed variables */
-         if ( SCIPvarGetUbLocal(var) < 0.5 )
-            havefixedzero = TRUE;
-      }
-
-      /* check consistency */
-      if ( havefixedone && havefixedzero )
-      {
-         *infeasible = TRUE;
-         return SCIP_OKAY;
-      }
-
-      /* fix all variables to 0 if there is one variable fixed to 0 */
-      if ( havefixedzero )
-      {
-         assert( ! havefixedone );
-
-         for (j = orbitbegins[i]; j < orbitbegins[i+1]; ++j)
-         {
-            assert( 0 <= orbits[j] && orbits[j] < npermvars );
-            var = permvars[orbits[j]];
-            assert( var != NULL );
-
-            /* only variables that are not yet fixed to 0 */
-            if ( SCIPvarGetUbLocal(var) > 0.5 )
-            {
-               SCIPdebugMsg(scip, "can fix <%s> (index %d) to 0.\n", SCIPvarGetName(var), orbits[j]);
-               assert( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY );
-               /* due to aggregation, var might already be fixed to 1, so do not put assert here */
-
-               /* do not use SCIPinferBinvarProp(), since conflict analysis is not valid */
-               SCIP_CALL( SCIPtightenVarUb(scip, var, 0.0, FALSE, infeasible, &tightened) );
-               if ( *infeasible )
-                  return SCIP_OKAY;
-               if ( tightened )
-                  ++(*nfixedzero);
-            }
-         }
-      }
-
-      /* fix all variables to 1 if there is one variable fixed to 1 */
-      if ( havefixedone )
-      {
-         assert( ! havefixedzero );
-
-         for (j = orbitbegins[i]; j < orbitbegins[i+1]; ++j)
-         {
-            assert( 0 <= orbits[j] && orbits[j] < npermvars );
-            var = permvars[orbits[j]];
-            assert( var != NULL );
-
-            /* only variables that are not yet fixed to 1 */
-            if ( SCIPvarGetLbLocal(var) < 0.5)
-            {
-               SCIPdebugMsg(scip, "can fix <%s> (index %d) to 1.\n", SCIPvarGetName(var), orbits[j]);
-               assert( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY );
-               /* due to aggregation, var might already be fixed to 0, so do not put assert here */
-
-               /* do not use SCIPinferBinvarProp(), since conflict analysis is not valid */
-               SCIP_CALL( SCIPtightenVarLb(scip, var, 1.0, FALSE, infeasible, &tightened) );
-               if ( *infeasible )
-                  return SCIP_OKAY;
-               if ( tightened )
-                  ++(*nfixedone);
-            }
-         }
-      }
+      if ( SCIPisStopped(scip) || propdata->ncompblocked >= propdata->ncomponents )
+         break;
    }
 
-   return SCIP_OKAY;
-}
+   if ( propdata->dispsyminfo )
+   {
+      SCIP_CALL( printSyminfoFooter(scip) );
+   }
 
-
-/** Gets branching variables on the path to root
- *
- *  The variables are added to bg1 and bg1list, which are prefilled with the variables globally fixed to 1.
- */
-static
-SCIP_RETCODE computeBranchingVariables(
-   SCIP*                 scip,               /**< SCIP pointer */
-   int                   nvars,              /**< number of variables */
-   SCIP_HASHMAP*         varmap,             /**< map of variables to indices in vars array */
-   SCIP_Shortbool*       bg1,                /**< bitset marking the variables globally fixed or branched to 1 */
-   int*                  bg1list,            /**< array to store the variable indices globally fixed or branched to 1 */
-   int*                  nbg1                /**< pointer to store the number of variables in bg1 and bg1list */
-   )
-{
-   SCIP_NODE* node;
-
-   assert( scip != NULL );
-   assert( varmap != NULL );
-   assert( bg1 != NULL );
-   assert( bg1list != NULL );
-   assert( nbg1 != NULL );
-   assert( *nbg1 >= 0 );
-
-   /* get current node */
-   node = SCIPgetCurrentNode(scip);
-
-#ifdef SCIP_OUTPUT
-   SCIP_CALL( SCIPprintNodeRootPath(scip, node, NULL) );
+#ifdef SYMMETRY_STATISTICS
+   SCIP_CALL( SCIPdisplaySymmetryStatistics(scip, propdata) );
 #endif
 
-   /* follow path to the root (in the root no domains were changed due to branching) */
-   while ( SCIPnodeGetDepth(node) != 0 )
-   {
-      SCIP_BOUNDCHG* boundchg;
-      SCIP_DOMCHG* domchg;
-      SCIP_VAR* branchvar;
-      int nboundchgs;
-      int i;
-
-      /* get domain changes of current node */
-      domchg = SCIPnodeGetDomchg(node);
-
-      /* If we stopped due to a solving limit, it might happen that a non-root node has no domain changes, in all other
-       * cases domchg should not be NULL. */
-      if ( domchg != NULL )
-      {
-         /* loop through all bound changes */
-         nboundchgs = SCIPdomchgGetNBoundchgs(domchg);
-         for (i = 0; i < nboundchgs; ++i)
-         {
-            /* get bound change info */
-            boundchg = SCIPdomchgGetBoundchg(domchg, i);
-            assert( boundchg != NULL );
-
-            /* branching decisions have to be in the beginning of the bound change array */
-            if ( SCIPboundchgGetBoundchgtype(boundchg) != SCIP_BOUNDCHGTYPE_BRANCHING )
-               break;
-
-            /* get corresponding branching variable */
-            branchvar = SCIPboundchgGetVar(boundchg);
-
-            /* we only consider binary variables */
-            if ( SCIPvarGetType(branchvar) == SCIP_VARTYPE_BINARY )
-            {
-               /* if branching variable is not known (may have been created meanwhile,
-                * e.g., by prop_inttobinary; may have been removed from symmetry data
-                * due to compression), continue with parent node */
-               if ( ! SCIPhashmapExists(varmap, (void*) branchvar) )
-                  break;
-
-               if ( SCIPvarGetLbLocal(branchvar) > 0.5 )
-               {
-                  int branchvaridx;
-
-                  branchvaridx = SCIPhashmapGetImageInt(varmap, (void*) branchvar);
-                  assert( branchvaridx < nvars );
-
-                  /* the variable might already be fixed to 1 */
-                  if ( ! bg1[branchvaridx] )
-                  {
-                     bg1[branchvaridx] = TRUE;
-                     bg1list[(*nbg1)++] = branchvaridx;
-                  }
-               }
-            }
-         }
-      }
-
-      node = SCIPnodeGetParent(node);
-   }
-
    return SCIP_OKAY;
 }
 
 
-/** propagates orbital fixing */
+/** apply propagation methods for various symmetry handling constraints */
 static
-SCIP_RETCODE propagateOrbitalFixing(
+SCIP_RETCODE propagateSymmetry(
    SCIP*                 scip,               /**< SCIP pointer */
-   SCIP_PROPDATA*        propdata,           /**< data of symmetry breaking propagator */
-   SCIP_Bool*            infeasible,         /**< pointer to store whether the node is detected to be infeasible */
-   int*                  nprop               /**< pointer to store the number of propagations */
+   SCIP_PROPDATA*        propdata,           /**< propagator data */
+   SCIP_Bool*            infeasible,         /**< pointer for storing feasibility state */
+   int*                  nred,               /**< pointer for number of reductions */
+   SCIP_Bool*            didrun              /**< pointer for storing whether a propagator actually ran */
    )
 {
-   SCIP_Shortbool* inactiveperms;
-   SCIP_Shortbool* bg0;
-   SCIP_Shortbool* bg1;
-   SCIP_VAR** permvars;
-   int* orbitbegins;
-   int* orbits;
-   int* components;
-   int* componentbegins;
-   int* vartocomponent;
-   int ncomponents;
-   int* bg0list;
-   int nbg0;
-   int* bg1list;
-   int nbg1;
-   int nactiveperms;
-   int norbits;
-   int npermvars;
-   int nbinpermvars;
-   int** permstrans;
-   int nperms;
-   int p;
-   int v;
-   int j;
-   int componentidx;
+   SCIP_Bool didrunlocal;
+   int nredlocal;
 
    assert( scip != NULL );
    assert( propdata != NULL );
-   assert( propdata->ofenabled );
-   assert( infeasible != NULL );
-   assert( nprop != NULL );
+   assert( nred != NULL );
+   assert( didrun != NULL );
 
-   *infeasible = FALSE;
-   *nprop = 0;
+   *nred = 0;
+   *didrun = FALSE;
 
-   /* possibly compute symmetry; fix non-binary potential branching variables */
-   if ( hasNonlinearConstraints(propdata) || propdata->symfixnonbinaryvars )
-   {
-      SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY, SYM_SPEC_INTEGER | SYM_SPEC_REAL) );
-   }
-   else
-   {
-      SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY | SYM_SPEC_REAL, SYM_SPEC_INTEGER) );
-   }
-   assert( hasNonlinearConstraints(propdata) || propdata->binvaraffected || ! propdata->ofenabled );
-
-   /* return if there is no symmetry available */
-   nperms = propdata->nperms;
-   if ( nperms <= 0 || ! propdata->ofenabled )
+   /* apply orbitopal reduction */
+   SCIP_CALL( SCIPorbitopalReductionPropagate(scip, propdata->orbitopalreddata, infeasible, &nredlocal, &didrunlocal) );
+   *nred += nredlocal;
+   *didrun |= didrunlocal;
+   if ( *infeasible )
       return SCIP_OKAY;
 
-   assert( propdata->permvars != NULL );
-   assert( propdata->npermvars > 0 );
-   assert( propdata->permvarmap != NULL );
-   assert( propdata->permstrans != NULL );
-   assert( propdata->inactiveperms != NULL );
-   assert( propdata->components != NULL );
-   assert( propdata->componentbegins != NULL );
-   assert( propdata->vartocomponent != NULL );
-   assert( propdata->ncomponents > 0 );
-
-   permvars = propdata->permvars;
-   npermvars = propdata->npermvars;
-   nbinpermvars = propdata->nbinpermvars;
-   permstrans = propdata->permstrans;
-   inactiveperms = propdata->inactiveperms;
-   components = propdata->components;
-   componentbegins = propdata->componentbegins;
-   vartocomponent = propdata->vartocomponent;
-   ncomponents = propdata->ncomponents;
-
-   /* init bitset for marking variables (globally fixed or) branched to 1 */
-   assert( propdata->bg1 != NULL );
-   assert( propdata->bg1list != NULL );
-   assert( propdata->nbg1 >= 0 );
-   assert( propdata->nbg1 <= npermvars );
-
-   bg1 = propdata->bg1;
-   bg1list = propdata->bg1list;
-   nbg1 = propdata->nbg1;
-
-   /* get branching variables */
-   SCIP_CALL( computeBranchingVariables(scip, npermvars, propdata->permvarmap, bg1, bg1list, &nbg1) );
-   assert( nbg1 >= propdata->nbg1 );
-
-   /* reset inactive permutations */
-   nactiveperms = nperms;
-   for (p = 0; p < nperms; ++p)
-      propdata->inactiveperms[p] = FALSE;
-
-   /* get pointers for bg0 */
-   assert( propdata->bg0 != NULL );
-   assert( propdata->bg0list != NULL );
-   assert( propdata->nbg0 >= 0 );
-   assert( propdata->nbg0 <= npermvars );
-
-   bg0 = propdata->bg0;
-   bg0list = propdata->bg0list;
-   nbg0 = propdata->nbg0;
-
-   /* filter out permutations that move variables that are fixed to 0 */
-   for (j = 0; j < nbg0 && nactiveperms > 0; ++j)
-   {
-      int* pt;
-
-      v = bg0list[j];
-      assert( 0 <= v && v < npermvars );
-      assert( bg0[v] );
-
-      componentidx = vartocomponent[v];
-
-      /* skip unaffected variables and blocked components */
-      if ( componentidx < 0 || propdata->componentblocked[componentidx] )
-         continue;
-
-      pt = permstrans[v];
-      assert( pt != NULL );
-
-      for (p = componentbegins[componentidx]; p < componentbegins[componentidx + 1]; ++p)
-      {
-         int img;
-         int perm;
-
-         perm = components[p];
-
-         /* skip inactive permutations */
-         if ( inactiveperms[perm] )
-            continue;
-
-         img = pt[perm];
-
-         if ( img != v )
-         {
-#ifndef NDEBUG
-            SCIP_VAR* varv = permvars[v];
-            SCIP_VAR* varimg = permvars[img];
-
-            /* check whether moved variables have the same type (might have been aggregated in the meanwhile) */
-            assert( SCIPvarGetType(varv) == SCIPvarGetType(varimg) ||
-               (SCIPvarIsBinary(varv) && SCIPvarIsBinary(varimg)) ||
-               (SCIPvarGetType(varv) == SCIP_VARTYPE_IMPLINT && SCIPvarGetType(varimg) == SCIP_VARTYPE_CONTINUOUS &&
-                  SCIPisEQ(scip, SCIPvarGetLbGlobal(varv), SCIPvarGetLbGlobal(varimg)) &&
-                  SCIPisEQ(scip, SCIPvarGetUbGlobal(varv), SCIPvarGetUbGlobal(varimg))) ||
-               (SCIPvarGetType(varv) == SCIP_VARTYPE_CONTINUOUS && SCIPvarGetType(varimg) == SCIP_VARTYPE_IMPLINT &&
-                  SCIPisEQ(scip, SCIPvarGetLbGlobal(varv), SCIPvarGetLbGlobal(varimg)) &&
-                  SCIPisEQ(scip, SCIPvarGetUbGlobal(varv), SCIPvarGetUbGlobal(varimg))) );
-            assert( SCIPisEQ(scip, propdata->permvarsobj[v], propdata->permvarsobj[img]) );
-#endif
-
-            /* we are moving a variable globally fixed to 0 to a variable not of this type */
-            if ( ! bg0[img] )
-            {
-               inactiveperms[perm] = TRUE; /* mark as inactive */
-               --nactiveperms;
-            }
-         }
-      }
-   }
-
-   /* filter out permutations that move variables that are fixed to different values */
-   for (j = 0; j < nbg1 && nactiveperms > 0; ++j)
-   {
-      int* pt;
-
-      v = bg1list[j];
-      assert( 0 <= v && v < npermvars );
-      assert( bg1[v] );
-
-      componentidx = vartocomponent[v];
-
-      /* skip unaffected variables and blocked components */
-      if ( componentidx < 0 || propdata->componentblocked[componentidx] )
-         continue;
-
-      pt = permstrans[v];
-      assert( pt != NULL );
-
-      for (p = componentbegins[componentidx]; p < componentbegins[componentidx + 1]; ++p)
-      {
-         int img;
-         int perm;
-
-         perm = components[p];
-
-         /* skip inactive permutations */
-         if ( inactiveperms[perm] )
-            continue;
-
-         img = pt[perm];
-
-         if ( img != v )
-         {
-#ifndef NDEBUG
-            SCIP_VAR* varv = permvars[v];
-            SCIP_VAR* varimg = permvars[img];
-
-            /* check whether moved variables have the same type (might have been aggregated in the meanwhile) */
-            assert( SCIPvarGetType(varv) == SCIPvarGetType(varimg) ||
-               (SCIPvarIsBinary(varv) && SCIPvarIsBinary(varimg)) ||
-               (SCIPvarGetType(varv) == SCIP_VARTYPE_IMPLINT && SCIPvarGetType(varimg) == SCIP_VARTYPE_CONTINUOUS &&
-                  SCIPisEQ(scip, SCIPvarGetLbGlobal(varv), SCIPvarGetLbGlobal(varimg)) &&
-                  SCIPisEQ(scip, SCIPvarGetUbGlobal(varv), SCIPvarGetUbGlobal(varimg))) ||
-               (SCIPvarGetType(varv) == SCIP_VARTYPE_CONTINUOUS && SCIPvarGetType(varimg) == SCIP_VARTYPE_IMPLINT &&
-                  SCIPisEQ(scip, SCIPvarGetLbGlobal(varv), SCIPvarGetLbGlobal(varimg)) &&
-                  SCIPisEQ(scip, SCIPvarGetUbGlobal(varv), SCIPvarGetUbGlobal(varimg))) );
-            assert( SCIPisEQ(scip, propdata->permvarsobj[v], propdata->permvarsobj[img]) );
-#endif
-
-            /* we are moving a variable globally fixed or branched to 1 to a variable not of this type */
-            if ( ! bg1[img] )
-            {
-               inactiveperms[perm] = TRUE; /* mark as inactive */
-               --nactiveperms;
-            }
-         }
-      }
-   }
-
-   /* Clean bg1 list - need to do this after the main loop! (Not needed for bg0.)
-    * Note that variables globally fixed to 1 are not resetted, since the loop starts at propdata->nbg1. */
-   for (j = propdata->nbg1; j < nbg1; ++j)
-      bg1[bg1list[j]] = FALSE;
-
-   /* exit if no active permuations left */
-   if ( nactiveperms == 0 )
+   /* apply orbital reduction */
+   SCIP_CALL( SCIPorbitalReductionPropagate(scip, propdata->orbitalreddata, infeasible, &nredlocal, &didrunlocal) );
+   *nred += nredlocal;
+   *didrun |= didrunlocal;
+   if ( *infeasible )
       return SCIP_OKAY;
 
-   /* compute orbits of binary variables */
-   SCIP_CALL( SCIPallocBufferArray(scip, &orbits, nbinpermvars) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &orbitbegins, nbinpermvars) );
-   SCIP_CALL( SCIPcomputeOrbitsFilterSym(scip, nbinpermvars, permstrans, nperms, inactiveperms,
-         orbits, orbitbegins, &norbits, components, componentbegins, vartocomponent, propdata->componentblocked, ncomponents, propdata->nmovedpermvars) );
-
-   if ( norbits > 0 )
-   {
-      int nfixedzero = 0;
-      int nfixedone = 0;
-
-      SCIPdebugMsg(scip, "Perform orbital fixing on %d orbits (%d active perms).\n", norbits, nactiveperms);
-      SCIP_CALL( performOrbitalFixing(scip, permvars, nbinpermvars, orbits, orbitbegins, norbits, infeasible, &nfixedzero, &nfixedone) );
-
-      propdata->nfixedzero += nfixedzero;
-      propdata->nfixedone += nfixedone;
-      *nprop = nfixedzero + nfixedone;
-
-      SCIPdebugMsg(scip, "Orbital fixings: %d 0s, %d 1s.\n", nfixedzero, nfixedone);
-   }
-
-   SCIPfreeBufferArray(scip, &orbitbegins);
-   SCIPfreeBufferArray(scip, &orbits);
+   /* apply dynamic lexicographic reduction */
+   SCIP_CALL( SCIPlexicographicReductionPropagate(scip, propdata->lexreddata, infeasible, &nredlocal, &didrunlocal) );
+   *nred += nredlocal;
+   *didrun |= didrunlocal;
+   if ( *infeasible )
+      return SCIP_OKAY;
 
    return SCIP_OKAY;
 }
-
 
 
 /*
@@ -7097,36 +7804,19 @@ SCIP_DECL_PROPINITPRE(propInitpreSymmetry)
    if ( propdata->usesymmetry < 0 )
    {
       SCIP_CALL( SCIPgetIntParam(scip, "misc/usesymmetry", &propdata->usesymmetry) );
-      SCIP_CALL( setSymmetryMethodEnabledValues(propdata) );
    }
-   else if ( SCIPgetNRuns(scip) > propdata->lastrestart && isSymmetryRecomputationRequired(scip, propdata) )
-   {
-      assert( SCIPgetNRuns(scip) > 1 );
+   assert( propdata->usesymmetry >= 0 );
 
-      SCIP_CALL( setSymmetryMethodEnabledValues(propdata) );
-   }
+   /* terminate early if no symmetries will be handled */
+   if ( propdata->usesymmetry == 0 )
+      return SCIP_OKAY;
 
-   /* add symmetry handling constraints if required  */
-   if ( (propdata->symconsenabled || propdata->sstenabled) && propdata->addconsstiming == 0 )
-   {
-      SCIPdebugMsg(scip, "Try to add symmetry handling constraints before presolving.");
-
-      SCIP_CALL( tryAddSymmetryHandlingConss(scip, prop, NULL, NULL) );
-   }
-   else if ( propdata->ofenabled && propdata->ofsymcomptiming == 0 )
+   /* compute and handle symmetries if required  */
+   if ( propdata->symtiming == SYM_TIMING_BEFOREPRESOL )
    {
       SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "Symmetry computation before presolving:\n");
 
-      /* otherwise compute symmetry if timing requests it; fix non-binary potential branching variables */
-      if ( hasNonlinearConstraints(propdata) || propdata->symfixnonbinaryvars )
-      {
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY, SYM_SPEC_INTEGER | SYM_SPEC_REAL) );
-      }
-      else
-      {
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY | SYM_SPEC_REAL, SYM_SPEC_INTEGER) );
-      }
-      assert( propdata->binvaraffected || ! propdata->ofenabled );
+      SCIP_CALL( tryAddSymmetryHandlingMethods(scip, prop, FALSE, NULL, NULL) );
    }
 
    return SCIP_OKAY;
@@ -7141,7 +7831,8 @@ SCIP_DECL_PROPEXITPRE(propExitpreSymmetry)
 
    assert( scip != NULL );
    assert( prop != NULL );
-   assert( strcmp(SCIPpropGetName(prop), PROP_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Exitpre method of propagator <%s> ...\n", PROP_NAME);
 
@@ -7149,30 +7840,42 @@ SCIP_DECL_PROPEXITPRE(propExitpreSymmetry)
    assert( propdata != NULL );
    assert( propdata->usesymmetry >= 0 );
 
+   /* terminate early if no symmetries will be handled */
+   if ( propdata->usesymmetry == 0 )
+      return SCIP_OKAY;
+
    /* guarantee that symmetries are computed (and handled) if the solving process has not been interrupted
     * and even if presolving has been disabled */
-   if ( (propdata->symconsenabled || propdata->sstenabled) && SCIPgetStatus(scip) == SCIP_STATUS_UNKNOWN )
+   if ( SCIPgetStatus(scip) == SCIP_STATUS_UNKNOWN )
    {
-      SCIP_CALL( tryAddSymmetryHandlingConss(scip, prop, NULL, NULL) );
-   }
-
-   /* if timing requests it, guarantee that symmetries are computed even if presolving is disabled */
-   if ( propdata->ofenabled && propdata->ofsymcomptiming <= 1 && SCIPgetStatus(scip) == SCIP_STATUS_UNKNOWN )
-   {
-      /* fix non-binary potential branching variables */
-      if ( hasNonlinearConstraints(propdata) || propdata->symfixnonbinaryvars )
-      {
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY, SYM_SPEC_INTEGER | SYM_SPEC_REAL) );
-      }
-      else
-      {
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY | SYM_SPEC_REAL, SYM_SPEC_INTEGER) );
-      }
-      assert( propdata->binvaraffected || ! propdata->ofenabled );
+      SCIP_CALL( tryAddSymmetryHandlingMethods(scip, prop, FALSE, NULL, NULL) );
    }
 
    return SCIP_OKAY;
 }
+
+
+/** solving process deinitialization method of propagator (called before branch and bound process data is freed) */
+static
+SCIP_DECL_PROPEXITSOL(propExitsolSymmetry)
+{
+   SCIP_PROPDATA* propdata;
+
+   assert( scip != NULL );
+   assert( prop != NULL );
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
+
+   SCIPdebugMsg(scip, "Exitpre method of propagator <%s> ...\n", PROP_NAME);
+
+   propdata = SCIPpropGetData(prop);
+   assert( propdata != NULL );
+
+   /* reset symmetry handling propagators that depend on the branch-and-bound tree structure */
+   SCIP_CALL( resetDynamicSymmetryHandling(scip, propdata) );
+
+   return SCIP_OKAY;
+} /*lint !e715*/
 
 
 /** presolving method of propagator */
@@ -7181,6 +7884,9 @@ SCIP_DECL_PROPPRESOL(propPresolSymmetry)
 {  /*lint --e{715}*/
    SCIP_PROPDATA* propdata;
    int i;
+   int noldngenconns;
+   int nchanges;
+   SCIP_Bool earlyterm;
 
    assert( scip != NULL );
    assert( prop != NULL );
@@ -7193,138 +7899,95 @@ SCIP_DECL_PROPPRESOL(propPresolSymmetry)
    assert( propdata != NULL );
    assert( propdata->usesymmetry >= 0 );
 
+   /* terminate early if no symmetries will be handled */
+   if ( propdata->usesymmetry == 0 )
+      return SCIP_OKAY;
+
    /* possibly create symmetry handling constraints */
-   if ( propdata->symconsenabled || propdata->sstenabled )
+
+   /* skip presolving if we are not at the end and if symtiming == SYM_TIMING_DURINGPRESOL */
+   assert( 0 <= propdata->symtiming && propdata->symtiming <= SYM_TIMING_AFTERPRESOL );
+   if ( propdata->symtiming > SYM_TIMING_DURINGPRESOL && ! SCIPisPresolveFinished(scip) )
+      return SCIP_OKAY;
+
+   /* possibly stop */
+   if ( SCIPisStopped(scip) )
+      return SCIP_OKAY;
+
+   noldngenconns = propdata->ngenorbconss + propdata->nsstconss + propdata->ngenlinconss;
+
+   SCIP_CALL( tryAddSymmetryHandlingMethods(scip, prop, TRUE, &nchanges, &earlyterm) );
+
+   /* if we actually tried to add symmetry handling constraints */
+   if ( ! earlyterm ) /*lint !e774*/
    {
-      int noldngenconns;
-      int nchanges = 0;
-      SCIP_Bool earlyterm = FALSE;
+      *result = SCIP_DIDNOTFIND;
 
-      /* skip presolving if we are not at the end if addconsstiming == 2 */
-      assert( 0 <= propdata->addconsstiming && propdata->addconsstiming <= SYM_COMPUTETIMING_AFTERPRESOL );
-      if ( propdata->addconsstiming > SYM_COMPUTETIMING_DURINGPRESOL && ! SCIPisPresolveFinished(scip) )
-         return SCIP_OKAY;
-
-      /* possibly stop */
-      if ( SCIPisStopped(scip) )
-         return SCIP_OKAY;
-
-      noldngenconns = propdata->ngenorbconss + propdata->nsstconss + propdata->ngenlinconss;
-
-      SCIP_CALL( tryAddSymmetryHandlingConss(scip, prop, &nchanges, &earlyterm) );
-
-      /* if we actually tried to add symmetry handling constraints */
-      if ( ! earlyterm ) /*lint !e774*/
-      {
-         *result = SCIP_DIDNOTFIND;
-
-         if ( nchanges > 0 )
-         {
-            *result = SCIP_SUCCESS;
-            *nchgbds += nchanges;
-         }
-
-         /* if symmetry handling constraints have been added, presolve each */
-         if ( propdata->ngenorbconss > 0 || propdata->ngenlinconss > 0 || propdata->nsstconss > 0 )
-         {
-            /* at this point, the symmetry group should be computed and nontrivial */
-            assert( propdata->nperms > 0 );
-            assert( propdata->triedaddconss );
-
-            /* we have added at least one symmetry handling constraints, i.e., we were successful */
-            *result = SCIP_SUCCESS;
-
-            *naddconss += propdata->ngenorbconss + propdata->ngenlinconss + propdata->nsstconss - noldngenconns;
-            SCIPdebugMsg(scip, "Added symmetry breaking constraints: %d.\n", *naddconss);
-
-            /* if constraints have been added, loop through generated constraints and presolve each */
-            for (i = 0; i < propdata->ngenorbconss; ++i)
-            {
-               SCIP_CALL( SCIPpresolCons(scip, propdata->genorbconss[i], nrounds, SCIP_PROPTIMING_ALWAYS, nnewfixedvars, nnewaggrvars, nnewchgvartypes,
-                     nnewchgbds, nnewholes, nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides, nfixedvars, naggrvars,
-                     nchgvartypes, nchgbds, naddholes, ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, result) );
-
-               /* exit if cutoff or unboundedness has been detected */
-               if ( *result == SCIP_CUTOFF || *result == SCIP_UNBOUNDED )
-               {
-                  SCIPdebugMsg(scip, "Presolving constraint <%s> detected cutoff or unboundedness.\n", SCIPconsGetName(propdata->genorbconss[i]));
-                  return SCIP_OKAY;
-               }
-            }
-
-            for (i = 0; i < propdata->ngenlinconss; ++i)
-            {
-               SCIP_CALL( SCIPpresolCons(scip, propdata->genlinconss[i], nrounds, SCIP_PROPTIMING_ALWAYS, nnewfixedvars, nnewaggrvars, nnewchgvartypes,
-                     nnewchgbds, nnewholes, nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides, nfixedvars, naggrvars,
-                     nchgvartypes, nchgbds, naddholes, ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, result) );
-
-               /* exit if cutoff or unboundedness has been detected */
-               if ( *result == SCIP_CUTOFF || *result == SCIP_UNBOUNDED )
-               {
-                  SCIPdebugMsg(scip, "Presolving constraint <%s> detected cutoff or unboundedness.\n", SCIPconsGetName(propdata->genlinconss[i]));
-                  return SCIP_OKAY;
-               }
-            }
-            SCIPdebugMsg(scip, "Presolved %d generated constraints.\n",
-               propdata->ngenorbconss + propdata->ngenlinconss);
-
-            for (i = 0; i < propdata->nsstconss; ++i)
-            {
-               SCIP_CALL( SCIPpresolCons(scip, propdata->sstconss[i], nrounds, SCIP_PROPTIMING_ALWAYS, nnewfixedvars, nnewaggrvars, nnewchgvartypes,
-                     nnewchgbds, nnewholes, nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides, nfixedvars, naggrvars,
-                     nchgvartypes, nchgbds, naddholes, ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, result) );
-
-               /* exit if cutoff or unboundedness has been detected */
-               if ( *result == SCIP_CUTOFF || *result == SCIP_UNBOUNDED )
-               {
-                  SCIPdebugMsg(scip, "Presolving constraint <%s> detected cutoff or unboundedness.\n", SCIPconsGetName(propdata->sstconss[i]));
-                  return SCIP_OKAY;
-               }
-            }
-            SCIPdebugMsg(scip, "Presolved %d generated Schreier Sims constraints.\n", propdata->nsstconss);
-         }
-      }
-   }
-
-   /* run OF presolving */
-   assert( 0 <= propdata->ofsymcomptiming && propdata->ofsymcomptiming <= SYM_COMPUTETIMING_AFTERPRESOL );
-   if ( propdata->ofenabled && propdata->performpresolving && propdata->ofsymcomptiming <= SYM_COMPUTETIMING_DURINGPRESOL )
-   {
-      SCIP_Bool infeasible;
-      int nprop;
-
-      /* if we have not tried to add symmetry handling constraints */
-      if ( *result == SCIP_DIDNOTRUN )
-         *result = SCIP_DIDNOTFIND;
-
-      SCIPdebugMsg(scip, "Presolving <%s>.\n", PROP_NAME);
-
-      SCIP_CALL( propagateOrbitalFixing(scip, propdata, &infeasible, &nprop) );
-
-      if ( infeasible )
-      {
-         *result = SCIP_CUTOFF;
-         propdata->offoundreduction = TRUE;
-      }
-      else if ( nprop > 0 )
+      if ( nchanges > 0 )
       {
          *result = SCIP_SUCCESS;
-         *nfixedvars += nprop;
-         propdata->offoundreduction = TRUE;
+         *nchgbds += nchanges;
       }
-   }
-   else if ( propdata->ofenabled && propdata->ofsymcomptiming == SYM_COMPUTETIMING_DURINGPRESOL )
-   {
-      /* otherwise compute symmetry early if timing requests it; fix non-binary potential branching variables */
-      if ( hasNonlinearConstraints(propdata) || propdata->symfixnonbinaryvars )
+
+      /* if symmetry handling constraints have been added, presolve each */
+      if ( propdata->ngenorbconss > 0 || propdata->ngenlinconss > 0 || propdata->nsstconss > 0 )
       {
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY, SYM_SPEC_INTEGER | SYM_SPEC_REAL) );
+         /* at this point, the symmetry group should be computed and nontrivial */
+         assert( propdata->nperms > 0 );
+         assert( propdata->triedaddsymmethods );
+
+         /* we have added at least one symmetry handling constraints, i.e., we were successful */
+         *result = SCIP_SUCCESS;
+
+         *naddconss += propdata->ngenorbconss + propdata->ngenlinconss + propdata->nsstconss - noldngenconns;
+         SCIPdebugMsg(scip, "Added symmetry breaking constraints: %d.\n", *naddconss);
+
+         /* if constraints have been added, loop through generated constraints and presolve each */
+         for (i = 0; i < propdata->ngenorbconss; ++i)
+         {
+            SCIP_CALL( SCIPpresolCons(scip, propdata->genorbconss[i], nrounds, SCIP_PROPTIMING_ALWAYS, nnewfixedvars, nnewaggrvars, nnewchgvartypes,
+                  nnewchgbds, nnewholes, nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides, nfixedvars, naggrvars,
+                  nchgvartypes, nchgbds, naddholes, ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, result) );
+
+            /* exit if cutoff or unboundedness has been detected */
+            if ( *result == SCIP_CUTOFF || *result == SCIP_UNBOUNDED )
+            {
+               SCIPdebugMsg(scip, "Presolving constraint <%s> detected cutoff or unboundedness.\n", SCIPconsGetName(propdata->genorbconss[i]));
+               return SCIP_OKAY;
+            }
+         }
+
+         for (i = 0; i < propdata->ngenlinconss; ++i)
+         {
+            SCIP_CALL( SCIPpresolCons(scip, propdata->genlinconss[i], nrounds, SCIP_PROPTIMING_ALWAYS, nnewfixedvars, nnewaggrvars, nnewchgvartypes,
+                  nnewchgbds, nnewholes, nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides, nfixedvars, naggrvars,
+                  nchgvartypes, nchgbds, naddholes, ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, result) );
+
+            /* exit if cutoff or unboundedness has been detected */
+            if ( *result == SCIP_CUTOFF || *result == SCIP_UNBOUNDED )
+            {
+               SCIPdebugMsg(scip, "Presolving constraint <%s> detected cutoff or unboundedness.\n", SCIPconsGetName(propdata->genlinconss[i]));
+               return SCIP_OKAY;
+            }
+         }
+         SCIPdebugMsg(scip, "Presolved %d generated constraints.\n",
+            propdata->ngenorbconss + propdata->ngenlinconss);
+
+         for (i = 0; i < propdata->nsstconss; ++i)
+         {
+            SCIP_CALL( SCIPpresolCons(scip, propdata->sstconss[i], nrounds, SCIP_PROPTIMING_ALWAYS, nnewfixedvars, nnewaggrvars, nnewchgvartypes,
+                  nnewchgbds, nnewholes, nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides, nfixedvars, naggrvars,
+                  nchgvartypes, nchgbds, naddholes, ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, result) );
+
+            /* exit if cutoff or unboundedness has been detected */
+            if ( *result == SCIP_CUTOFF || *result == SCIP_UNBOUNDED )
+            {
+               SCIPdebugMsg(scip, "Presolving constraint <%s> detected cutoff or unboundedness.\n", SCIPconsGetName(propdata->sstconss[i]));
+               return SCIP_OKAY;
+            }
+         }
+         SCIPdebugMsg(scip, "Presolved %d generated Schreier Sims constraints.\n", propdata->nsstconss);
       }
-      else
-      {
-         SCIP_CALL( determineSymmetry(scip, propdata, SYM_SPEC_BINARY | SYM_SPEC_REAL, SYM_SPEC_INTEGER) );
-      }
-      assert( propdata->binvaraffected || ! propdata->ofenabled );
    }
 
    return SCIP_OKAY;
@@ -7336,11 +7999,12 @@ static
 SCIP_DECL_PROPEXEC(propExecSymmetry)
 {  /*lint --e{715}*/
    SCIP_PROPDATA* propdata;
-   SCIP_Bool infeasible = FALSE;
-   SCIP_Longint nodenumber;
-   int nprop = 0;
+   SCIP_Bool infeasible;
+   SCIP_Bool didrun;
+   int nred;
 
    assert( scip != NULL );
+   assert( prop != NULL );
    assert( result != NULL );
 
    *result = SCIP_DIDNOTRUN;
@@ -7349,62 +8013,30 @@ SCIP_DECL_PROPEXEC(propExecSymmetry)
    if ( SCIPgetDepth(scip) <= 0 || SCIPgetStage(scip) < SCIP_STAGE_SOLVING )
       return SCIP_OKAY;
 
-   /* do nothing if we are in a probing node */
-   if ( SCIPinProbing(scip) )
-      return SCIP_OKAY;
-
-   /* do not run again in repropagation, since the path to the root might have changed */
-   if ( SCIPinRepropagation(scip) )
-      return SCIP_OKAY;
-
    /* get data */
    propdata = SCIPpropGetData(prop);
    assert( propdata != NULL );
 
-   /* if usesymmetry has not been read so far */
-   if ( propdata->usesymmetry < 0 )
-   {
-      SCIP_CALL( SCIPgetIntParam(scip, "misc/usesymmetry", &propdata->usesymmetry) );
-      SCIP_CALL( setSymmetryMethodEnabledValues(propdata) );
-   }
-   else if ( SCIPgetNRuns(scip) > propdata->lastrestart && isSymmetryRecomputationRequired(scip, propdata) )
-   {
-      assert( SCIPgetNRuns(scip) > 1 );
-
-      SCIP_CALL( setSymmetryMethodEnabledValues(propdata) );
-   }
-
-   /* do not propagate if orbital fixing is not enabled */
-   if ( ! propdata->ofenabled )
+   /* usesymmetry must be read and non-zero in order for propdata to have initialized symmetry handling propagators */
+   if ( propdata->usesymmetry <= 0 )
       return SCIP_OKAY;
 
-   /* return if there is no symmetry available */
-   if ( propdata->nperms == 0 )
-      return SCIP_OKAY;
-
-   /* return if we already ran in this node */
-   nodenumber = SCIPnodeGetNumber(SCIPgetCurrentNode(scip));
-   if ( nodenumber == propdata->nodenumber )
-      return SCIP_OKAY;
-   propdata->nodenumber = nodenumber;
-
-   /* propagate */
-   *result = SCIP_DIDNOTFIND;
-
-   SCIPdebugMsg(scip, "Propagating <%s>.\n", SCIPpropGetName(prop));
-
-   SCIP_CALL( propagateOrbitalFixing(scip, propdata, &infeasible, &nprop) );
+   SCIP_CALL( propagateSymmetry(scip, propdata, &infeasible, &nred, &didrun) );
 
    if ( infeasible )
    {
       *result = SCIP_CUTOFF;
-      propdata->offoundreduction = TRUE;
+      propdata->symfoundreduction = TRUE;
+      return SCIP_OKAY;
    }
-   else if ( nprop > 0 )
+   if ( nred > 0 )
    {
+      assert( didrun );
       *result = SCIP_REDUCEDDOM;
-      propdata->offoundreduction = TRUE;
+      propdata->symfoundreduction = TRUE;
    }
+   else if ( didrun )
+      *result = SCIP_DIDNOTFIND;
 
    return SCIP_OKAY;
 }
@@ -7418,7 +8050,8 @@ SCIP_DECL_PROPEXIT(propExitSymmetry)
 
    assert( scip != NULL );
    assert( prop != NULL );
-   assert( strcmp(SCIPpropGetName(prop), PROP_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Exiting propagator <%s>.\n", PROP_NAME);
 
@@ -7429,17 +8062,11 @@ SCIP_DECL_PROPEXIT(propExitSymmetry)
 
    /* reset basic data */
    propdata->usesymmetry = -1;
-   propdata->symconsenabled = FALSE;
-   propdata->triedaddconss = FALSE;
+   propdata->triedaddsymmethods = FALSE;
    propdata->nsymresacks = 0;
    propdata->norbitopes = 0;
-   propdata->ofenabled = FALSE;
-   propdata->sstenabled = FALSE;
    propdata->lastrestart = 0;
-   propdata->nfixedzero = 0;
-   propdata->nfixedone = 0;
-   propdata->nodenumber = -1;
-   propdata->offoundreduction = FALSE;
+   propdata->symfoundreduction = FALSE;
 
    return SCIP_OKAY;
 }
@@ -7472,12 +8099,25 @@ SCIP_DECL_PROPFREE(propFreeSymmetry)
 
    assert( scip != NULL );
    assert( prop != NULL );
-   assert( strcmp(SCIPpropGetName(prop), PROP_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Freeing symmetry propagator.\n");
 
    propdata = SCIPpropGetData(prop);
    assert( propdata != NULL );
+   assert( propdata->customsymopnodetypes != NULL );
+
+   SCIPhashmapFree(&propdata->customsymopnodetypes);
+
+   assert( propdata->lexreddata != NULL );
+   SCIP_CALL( SCIPlexicographicReductionFree(scip, &propdata->lexreddata) );
+
+   assert( propdata->orbitalreddata != NULL );
+   SCIP_CALL( SCIPorbitalReductionFree(scip, &propdata->orbitalreddata) );
+
+   assert( propdata->orbitopalreddata != NULL );
+   SCIP_CALL( SCIPorbitopalReductionFree(scip, &propdata->orbitopalreddata) );
 
    SCIPfreeBlockMemory(scip, &propdata);
 
@@ -7504,15 +8144,12 @@ SCIP_RETCODE SCIPincludePropSymmetry(
    propdata->npermvars = 0;
    propdata->nbinpermvars = 0;
    propdata->permvars = NULL;
-#ifndef NDEBUG
-   propdata->permvarsobj = NULL;
-#endif
    propdata->nperms = -1;
    propdata->nmaxperms = 0;
    propdata->perms = NULL;
    propdata->permstrans = NULL;
    propdata->permvarmap = NULL;
-   propdata->nonbinpermvarcaptured = NULL;
+   propdata->permvardomaincenter = NULL;
 
    propdata->ncomponents = -1;
    propdata->ncompblocked = 0;
@@ -7520,6 +8157,7 @@ SCIP_RETCODE SCIPincludePropSymmetry(
    propdata->componentbegins = NULL;
    propdata->vartocomponent = NULL;
    propdata->componentblocked = NULL;
+   propdata->componenthassignedperm = NULL;
 
    propdata->log10groupsize = -1.0;
    propdata->nmovedvars = -1;
@@ -7528,38 +8166,25 @@ SCIP_RETCODE SCIPincludePropSymmetry(
    propdata->conshdlr_nonlinear = NULL;
 
    propdata->usesymmetry = -1;
-   propdata->symconsenabled = FALSE;
-   propdata->triedaddconss = FALSE;
+   propdata->triedaddsymmethods = FALSE;
    propdata->genorbconss = NULL;
    propdata->genlinconss = NULL;
    propdata->ngenorbconss = 0;
    propdata->ngenlinconss = 0;
+   propdata->genorbconsssize = 0;
    propdata->genlinconsssize = 0;
    propdata->nsymresacks = 0;
    propdata->norbitopes = 0;
    propdata->isnonlinvar = NULL;
+   propdata->isproperperm = NULL;
 
-   propdata->ofenabled = FALSE;
-   propdata->bg0 = NULL;
-   propdata->bg0list = NULL;
-   propdata->nbg0 = 0;
-   propdata->bg1 = NULL;
-   propdata->bg1list = NULL;
-   propdata->nbg1 = 0;
-   propdata->permvarsevents = NULL;
-   propdata->inactiveperms = NULL;
    propdata->nmovedpermvars = -1;
    propdata->nmovedbinpermvars = 0;
    propdata->nmovedintpermvars = 0;
-   propdata->nmovedimplintpermvars = 0;
    propdata->nmovedcontpermvars = 0;
    propdata->lastrestart = 0;
-   propdata->nfixedzero = 0;
-   propdata->nfixedone = 0;
-   propdata->nodenumber = -1;
-   propdata->offoundreduction = FALSE;
+   propdata->symfoundreduction = FALSE;
 
-   propdata->sstenabled = FALSE;
    propdata->sstconss = NULL;
    propdata->nsstconss = 0;
    propdata->maxnsstconss = 0;
@@ -7567,11 +8192,8 @@ SCIP_RETCODE SCIPincludePropSymmetry(
    propdata->nleaders = 0;
    propdata->maxnleaders = 0;
 
-   /* create event handler */
-   propdata->eventhdlr = NULL;
-   SCIP_CALL( SCIPincludeEventhdlrBasic(scip, &(propdata->eventhdlr), EVENTHDLR_SYMMETRY_NAME, EVENTHDLR_SYMMETRY_DESC,
-         eventExecSymmetry, NULL) );
-   assert( propdata->eventhdlr != NULL );
+   SCIP_CALL( SCIPhashmapCreate(&propdata->customsymopnodetypes, SCIPblkmem(scip), 10) );
+   propdata->nopnodetypes = (int) SYM_CONSOPTYPE_LAST;
 
    /* include constraint handler */
    SCIP_CALL( SCIPincludePropBasic(scip, &prop, PROP_NAME, PROP_DESC,
@@ -7582,15 +8204,16 @@ SCIP_RETCODE SCIPincludePropSymmetry(
    SCIP_CALL( SCIPsetPropExit(scip, prop, propExitSymmetry) );
    SCIP_CALL( SCIPsetPropInitpre(scip, prop, propInitpreSymmetry) );
    SCIP_CALL( SCIPsetPropExitpre(scip, prop, propExitpreSymmetry) );
+   SCIP_CALL( SCIPsetPropExitsol(scip, prop, propExitsolSymmetry) );
    SCIP_CALL( SCIPsetPropResprop(scip, prop, propRespropSymmetry) );
    SCIP_CALL( SCIPsetPropPresol(scip, prop, propPresolSymmetry, PROP_PRESOL_PRIORITY, PROP_PRESOL_MAXROUNDS, PROP_PRESOLTIMING) );
 
    /* include table */
    SCIP_CALL( SCIPallocBlockMemory(scip, &tabledata) );
    tabledata->propdata = propdata;
-   SCIP_CALL( SCIPincludeTable(scip, TABLE_NAME_ORBITALFIXING, TABLE_DESC_ORBITALFIXING, TRUE,
-         NULL, tableFreeOrbitalfixing, NULL, NULL, NULL, NULL, tableOutputOrbitalfixing,
-         tabledata, TABLE_POSITION_ORBITALFIXING, TABLE_EARLIEST_ORBITALFIXING) );
+   SCIP_CALL( SCIPincludeTable(scip, TABLE_NAME_SYMMETRY, TABLE_DESC_SYMMETRY, TRUE,
+         NULL, tableFreeSymmetry, NULL, NULL, NULL, NULL, tableOutputSymmetry, tableCollectSymmetry,
+         tabledata, TABLE_POSITION_SYMMETRY, TABLE_EARLIEST_SYMMETRY) );
 
    /* add parameters for computing symmetry */
    SCIP_CALL( SCIPaddIntParam(scip,
@@ -7613,6 +8236,11 @@ SCIP_RETCODE SCIPincludePropSymmetry(
          "Double equations to positive/negative version?",
          &propdata->doubleequations, TRUE, DEFAULT_DOUBLEEQUATIONS, NULL, NULL) );
 
+   SCIP_CALL( SCIPaddBoolParam(scip,
+         "propagating/" PROP_NAME "/dispsyminfo",
+         "Shall symmetry information be printed to the terminal?",
+         &propdata->dispsyminfo, TRUE, DEFAULT_DISPSYMINFO, NULL, NULL) );
+
    /* add parameters for adding symmetry handling constraints */
    SCIP_CALL( SCIPaddBoolParam(scip,
          "propagating/" PROP_NAME "/conssaddlp",
@@ -7623,6 +8251,11 @@ SCIP_RETCODE SCIPincludePropSymmetry(
          "propagating/" PROP_NAME "/addsymresacks",
          "Add inequalities for symresacks for each generator?",
          &propdata->addsymresacks, TRUE, DEFAULT_ADDSYMRESACKS, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddBoolParam(scip,
+         "propagating/" PROP_NAME "/detectdoublelex",
+         "Should we check whether the components of the symmetry group can be handled by double lex matrices?",
+         &propdata->detectdoublelex, TRUE, DEFAULT_DETECTDOUBLELEX, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip,
          "propagating/" PROP_NAME "/detectorbitopes",
@@ -7641,24 +8274,24 @@ SCIP_RETCODE SCIPincludePropSymmetry(
 
    SCIP_CALL( SCIPaddIntParam(scip,
          "propagating/" PROP_NAME "/addconsstiming",
-         "timing of adding constraints (0 = before presolving, 1 = during presolving, 2 = after presolving)",
-         &propdata->addconsstiming, TRUE, DEFAULT_ADDCONSSTIMING, 0, 2, NULL, NULL) );
+         "timing of adding constraints (0 = before presolving, 1 = during presolving, 2 = after presolving) [disabled parameter]",
+         NULL, TRUE, DEFAULT_ADDCONSSTIMING, 0, 2, NULL, NULL) );
 
-   /* add parameters for orbital fixing */
+   /* add parameters for orbital reduction */
    SCIP_CALL( SCIPaddIntParam(scip,
          "propagating/" PROP_NAME "/ofsymcomptiming",
-         "timing of symmetry computation for orbital fixing (0 = before presolving, 1 = during presolving, 2 = at first call)",
-         &propdata->ofsymcomptiming, TRUE, DEFAULT_OFSYMCOMPTIMING, 0, 2, NULL, NULL) );
+         "timing of symmetry computation (0 = before presolving, 1 = during presolving, 2 = at first call) [disabled parameter]",
+         NULL, TRUE, DEFAULT_SYMCOMPTIMING, 0, 2, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip,
          "propagating/" PROP_NAME "/performpresolving",
-         "run orbital fixing during presolving?",
-         &propdata->performpresolving, TRUE, DEFAULT_PERFORMPRESOLVING, NULL, NULL) );
+         "run orbital fixing during presolving? (disabled)",
+         NULL, TRUE, DEFAULT_PERFORMPRESOLVING, NULL, NULL) );
 
    SCIP_CALL( SCIPaddIntParam(scip,
          "propagating/" PROP_NAME "/recomputerestart",
-         "recompute symmetries after a restart has occured? (0 = never, 1 = always, 2 = if OF found reduction)",
-         &propdata->recomputerestart, TRUE, DEFAULT_RECOMPUTERESTART, 0, 2, NULL, NULL) );
+         "recompute symmetries after a restart has occurred? (0 = never)",
+         &propdata->recomputerestart, TRUE, DEFAULT_RECOMPUTERESTART, 0, 0, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip,
          "propagating/" PROP_NAME "/compresssymmetries",
@@ -7682,7 +8315,7 @@ SCIP_RETCODE SCIPincludePropSymmetry(
 
    SCIP_CALL( SCIPaddBoolParam(scip,
          "propagating/" PROP_NAME "/usedynamicprop",
-         "whether dynamic propagation should be used for full orbitopes",
+         "whether dynamified symmetry handling constraint methods should be used",
          &propdata->usedynamicprop, TRUE, DEFAULT_USEDYNAMICPROP, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip,
@@ -7697,14 +8330,14 @@ SCIP_RETCODE SCIPincludePropSymmetry(
 
    SCIP_CALL( SCIPaddIntParam(scip,
          "propagating/" PROP_NAME "/sstleaderrule",
-         "rule to select the leader in an orbit (0: first var; 1: last var; 2: var having most conflicting vars in orbit; 3: var having most conflicting vars in problem)",
-         &propdata->sstleaderrule, TRUE, DEFAULT_SSTLEADERRULE, 0, 3, NULL, NULL) );
+         "rule to select the leader in an orbit (0: first var; 1: last var; 2: var having most conflicting vars in orbit)",
+         &propdata->sstleaderrule, TRUE, DEFAULT_SSTLEADERRULE, 0, 2, NULL, NULL) );
 
    SCIP_CALL( SCIPaddIntParam(scip,
          "propagating/" PROP_NAME "/sstleadervartype",
-         "bitset encoding which variable types can be leaders (1: binary; 2: integer; 4: impl. int; 8: continuous);" \
+         "bitset encoding which variable types can be leaders (1: binary; 2: integer; 4: continuous);" \
          "if multiple types are allowed, take the one with most affected vars",
-         &propdata->sstleadervartype, TRUE, DEFAULT_SSTLEADERVARTYPE, 1, 15, NULL, NULL) );
+         &propdata->sstleadervartype, TRUE, DEFAULT_SSTLEADERVARTYPE, 1, 7, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip,
          "propagating/" PROP_NAME "/addconflictcuts",
@@ -7723,24 +8356,75 @@ SCIP_RETCODE SCIPincludePropSymmetry(
 
    SCIP_CALL( SCIPaddBoolParam(scip,
          "propagating/" PROP_NAME "/symfixnonbinaryvars",
-         "Whether all non-binary variables shall be not affected by symmetries if OF is active?",
-         &propdata->symfixnonbinaryvars, TRUE, DEFAULT_SYMFIXNONBINARYVARS, NULL, NULL) );
+         "Whether all non-binary variables shall be not affected by symmetries if OF is active? (disabled)",
+         NULL, TRUE, DEFAULT_SYMFIXNONBINARYVARS, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip,
-         "propagating/" PROP_NAME "/onlybinarysymmetry",
+         "propagating/" PROP_NAME "/enforcecomputesymmetry",
          "Is only symmetry on binary variables used?",
-         &propdata->onlybinarysymmetry, TRUE, DEFAULT_ONLYBINARYSYMMETRY, NULL, NULL) );
+         &propdata->enforcecomputesymmetry, TRUE, DEFAULT_ENFORCECOMPUTESYMMETRY, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip,
          "propagating/" PROP_NAME "/preferlessrows",
          "Shall orbitopes with less rows be preferred in detection?",
          &propdata->preferlessrows, TRUE, DEFAULT_PREFERLESSROWS, NULL, NULL) );
 
+   SCIP_CALL( SCIPaddIntParam(scip,
+         "propagating/" PROP_NAME "/symtype",
+         "Type of symmetries that shall be computed?",
+         &propdata->symtype, TRUE, DEFAULT_SYMTYPE, 0, 1, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddBoolParam(scip,
+         "propagating/" PROP_NAME "/handlesignedorbitopes",
+         "Should orbitopes on which proper signed permutations act be handled?",
+         &propdata->handlesignedorbitopes, TRUE, DEFAULT_HANDLESIGNEDORBITOPES, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddBoolParam(scip,
+         "propagating/" PROP_NAME "/usesimplesgncomp",
+         "Should components consisting of a single full reflection be handled?",
+         &propdata->usesimplesgncomp, TRUE, DEFAULT_USESIMPLESGNCOMP, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddIntParam(scip,
+         "propagating/" PROP_NAME "/symtiming",
+         "timing of symmetry computation and handling (0 = before presolving, 1 = during presolving, 2 = after presolving)",
+         &propdata->symtiming, TRUE, DEFAULT_SYMCOMPTIMING, 0, 2, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddIntParam(scip,
+         "propagating/" PROP_NAME "/maxnnewivolus",
+         "maximum number of newly generated involutions per symmetry component",
+         &propdata->maxnnewinvolus, TRUE, DEFAULT_MAXNNEWINVOLUS, 0, 2000, NULL, NULL) );
+
+   /* for symmetry detection tool Nauty, we add further parameters to terminate it early */
+   if ( strncmp(SYMsymmetryGetName(), "Nauty", 5) == 0 )
+   {
+      SCIP_CALL( SCIPaddIntParam(scip,
+            "propagating/" PROP_NAME "/nautymaxlevel",
+            "terminate symmetry detection using Nauty when depth level of Nauty's search tree exceeds this number (-1: unlimited)",
+            NULL, TRUE, DEFAULT_NAUTYMAXLEVEL, -1, INT_MAX, NULL, NULL) );
+   }
+
    /* possibly add description */
    if ( SYMcanComputeSymmetry() )
    {
       SCIP_CALL( SCIPincludeExternalCodeInformation(scip, SYMsymmetryGetName(), SYMsymmetryGetDesc()) );
+      if ( SYMsymmetryGetAddName() != NULL )
+      {
+         SCIP_CALL( SCIPincludeExternalCodeInformation(scip, SYMsymmetryGetAddName(), SYMsymmetryGetAddDesc()) );
+      }
    }
+
+   /* depending functionality */
+   SCIP_CALL( SCIPincludeEventHdlrShadowTree(scip, &propdata->shadowtreeeventhdlr) );
+   assert( propdata->shadowtreeeventhdlr != NULL );
+
+   SCIP_CALL( SCIPincludeOrbitopalReduction(scip, &propdata->orbitopalreddata) );
+   assert( propdata->orbitopalreddata != NULL );
+
+   SCIP_CALL( SCIPincludeOrbitalReduction(scip, &propdata->orbitalreddata, propdata->shadowtreeeventhdlr) );
+   assert( propdata->orbitalreddata != NULL );
+
+   SCIP_CALL( SCIPincludeLexicographicReduction(scip, &propdata->lexreddata, propdata->shadowtreeeventhdlr) );
+   assert( propdata->lexreddata != NULL );
 
    return SCIP_OKAY;
 }
@@ -7781,7 +8465,8 @@ SCIP_RETCODE SCIPgetSymmetry(
       return SCIP_PLUGINNOTFOUND;
    }
    assert( prop != NULL );
-   assert( strcmp(SCIPpropGetName(prop), PROP_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    propdata = SCIPpropGetData(prop);
    assert( propdata != NULL );
@@ -7790,7 +8475,13 @@ SCIP_RETCODE SCIPgetSymmetry(
    *permvars = propdata->permvars;
 
    if ( permvarmap != NULL )
+   {
+      if ( propdata->nperms > 0 )
+      {
+         SCIP_CALL( ensureSymmetryPermvarmapComputed(scip, propdata) );
+      }
       *permvarmap = propdata->permvarmap;
+   }
 
    *nperms = propdata->nperms;
    if ( perms != NULL )
@@ -7801,6 +8492,10 @@ SCIP_RETCODE SCIPgetSymmetry(
 
    if ( permstrans != NULL )
    {
+      if ( propdata->nperms > 0 )
+      {
+         SCIP_CALL( ensureSymmetryPermstransComputed(scip, propdata) );
+      }
       *permstrans = propdata->permstrans;
       assert( *permstrans != NULL || *nperms <= 0 );
    }
@@ -7810,6 +8505,14 @@ SCIP_RETCODE SCIPgetSymmetry(
 
    if ( binvaraffected != NULL )
       *binvaraffected = propdata->binvaraffected;
+
+   if ( components != NULL || componentbegins != NULL || vartocomponent != NULL || ncomponents != NULL )
+   {
+      if ( propdata->nperms > 0 )
+      {
+         SCIP_CALL( ensureSymmetryComponentsComputed(scip, propdata) );
+      }
+   }
 
    if ( components != NULL )
       *components = propdata->components;
@@ -7826,25 +8529,6 @@ SCIP_RETCODE SCIPgetSymmetry(
    return SCIP_OKAY;
 }
 
-/** return whether orbital fixing is enabled */
-SCIP_Bool SCIPisOrbitalfixingEnabled(
-   SCIP*                 scip                /**< SCIP data structure */
-   )
-{
-   SCIP_PROP* prop;
-   SCIP_PROPDATA* propdata;
-
-   assert( scip != NULL );
-
-   prop = SCIPfindProp(scip, PROP_NAME);
-   if ( prop == NULL )
-      return FALSE;
-
-   propdata = SCIPpropGetData(prop);
-   assert( propdata != NULL );
-
-   return propdata->ofenabled;
-}
 
 /** return number of the symmetry group's generators */
 int SCIPgetSymmetryNGenerators(
@@ -7867,4 +8551,114 @@ int SCIPgetSymmetryNGenerators(
       return 0;
    else
       return propdata->nperms;
+}
+
+/** displays generators of symmetry group, if available */
+SCIP_RETCODE SCIPdisplaySymmetryGenerators(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_PROP*            prop                /**< symmetry propagator or NULL */
+   )
+{  /*lint --e{715}*/
+   SCIP_PROPDATA* propdata;
+
+   if ( prop == NULL )
+      prop = SCIPfindProp(scip, PROP_NAME);
+   assert( prop != NULL );
+
+   propdata = SCIPpropGetData(prop);
+   assert( propdata != NULL );
+
+   if ( propdata->nperms == -1 )
+   {
+      SCIPinfoMessage(scip, NULL, "Cannot display symmetries. Symmetries have not been computed yet.\n");
+   }
+   else if ( propdata->nperms == 0 )
+   {
+      SCIPinfoMessage(scip, NULL, "Cannot display symmetries. No symmetries detected.\n");
+   }
+   else if ( propdata->ncomponents < 0 )
+   {
+      SCIP_CALL( displaySymmetriesWithoutComponents(scip, propdata) );
+   }
+   else
+   {
+      SCIP_CALL( displaySymmetriesWithComponents(scip, propdata) );
+   }
+
+   return SCIP_OKAY;
+}
+
+/** creates new operator node type (used for symmetry detection) and returns its representation
+ *
+ *  If the operator node already exists, the function terminates with SCIP_INVALIDDATA.
+ */
+SCIP_RETCODE SCIPcreateSymOpNodeType(
+   SCIP*                 scip,               /**< SCIP pointer */
+   const char*           opnodename,         /**< name of new operator node type */
+   int*                  nodetype            /**< pointer to store the node type */
+   )
+{
+   SCIP_PROP* prop;
+   SCIP_PROPDATA* propdata;
+
+   assert( scip != NULL );
+   assert( nodetype != NULL );
+
+   prop = SCIPfindProp(scip, PROP_NAME);
+   if ( prop == NULL )
+   {
+      SCIPerrorMessage("Cannot create operator node type, symmetry propagator has not been included.\n");
+      return SCIP_PLUGINNOTFOUND;
+   }
+
+   propdata = SCIPpropGetData(prop);
+   assert( propdata != NULL );
+   assert( propdata->customsymopnodetypes != NULL );
+
+   if ( SCIPhashmapExists(propdata->customsymopnodetypes, (void*) opnodename) )
+   {
+      SCIPerrorMessage("Cannot create operator node type %s, it already exists.\n", opnodename);
+      return SCIP_INVALIDDATA;
+   }
+
+   SCIP_CALL( SCIPhashmapInsertInt(propdata->customsymopnodetypes, (void*) opnodename, propdata->nopnodetypes) );
+   *nodetype = propdata->nopnodetypes++;
+
+   return SCIP_OKAY;
+}
+
+/** returns representation of an operator node type.
+ *
+ *  If the node type does not already exist, a new node type will be created.
+ */
+SCIP_RETCODE SCIPgetSymOpNodeType(
+   SCIP*                 scip,               /**< SCIP pointer */
+   const char*           opnodename,         /**< name of new operator node type */
+   int*                  nodetype            /**< pointer to store the node type */
+   )
+{
+   SCIP_PROP* prop;
+   SCIP_PROPDATA* propdata;
+
+   assert( scip != NULL );
+
+   prop = SCIPfindProp(scip, PROP_NAME);
+   if ( prop == NULL )
+   {
+      SCIPerrorMessage("Cannot return operator node type, symmetry propagator has not been included.\n");
+      return SCIP_PLUGINNOTFOUND;
+   }
+
+   propdata = SCIPpropGetData(prop);
+   assert( propdata != NULL );
+   assert( propdata->customsymopnodetypes != NULL );
+
+   if ( ! SCIPhashmapExists(propdata->customsymopnodetypes, (void*) opnodename) )
+   {
+      SCIP_CALL( SCIPcreateSymOpNodeType(scip, opnodename, nodetype) );
+   }
+   else
+      *nodetype = SCIPhashmapGetImageInt(propdata->customsymopnodetypes, (void*) opnodename);
+
+   return SCIP_OKAY;
 }

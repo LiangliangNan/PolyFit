@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -101,12 +101,15 @@ struct SCIP_Benders
    SCIP_Bool             cutcheck;           /**< should cuts be generated while checking solutions? */
    SCIP_Bool             threadsafe;         /**< has the copy been created requiring thread safety */
    SCIP_Real             solutiontol;        /**< storing the tolerance for optimality in Benders' decomposition */
+#if SCIP_DISABLED_CODE /* temporarily disabling support for multiple threads in Benders' decomposition */
    int                   numthreads;         /**< the number of threads to use when solving the subproblem */
+#endif
    SCIP_Bool             execfeasphase;      /**< should a feasibility phase be executed during the root node, i.e.
-                                                  adding slack variables to constraints to ensure feasibility */
+                                              *   adding slack variables to constraints to ensure feasibility */
    SCIP_Real             slackvarcoef;       /**< the initial objective coefficient of the slack variables in the subproblem */
    SCIP_Real             maxslackvarcoef;    /**< the maximal objective coefficient of the slack variables in the subproblem */
    SCIP_Bool             checkconsconvexity; /**< should the constraints of the subproblems be checked for convexity? */
+   SCIP_NLPPARAM         nlpparam;           /**< parameters for NLP solves */
 
    /* information for heuristics */
    SCIP*                 sourcescip;         /**< the source scip from when the Benders' was copied */
@@ -115,7 +118,17 @@ struct SCIP_Benders
 
    /* the subproblem information */
    SCIP**                subproblems;        /**< the Benders' decomposition subproblems */
+   SCIP_VAR*             masterauxvar;       /**< the master auxiliary variable to control the objective type */
    SCIP_VAR**            auxiliaryvars;      /**< the auxiliary variables for the Benders' optimality cuts */
+   SCIP_CONS**           auxiliaryvarcons;   /**< the constraint(s) for the auxiliary variable objective.
+                                              *   For the sum objective, this is a single constraint.
+                                              *   For the max objective, there is a constraint per subproblem.
+                                              */
+   SCIP_VAR***           submastervars;      /**< the master problem variables that are used in the subproblem */
+   int*                  submastervarssize;  /**< the size of the master problem variables array for each subproblem */
+   int*                  nsubmastervars;     /**< the number of master problem variables for each subproblem */
+   int*                  nsubmasterbinvars;  /**< the number of binary master problem variables in each subproblem */
+   int*                  nsubmasterintvars;  /**< the number of integer master problem variables in each subproblem */
    SCIP_PQUEUE*          subprobqueue;       /**< the priority queue for the subproblems */
    SCIP_SUBPROBLEMSOLVESTAT** solvestat;     /**< storing the solving statistics of all the subproblems */
    SCIP_Real*            subprobobjval;      /**< the objective value of the subproblem in the current iteration */
@@ -129,15 +142,18 @@ struct SCIP_Benders
    int                   nconvexsubprobs;    /**< the number of subproblems that are convex */
    int                   nnonlinearsubprobs; /**< the number of subproblems that are non-linear */
    SCIP_Bool             subprobscreated;    /**< have the subproblems been created for this Benders' decomposition.
-                                                  This flag is used when retransforming the problem.*/
+                                              *   This flag is used when retransforming the problem.*/
+   SCIP_Bool             subprobsinfeasible; /**< flag to indicate that infeasibility of at least one subproblem has
+                                              *   been detected in the initialisation stages. */
    SCIP_Bool*            mastervarscont;     /**< flag to indicate that the master problem variable have been converted
-                                               to continuous variables. */
+                                              *   to continuous variables. */
    SCIP_Bool*            subprobsetup;       /**< flag to indicate whether the subproblem has been set up. */
    SCIP_Bool*            indepsubprob;       /**< flag to indicate if a subproblem is independent of the master prob */
    SCIP_Bool*            subprobenabled;     /**< flag to indicate whether the subproblem is enabled */
    int                   nactivesubprobs;    /**< the number of active subproblems */
    SCIP_Bool             freesubprobs;       /**< do the subproblems need to be freed by the Benders' decomposition core? */
    SCIP_Bool             masterisnonlinear;  /**< flag to indicate whether the master problem contains non-linear constraints */
+   SCIP_BENDERSOBJTYPE   objectivetype;      /**< the objective type for the aggregation of the subproblems. */
 
    /* cut strengthening details */
    SCIP_SOL*             corepoint;          /**< the point that is separated for stabilisation */
@@ -145,12 +161,13 @@ struct SCIP_Benders
    SCIP_Real             convexmult;         /**< the multiplier for the convex comb of the LP and sepa point */
    SCIP_Real             perturbeps;         /**< epsilon value to perturb the LP solution */
    int                   noimprovecount;     /**< count of the iterations without improvement */
-   int                   noimprovelimit;     /**< limit used to change behaviour of stabilitation */
+   int                   noimprovelimit;     /**< limit used to change behaviour of stabilisation */
    SCIP_NODE*            prevnode;           /**< the previous node where the cut strengthening was performed */
    SCIP_Longint          prevnlpiter;        /**< number of LP iters at the previous call of the cut strengthening */
    SCIP_Real             prevlowerbound;     /**< the lowerbound from the previous LP enforcement iteration */
    SCIP_Bool             strengthenenabled;  /**< is the core point cut strengthening enabled */
-   char                  strengthenintpoint; /**< where should the strengthening interior point be sourced from ('l'p relaxation, 'f'irst solution, 'i'ncumbent solution, 'r'elative interior point, vector of 'o'nes, vector of 'z'eros)  */
+   char                  strengthenintpoint; /**< where should the strengthening interior point be sourced from
+                                              *   ('l'p relaxation, 'f'irst solution, 'i'ncumbent solution, 'r'elative interior point, vector of 'o'nes, vector of 'z'eros)  */
    SCIP_Bool             strengthenround;    /**< flag to indicate whether a cut strengthening round is being performed */
    int                   nstrengthencuts;    /**< the number of strengthened cuts found */
    int                   nstrengthencalls;   /**< the number of calls to the strengthening round */
@@ -171,7 +188,6 @@ struct SCIP_Benders
    SCIP_BENDERSCUTCUT**  storedcuts;         /**< array to store the data required to form a cut/constraint */
    int                   storedcutssize;     /**< the size of the added cuts array */
    int                   nstoredcuts;        /**< the number of the added cuts */
-
 };
 
 /** statistics for solving the subproblems. Used for prioritising the solving of the subproblem */

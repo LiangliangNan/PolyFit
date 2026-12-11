@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -49,7 +49,8 @@
 #include "scip/scip_param.h"
 #include "scip/scip_prob.h"
 #include "scip/scip_sol.h"
-#include <string.h>
+#include "scip/type_message.h"
+
 
 #define BENDERSCUT_NAME             "nogood"
 #define BENDERSCUT_DESC             "no good Benders' decomposition integer cut"
@@ -71,12 +72,48 @@ struct SCIP_BenderscutData
    int                   curriter;           /**< the current Benders' decomposition subproblem solve iteration */
    SCIP_Bool             addcuts;            /**< should cuts be generated instead of constraints */
    SCIP_Bool             cutadded;           /**< has a cut been added in the current iteration. Only one cut per round */
+   SCIP_Bool             subprobsvalid;      /**< is it valid to apply nogood cuts for this problem */
 };
 
 
 /*
  * Local methods
  */
+
+/** determines if the subproblems are valid for generating nogood cuts */
+static
+void checkSubproblemValidity(
+   SCIP_BENDERS*         benders,            /**< the benders' decomposition structure */
+   SCIP_BENDERSCUT*      benderscut          /**< the benders' decomposition cut method */
+   )
+{
+   SCIP_BENDERSCUTDATA* benderscutdata;
+   int nmastervars;
+   int nmasterbinvars;
+   int i;
+
+   assert( benders != NULL );
+   assert( benderscut != NULL );
+
+   /* getting the Benders' cut data */
+   benderscutdata = SCIPbenderscutGetData(benderscut);
+   assert( benderscutdata != NULL );
+   assert(benderscutdata->benders == benders);
+
+   /* checking whether the nogood cut is valid for this subproblem */
+   for( i = 0; i < SCIPbendersGetNSubproblems(benders); i++ )
+   {
+      /* it is only possible to generate the no-good cut for subproblems that only include binary master variables */
+      SCIPbendersGetSubproblemMasterVarsData(benders, i, NULL, &nmastervars, &nmasterbinvars, NULL);
+
+      if( nmastervars != nmasterbinvars )
+      {
+         benderscutdata->subprobsvalid = FALSE;
+         break;
+      }
+   }
+}
+
 
 /** compute no good cut */
 static
@@ -279,7 +316,8 @@ SCIP_DECL_BENDERSCUTFREE(benderscutFreeNogood)
    SCIP_BENDERSCUTDATA* benderscutdata;
 
    assert( benderscut != NULL );
-   assert( strcmp(SCIPbenderscutGetName(benderscut), BENDERSCUT_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPbenderscutGetName(benderscut), BENDERSCUT_NAME, SCIP_INVALIDCALL );
 
    /* free Benders' cut data */
    benderscutdata = SCIPbenderscutGetData(benderscut);
@@ -305,6 +343,8 @@ SCIP_DECL_BENDERSCUTEXEC(benderscutExecNogood)
    assert(benderscut != NULL);
    assert(result != NULL);
 
+   SCIP_STRINGEQ( SCIPbenderscutGetName(benderscut), BENDERSCUT_NAME, SCIP_INVALIDCALL );
+
    subproblem = SCIPbendersSubproblem(benders, probnumber);
 
    if( subproblem == NULL )
@@ -319,6 +359,10 @@ SCIP_DECL_BENDERSCUTEXEC(benderscutExecNogood)
    benderscutdata = SCIPbenderscutGetData(benderscut);
    assert(benderscutdata != NULL);
 
+   /* at the first iteration we check the validity of the subproblem for generating nogood cuts */
+   if( benderscutdata->curriter == -1 )
+      checkSubproblemValidity(benders, benderscut);
+
    /* if the curriter is less than the number of Benders' decomposition calls, then we are in a new round.
     * So the cutadded flag must be set to FALSE
     */
@@ -332,13 +376,11 @@ SCIP_DECL_BENDERSCUTEXEC(benderscutExecNogood)
    if( benderscutdata->cutadded )
       return SCIP_OKAY;
 
-   /* it is only possible to generate the no-good cut for pure binary master problems */
-   if( SCIPgetNBinVars(scip) != (SCIPgetNVars(scip) - SCIPbendersGetNSubproblems(benders))
-      && (!SCIPbendersMasterIsNonlinear(benders)
-         || SCIPgetNBinVars(scip) != (SCIPgetNVars(scip) - SCIPbendersGetNSubproblems(benders) - 1)) )
+   /* it is only possible to generate nogood cuts if all linking variables are binary */
+   if( !benderscutdata->subprobsvalid )
    {
-      SCIPinfoMessage(scip, NULL, "The no-good cuts can only be applied to problems with a pure binary master problem. "
-         "The no-good Benders' decomposition cuts will be disabled.\n");
+      SCIPwarningMessage(scip, "The nogood cuts have been disabled because some linking variables are not binary.\n"
+         "Since there is at least one non-convex subproblem, i.e. not LP or convex NLP, the problem will be solved heuristically.\n");
 
       SCIPbenderscutSetEnabled(benderscut, FALSE);
 
@@ -379,6 +421,7 @@ SCIP_RETCODE SCIPincludeBenderscutNogood(
    benderscutdata->benders = benders;
    benderscutdata->curriter = -1;
    benderscutdata->cutadded = FALSE;
+   benderscutdata->subprobsvalid = TRUE;
 
    benderscut = NULL;
 

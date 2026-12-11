@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -48,7 +48,7 @@
 #include "scip/scip_message.h"
 #include "scip/scip_prob.h"
 #include "scip/syncstore.h"
-#include <string.h>
+
 
 #define EVENTHDLR_NAME         "globalbnd"
 #define EVENTHDLR_DESC         "event handler for globalbnd event"
@@ -82,7 +82,8 @@ SCIP_DECL_EVENTFREE(eventFreeGlobalbnd)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
@@ -101,17 +102,20 @@ SCIP_DECL_EVENTINIT(eventInitGlobalbnd)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
 
    if( eventhdlrdata->filterpos < 0 && SCIPgetSubscipDepth(scip) == 0 && SCIPsyncstoreIsInitialized(SCIPgetSyncstore(scip)) )
    {
-      int        i;
-      int        nvars;
       SCIP_VAR** vars;
+      int nvars;
+      int i;
+
       SCIPdebugMsg(scip, "catching events in " EVENTHDLR_NAME " eventhdlr\n");
+
       /* notify SCIP that this event handler wants to react on global bound change events */
       nvars = SCIPgetNVars(scip);
       vars = SCIPgetVars(scip);
@@ -136,7 +140,8 @@ SCIP_DECL_EVENTEXIT(eventExitGlobalbnd)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
@@ -162,11 +167,14 @@ SCIP_DECL_EVENTEXEC(eventExecGlobalbnd)
    SCIP_BOUNDTYPE      boundtype;
    SCIP_Real           constant;
    SCIP_Real           scalar;
+
    SCIPdebugMsg(scip, "exec method of eventhdlr " EVENTHDLR_NAME "\n");
+
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
    assert(event != NULL);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
@@ -174,18 +182,18 @@ SCIP_DECL_EVENTEXEC(eventExecGlobalbnd)
    var = SCIPeventGetVar(event);
    switch( SCIPeventGetType(event) )
    {
-      case SCIP_EVENTTYPE_VARADDED:
-         SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_GBDCHANGED, eventhdlr, NULL, NULL) );
-         return SCIP_OKAY;
-      case SCIP_EVENTTYPE_GLBCHANGED:
-         boundtype = SCIP_BOUNDTYPE_LOWER;
-         break;
-      case SCIP_EVENTTYPE_GUBCHANGED:
-         boundtype = SCIP_BOUNDTYPE_UPPER;
-         break;
-      default:
-         SCIPABORT();
-         return SCIP_ERROR; /*lint !e527*/
+   case SCIP_EVENTTYPE_VARADDED:
+      SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_GBDCHANGED, eventhdlr, NULL, NULL) );
+      return SCIP_OKAY;
+   case SCIP_EVENTTYPE_GLBCHANGED:
+      boundtype = SCIP_BOUNDTYPE_LOWER;
+      break;
+   case SCIP_EVENTTYPE_GUBCHANGED:
+      boundtype = SCIP_BOUNDTYPE_UPPER;
+      break;
+   default:
+      SCIPABORT();
+      return SCIP_ERROR; /*lint !e527*/
    }
 
    if( !eventhdlrdata->storebounds )
@@ -200,11 +208,13 @@ SCIP_DECL_EVENTEXEC(eventExecGlobalbnd)
       int varidx;
 
       varidx = SCIPgetConcurrentVaridx(scip, var);
+      if( varidx >= 0 )
+      {
+         boundtype = scalar < 0.0 ? SCIPboundtypeOpposite(boundtype) : boundtype;
+         newbound = (newbound - constant) / scalar;
 
-      boundtype = scalar < 0.0 ? SCIPboundtypeOpposite(boundtype) : boundtype;
-      newbound = (newbound - constant) / scalar;
-
-      SCIP_CALL( SCIPboundstoreAdd(scip, eventhdlrdata->boundstore, varidx, newbound, boundtype) );
+         SCIP_CALL( SCIPboundstoreAdd(scip, eventhdlrdata->boundstore, varidx, newbound, boundtype) );
+      }
    }
    return SCIP_OKAY;
 }
@@ -214,14 +224,12 @@ SCIP_RETCODE SCIPincludeEventHdlrGlobalbnd(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
-   SCIP_EVENTHDLRDATA* eventhdlrdata;
-   SCIP_EVENTHDLR* eventhdlr;
+   SCIP_EVENTHDLRDATA* eventhdlrdata = NULL;
+   SCIP_EVENTHDLR* eventhdlr = NULL;
 
    /* create globalbnd event handler data */
-   eventhdlrdata = NULL;
    SCIP_CALL( SCIPallocMemory(scip, &eventhdlrdata) );
    eventhdlrdata->filterpos = -1;
-   eventhdlr = NULL;
 
    /* include event handler into SCIP */
 
@@ -248,7 +256,8 @@ SCIP_BOUNDSTORE* SCIPeventGlobalbndGetBoundChanges(
 {
    SCIP_EVENTHDLRDATA* eventhdlrdata;
    assert(eventhdlr != NULL);
-   assert(strcmp(EVENTHDLR_NAME, SCIPeventhdlrGetName(eventhdlr)) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, NULL );
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
@@ -264,8 +273,6 @@ void SCIPeventGlobalbndEnableBoundStorage(
    SCIP_EVENTHDLRDATA* eventhdlrdata;
 
    assert(eventhdlr != NULL);
-   assert(strcmp(EVENTHDLR_NAME, SCIPeventhdlrGetName(eventhdlr)) == 0);
-
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
 
@@ -280,8 +287,6 @@ void SCIPeventGlobalbndDisableBoundStorage(
    SCIP_EVENTHDLRDATA* eventhdlrdata;
 
    assert(eventhdlr != NULL);
-   assert(strcmp(EVENTHDLR_NAME, SCIPeventhdlrGetName(eventhdlr)) == 0);
-
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
 
@@ -296,8 +301,6 @@ void SCIPeventGlobalbndClearBoundChanges(
    SCIP_EVENTHDLRDATA* eventhdlrdata;
 
    assert(eventhdlr != NULL);
-   assert(strcmp(EVENTHDLR_NAME, SCIPeventhdlrGetName(eventhdlr)) == 0);
-
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
 

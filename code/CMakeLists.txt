@@ -24,7 +24,8 @@ endif ()
 
 ################################################################################
 
-set(CMAKE_CXX_STANDARD 11)
+# SCIP 10 needs C++14; the other modules build with it too.
+set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # The static libraries (the Easy3D modules, lib3rd_rply, the solvers) are linked into shared

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -62,9 +62,9 @@ static
 SCIP_DECL_PROPCOPY(propCopyObj)
 {  /*lint --e{715}*/
    SCIP_PROPDATA* propdata;
-   
+
    assert(scip != NULL);
-   
+
    propdata = SCIPpropGetData(prop);
    assert(propdata != NULL);
    assert(propdata->objprop != NULL);
@@ -103,7 +103,7 @@ SCIP_DECL_PROPFREE(propFreeObj)
    /* free prop data */
    delete propdata;
    SCIPpropSetData(prop, NULL); /*lint !e64*/
-   
+
    return SCIP_OKAY;
 }
 
@@ -318,7 +318,7 @@ scip::ObjProp* SCIPfindObjProp(
 
    return propdata->objprop;
 }
-   
+
 /** returns the prop object for the given propagator */
 scip::ObjProp* SCIPgetObjProp(
    SCIP*                 scip,               /**< SCIP data structure */

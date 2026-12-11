@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -44,6 +44,7 @@
  */
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
+#include <ctype.h>
 #include "blockmemshell/memory.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_setppc.h"
@@ -72,8 +73,9 @@
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
 #include "scip/dbldblarith.h"
+#include "scip/symmetry_graph.h"
+#include "symmetry/struct_symmetry.h"
 #include <ctype.h>
-#include <string.h>
 
 
 /**@name Constraint handler properties
@@ -114,6 +116,7 @@
 #define DEFAULT_PRESOLPAIRWISE     TRUE /**< should pairwise constraint comparison be performed in presolving? */
 #define DEFAULT_MAXLPCOEF         1e+09 /**< maximum coefficient in varbound constraint to be added as a row into LP */
 #define DEFAULT_USEBDWIDENING      TRUE /**< should bound widening be used to initialize conflict analysis? */
+#define DEFAULT_COPYTYPEDCONS     FALSE /**< should varbound constraints be copied as varbound instead of linear? */
 
 
 #define MAXSCALEDCOEF            1000LL /**< maximal coefficient value after scaling */
@@ -143,6 +146,7 @@ struct SCIP_ConshdlrData
    SCIP_Bool             presolpairwise;     /**< should pairwise constraint comparison be performed in presolving? */
    SCIP_Real             maxlpcoef;          /**< maximum coefficient in varbound constraint to be added as a row into LP */
    SCIP_Bool             usebdwidening;      /**< should bound widening be used to in conflict analysis? */
+   SCIP_Bool             copytypedcons;      /**< should varbound constraints be copied as varbound instead of linear? */
 };
 
 /** Propagation rules */
@@ -297,7 +301,7 @@ SCIP_RETCODE consdataCreate(
    )
 {
    assert(consdata != NULL);
-   assert(SCIPvarGetType(vbdvar) != SCIP_VARTYPE_CONTINUOUS);
+   assert(SCIPvarIsIntegral(vbdvar));
 
    SCIP_CALL( SCIPallocBlockMemory(scip, consdata) );
 
@@ -438,7 +442,7 @@ SCIP_RETCODE addRelaxation(
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
 
-   assert(SCIPvarGetType(consdata->vbdvar) != SCIP_VARTYPE_CONTINUOUS);
+   assert(SCIPvarIsIntegral(consdata->vbdvar));
 
    /* check whether the coefficient is too large to put the row into the LP */
    if( SCIPisGT(scip, REALABS(consdata->vbdcoef), conshdlrdata->maxlpcoef) )
@@ -515,7 +519,6 @@ SCIP_Bool checkCons(
    )
 {
    SCIP_CONSDATA* consdata;
-   SCIP_Real solval;
    SCIP_Real absviol;
    SCIP_Real relviol;
 
@@ -525,18 +528,13 @@ SCIP_Bool checkCons(
    SCIPdebugMsg(scip, "checking variable bound constraint <%s> for feasibility of solution %p (lprows=%u)\n",
       SCIPconsGetName(cons), (void*)sol, checklprows);
 
-   solval = SCIPgetSolVal(scip, sol, consdata->var);
-
-   if( SCIPisFeasZero(scip, SCIPgetSolVal(scip, sol, consdata->vbdvar)) && (!SCIPisFeasLE(scip, solval, consdata->rhs) || !SCIPisFeasGE(scip, solval, consdata->lhs)) )
-      return FALSE;
-
    if( checklprows || consdata->row == NULL || !SCIProwIsInLP(consdata->row) )
    {
       SCIP_Real sum;
       SCIP_Real lhsrelviol;
       SCIP_Real rhsrelviol;
 
-      sum = solval + consdata->vbdcoef * SCIPgetSolVal(scip, sol, consdata->vbdvar);
+      sum = SCIPgetSolVal(scip, sol, consdata->var) + consdata->vbdcoef * SCIPgetSolVal(scip, sol, consdata->vbdvar);
 
       /* calculate constraint violation and update it in solution */
       absviol = MAX(consdata->lhs - sum, sum - consdata->rhs);
@@ -675,7 +673,7 @@ SCIP_RETCODE resolvePropagation(
    case PROPRULE_2:
       /* lhs <= x + c*y: left hand side and upper bound on x -> bound on y */
       assert(infervar == vbdvar);
-      assert(SCIPvarGetType(vbdvar) != SCIP_VARTYPE_CONTINUOUS);
+      assert(SCIPvarIsIntegral(vbdvar));
       assert(!SCIPisInfinity(scip, -consdata->lhs));
 
       if( usebdwidening )
@@ -862,7 +860,7 @@ SCIP_RETCODE resolvePropagation(
    case PROPRULE_4:
       /* x + c*y <= rhs: right hand side and lower bound on x -> bound on y */
       assert(infervar == vbdvar);
-      assert(SCIPvarGetType(vbdvar) != SCIP_VARTYPE_CONTINUOUS);
+      assert(SCIPvarIsIntegral(vbdvar));
       assert(!SCIPisInfinity(scip, consdata->rhs));
 
       if( usebdwidening )
@@ -1183,7 +1181,7 @@ SCIP_RETCODE separateCons(
    var = consdata->var;
    vbdvar = consdata->vbdvar;
    vbdcoef = consdata->vbdcoef;
-   assert(SCIPvarGetType(vbdvar) != SCIP_VARTYPE_CONTINUOUS);
+   assert(SCIPvarIsIntegral(vbdvar));
 
    /* if x is not multiaggregated and y is fixed, propagate bounds on x */
    if( SCIPvarGetStatus(var) != SCIP_VARSTATUS_MULTAGGR && SCIPvarGetLbLocal(vbdvar) + 0.5 > SCIPvarGetUbLocal(vbdvar) )
@@ -1207,7 +1205,7 @@ SCIP_RETCODE separateCons(
 
          if( cutoff )
          {
-            assert(SCIPisGT(scip, newlb, SCIPvarGetUbLocal(var)));
+            assert(SCIPisInfinity(scip, newlb) || SCIPisGT(scip, newlb, SCIPvarGetUbLocal(var)));
 
             /* analyze infeasibility */
             SCIP_CALL( analyzeConflict(scip, cons, var, newlb, PROPRULE_1, SCIP_BOUNDTYPE_LOWER, usebdwidening) );
@@ -1238,7 +1236,7 @@ SCIP_RETCODE separateCons(
 
          if( cutoff )
          {
-            assert(SCIPisLT(scip, newub, SCIPvarGetLbLocal(var)));
+            assert(SCIPisInfinity(scip, -newub) || SCIPisLT(scip, newub, SCIPvarGetLbLocal(var)));
 
             /* analyze infeasibility */
             SCIP_CALL( analyzeConflict(scip, cons, var, newub, PROPRULE_3, SCIP_BOUNDTYPE_UPPER, usebdwidening) );
@@ -1327,7 +1325,7 @@ SCIP_RETCODE chgLhs(
    {
       SCIP_CALL( SCIPlockVarCons(scip, consdata->var, cons, TRUE, FALSE) );
 
-      if( SCIPisPositive(scip, consdata->vbdcoef) )
+      if( consdata->vbdcoef > 0.0 )
       {
          SCIP_CALL( SCIPlockVarCons(scip, consdata->vbdvar, cons, TRUE, FALSE) );
       }
@@ -1341,7 +1339,7 @@ SCIP_RETCODE chgLhs(
    {
       SCIP_CALL( SCIPunlockVarCons(scip, consdata->var, cons, TRUE, FALSE) );
 
-      if( SCIPisPositive(scip, consdata->vbdcoef) )
+      if( consdata->vbdcoef > 0.0 )
       {
          SCIP_CALL( SCIPunlockVarCons(scip, consdata->vbdvar, cons, TRUE, FALSE) );
       }
@@ -1408,7 +1406,7 @@ SCIP_RETCODE chgRhs(
    {
       SCIP_CALL( SCIPlockVarCons(scip, consdata->var, cons, FALSE, TRUE) );
 
-      if( SCIPisPositive(scip, consdata->vbdcoef) )
+      if( consdata->vbdcoef > 0.0 )
       {
          SCIP_CALL( SCIPlockVarCons(scip, consdata->vbdvar, cons, FALSE, TRUE) );
       }
@@ -1422,7 +1420,7 @@ SCIP_RETCODE chgRhs(
    {
       SCIP_CALL( SCIPunlockVarCons(scip, consdata->var, cons, FALSE, TRUE) );
 
-      if( SCIPisPositive(scip, consdata->vbdcoef) )
+      if( consdata->vbdcoef > 0.0 )
       {
          SCIP_CALL( SCIPunlockVarCons(scip, consdata->vbdvar, cons, FALSE, TRUE) );
       }
@@ -1460,21 +1458,32 @@ SCIP_RETCODE propagateCons(
    int*                  ndelconss           /**< pointer to count number of deleted constraints, or NULL */
    )
 {
+   SCIP_VAR** vars;
    SCIP_CONSDATA* consdata;
+   SCIP_Real* scalars;
    SCIP_Real xlb;
    SCIP_Real xub;
    SCIP_Real ylb;
    SCIP_Real yub;
    SCIP_Real newlb;
    SCIP_Real newub;
+   SCIP_Real constant;
+   SCIP_Real bound;
+   SCIP_Real QUAD(activity);
    SCIP_Bool tightened;
    SCIP_Bool tightenedround;
+   SCIP_Bool islhsredundant;
+   SCIP_Bool isrhsredundant;
+   int nvars;
+   int requiredsize;
+   int i;
 
    assert(cutoff != NULL);
    assert(nchgbds != NULL);
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
+   assert(!SCIPisInfinity(scip, -consdata->lhs) || !SCIPisInfinity(scip, consdata->rhs));
 
    SCIPdebugMsg(scip, "propagating variable bound constraint <%s>: %.15g <= <%s>[%.9g, %.9g] + %.15g<%s>[%.9g, %.9g] <= %.15g\n",
       SCIPconsGetName(cons), consdata->lhs, SCIPvarGetName(consdata->var), SCIPvarGetLbLocal(consdata->var),
@@ -1564,7 +1573,7 @@ SCIP_RETCODE propagateCons(
             if( *cutoff )
             {
                SCIPdebugMsg(scip, "cutoff while tightening <%s>[%.15g,%.15g] -> [%.15g,%.15g]\n", SCIPvarGetName(consdata->var), xlb, xub, newlb, xub);
-               assert( SCIPisInfinity(scip, newlb) || SCIPisGT(scip, newlb, SCIPvarGetUbLocal(consdata->var)) );
+               assert(SCIPisInfinity(scip, newlb) || SCIPisGT(scip, newlb, SCIPvarGetUbLocal(consdata->var)));
 
                SCIP_CALL( SCIPresetConsAge(scip, cons) );
 
@@ -1605,7 +1614,7 @@ SCIP_RETCODE propagateCons(
                   if( *cutoff )
                   {
                      SCIPdebugMsg(scip, "cutoff while tightening <%s>[%.15g,%.15g] -> [%.15g,%.15g]\n", SCIPvarGetName(consdata->vbdvar), ylb, yub, newlb, yub);
-                     assert( SCIPisInfinity(scip, newlb) || SCIPisGT(scip, newlb, SCIPvarGetUbLocal(consdata->vbdvar)) );
+                     assert(SCIPisInfinity(scip, newlb) || SCIPisGT(scip, newlb, SCIPvarGetUbLocal(consdata->vbdvar)));
 
                      /* analyze infeasibility */
                      SCIP_CALL( analyzeConflict(scip, cons, consdata->vbdvar, newlb, PROPRULE_2, SCIP_BOUNDTYPE_LOWER, usebdwidening) );
@@ -1637,7 +1646,7 @@ SCIP_RETCODE propagateCons(
                   if( *cutoff )
                   {
                      SCIPdebugMsg(scip, "cutoff while tightening <%s>[%.15g,%.15g] -> [%.15g,%.15g]\n", SCIPvarGetName(consdata->vbdvar), ylb, yub, ylb, newub);
-                     assert( SCIPisInfinity(scip, -newub) || SCIPisLT(scip, newub, SCIPvarGetLbLocal(consdata->vbdvar)) );
+                     assert(SCIPisInfinity(scip, -newub) || SCIPisLT(scip, newub, SCIPvarGetLbLocal(consdata->vbdvar)));
 
                      SCIP_CALL( SCIPresetConsAge(scip, cons) );
 
@@ -1707,7 +1716,7 @@ SCIP_RETCODE propagateCons(
             if( *cutoff )
             {
                SCIPdebugMsg(scip, "cutoff while tightening <%s>[%.15g,%.15g] -> [%.15g,%.15g]\n", SCIPvarGetName(consdata->var), xlb, xub, xlb, newub);
-               assert( SCIPisInfinity(scip, -newub) || SCIPisLT(scip, newub, SCIPvarGetLbLocal(consdata->var)) );
+               assert(SCIPisInfinity(scip, -newub) || SCIPisLT(scip, newub, SCIPvarGetLbLocal(consdata->var)));
 
                SCIP_CALL( SCIPresetConsAge(scip, cons) );
 
@@ -1748,7 +1757,7 @@ SCIP_RETCODE propagateCons(
                   if( *cutoff )
                   {
                      SCIPdebugMsg(scip, "cutoff while tightening <%s>[%.15g,%.15g] -> [%.15g,%.15g]\n", SCIPvarGetName(consdata->vbdvar), ylb, yub, ylb, newub);
-                     assert(SCIPisLT(scip, newub, SCIPvarGetLbLocal(consdata->vbdvar)));
+                     assert(SCIPisInfinity(scip, -newub) || SCIPisLT(scip, newub, SCIPvarGetLbLocal(consdata->vbdvar)));
 
                      SCIP_CALL( SCIPresetConsAge(scip, cons) );
 
@@ -1782,7 +1791,7 @@ SCIP_RETCODE propagateCons(
                   if( *cutoff )
                   {
                      SCIPdebugMsg(scip, "cutoff while tightening <%s>[%.15g,%.15g] -> [%.15g,%.15g]\n", SCIPvarGetName(consdata->vbdvar), ylb, yub, newlb, yub);
-                     assert(SCIPisGT(scip, newlb, SCIPvarGetUbLocal(consdata->vbdvar)));
+                     assert(SCIPisInfinity(scip, newlb) || SCIPisGT(scip, newlb, SCIPvarGetUbLocal(consdata->vbdvar)));
 
                      SCIP_CALL( SCIPresetConsAge(scip, cons) );
 
@@ -1808,92 +1817,198 @@ SCIP_RETCODE propagateCons(
    while( tightenedround );
 
    /* check for redundant sides */
-   if( !(*cutoff) && SCIPgetStage(scip) == SCIP_STAGE_PRESOLVING && !SCIPinProbing(scip) )
+   if( !(*cutoff) )
    {
-      /* check left hand side for redundancy */
-      if( !SCIPisInfinity(scip, -consdata->lhs) &&
-         ((consdata->vbdcoef > 0.0 && SCIPisFeasGE(scip, xlb + consdata->vbdcoef * ylb, consdata->lhs))
-            || (consdata->vbdcoef < 0.0 && SCIPisFeasGE(scip, xlb + consdata->vbdcoef * yub, consdata->lhs))) )
-      {
-         SCIPdebugMsg(scip, "left hand side of variable bound constraint <%s> is redundant\n", SCIPconsGetName(cons));
+      islhsredundant = TRUE;
+      isrhsredundant = TRUE;
+      nvars = 2;
 
-         SCIP_CALL( chgLhs(scip, cons, -SCIPinfinity(scip)) );
-         ++(*nchgsides);
+      SCIP_CALL( SCIPallocBufferArray(scip, &vars, nvars) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &scalars, nvars) );
+
+      constant = 0.0;
+      vars[0] = consdata->var;
+      vars[1] = consdata->vbdvar;
+      scalars[0] = 1.0;
+      scalars[1] = consdata->vbdcoef;
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, &nvars, nvars, &constant, &requiredsize) );
+
+      if( requiredsize > nvars )
+      {
+         SCIP_CALL( SCIPreallocBufferArray(scip, &vars, requiredsize) );
+         SCIP_CALL( SCIPreallocBufferArray(scip, &scalars, requiredsize) );
+
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, &nvars, requiredsize, &constant, &requiredsize) );
+         assert(requiredsize <= nvars);
       }
 
-      /* check right hand side for redundancy */
-      if( !SCIPisInfinity(scip, consdata->rhs) &&
-         ((consdata->vbdcoef > 0.0 && SCIPisFeasLE(scip, xub + consdata->vbdcoef * yub, consdata->rhs))
-            || (consdata->vbdcoef < 0.0 && SCIPisFeasLE(scip, xub + consdata->vbdcoef * ylb, consdata->rhs))) )
+      if( !SCIPisInfinity(scip, -consdata->lhs) )
       {
-         SCIPdebugMsg(scip, "right hand side of variable bound constraint <%s> is redundant\n", SCIPconsGetName(cons));
+         QUAD_ASSIGN(activity, constant);
 
-         SCIP_CALL( chgRhs(scip, cons, SCIPinfinity(scip)) );
-         ++(*nchgsides);
+         for( i = 0; i < nvars; ++i )
+         {
+            assert(scalars[i] != 0.0);
+            if( scalars[i] > 0.0 )
+            {
+               bound = SCIPvarGetLbLocal(vars[i]);
+
+               if( SCIPisInfinity(scip, -bound) )
+               {
+                  islhsredundant = FALSE;
+                  break;
+               }
+            }
+            else
+            {
+               bound = SCIPvarGetUbLocal(vars[i]);
+
+               if( SCIPisInfinity(scip, bound) )
+               {
+                  islhsredundant = FALSE;
+                  break;
+               }
+            }
+
+            SCIPquadprecSumQD(activity, activity, scalars[i] * bound);
+         }
+
+         if( islhsredundant && SCIPisLT(scip, QUAD_TO_DBL(activity), consdata->lhs) )
+            islhsredundant = FALSE;
       }
-   }
-   /* check varbound constraint for redundancy */
-   if( !(*cutoff) && (SCIPisInfinity(scip, -consdata->lhs)
-         || (consdata->vbdcoef > 0.0 && SCIPisFeasGE(scip, xlb + consdata->vbdcoef * ylb, consdata->lhs))
-         || (consdata->vbdcoef < 0.0 && SCIPisFeasGE(scip, xlb + consdata->vbdcoef * yub, consdata->lhs)))
-      && (SCIPisInfinity(scip, consdata->rhs)
-         || (consdata->vbdcoef > 0.0 && SCIPisFeasLE(scip, xub + consdata->vbdcoef * yub, consdata->rhs))
-         || (consdata->vbdcoef < 0.0 && SCIPisFeasLE(scip, xub + consdata->vbdcoef * ylb, consdata->rhs))) )
-   {
-      SCIPdebugMsg(scip, "variable bound constraint <%s> is redundant: <%s>[%.15g,%.15g], <%s>[%.15g,%.15g]\n",
-         SCIPconsGetName(cons),
-         SCIPvarGetName(consdata->var), SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var),
-         SCIPvarGetName(consdata->vbdvar), SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar));
-      SCIP_CALL( SCIPdelConsLocal(scip, cons) );
 
-      /* this did not seem to help but should be tested again, there might also still be a bug in there */
+      if( !SCIPisInfinity(scip, consdata->rhs) )
+      {
+         QUAD_ASSIGN(activity, constant);
+
+         for( i = 0; i < nvars; ++i )
+         {
+            assert(scalars[i] != 0.0);
+            if( scalars[i] > 0.0 )
+            {
+               bound = SCIPvarGetUbLocal(vars[i]);
+
+               if( SCIPisInfinity(scip, bound) )
+               {
+                  isrhsredundant = FALSE;
+                  break;
+               }
+            }
+            else
+            {
+               bound = SCIPvarGetLbLocal(vars[i]);
+
+               if( SCIPisInfinity(scip, -bound) )
+               {
+                  isrhsredundant = FALSE;
+                  break;
+               }
+            }
+
+            SCIPquadprecSumQD(activity, activity, scalars[i] * bound);
+         }
+
+         if( isrhsredundant && SCIPisGT(scip, QUAD_TO_DBL(activity), consdata->rhs) )
+            isrhsredundant = FALSE;
+      }
+
+      SCIPfreeBufferArray(scip, &scalars);
+      SCIPfreeBufferArray(scip, &vars);
+
+      /* check varbound constraint for redundancy */
+      if( islhsredundant && isrhsredundant )
+      {
+         SCIPdebugMsg(scip, "variable bound constraint <%s> is redundant: sides=[%.15g,%.15g]\n",
+            SCIPconsGetName(cons), consdata->lhs, consdata->rhs);
+
+         /* remove the constraint locally unless it has become empty, in which case it is removed globally */
+         if( nvars > 0 )
+            SCIP_CALL( SCIPdelConsLocal(scip, cons) );
+         else
+            SCIP_CALL( SCIPdelCons(scip, cons) );
+
+         /* this did not seem to help but should be tested again, there might also still be a bug in there */
 #ifdef SCIP_DISABLED_CODE
-      /* local duality fixing of variables in the constraint */
-      if( !SCIPisNegative(scip, SCIPvarGetObj(consdata->vbdvar))
-         && SCIPvarGetNLocksDownType(consdata->vbdvar, SCIP_LOCKTYPE_MODEL) == 1
-         && !SCIPisInfinity(scip, -SCIPvarGetLbLocal(consdata->vbdvar))
-         && SCIPisFeasLT(scip, SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar))
-         && ((consdata->vbdcoef > 0.0 && !SCIPisInfinity(scip, -consdata->lhs))
-            || (consdata->vbdcoef < 0.0 && !SCIPisInfinity(scip, consdata->rhs))) )
-      {
-         SCIPdebugMsg(scip, " --> fixing <%s>[%.15g,%.15g] to %.15g\n", SCIPvarGetName(consdata->vbdvar),
-            SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar), SCIPvarGetLbLocal(consdata->vbdvar));
-         SCIP_CALL( SCIPchgVarUb(scip, consdata->vbdvar, SCIPvarGetLbLocal(consdata->vbdvar)) );
-      }
-      else if( !SCIPisPositive(scip, SCIPvarGetObj(consdata->vbdvar))
-         && SCIPvarGetNLocksUpType(consdata->vbdvar, SCIP_LOCKTYPE_MODEL) == 1
-         && !SCIPisInfinity(scip, SCIPvarGetUbLocal(consdata->vbdvar))
-         && SCIPisFeasLT(scip, SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar))
-         && ((consdata->vbdcoef < 0.0 && !SCIPisInfinity(scip, -consdata->lhs))
-            || (consdata->vbdcoef > 0.0 && !SCIPisInfinity(scip, consdata->rhs))) )
-      {
-         SCIPdebugMsg(scip, " --> fixing <%s>[%.15g,%.15g] to %.15g\n", SCIPvarGetName(consdata->vbdvar),
-            SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar));
-         SCIP_CALL( SCIPchgVarLb(scip, consdata->vbdvar, SCIPvarGetUbLocal(consdata->vbdvar)) );
-      }
-      if( !SCIPisNegative(scip, SCIPvarGetObj(consdata->var))
-         && SCIPvarGetNLocksDownType(consdata->var, SCIP_LOCKTYPE_MODEL) == 1
-         && !SCIPisInfinity(scip, -SCIPvarGetLbLocal(consdata->var))
-         && SCIPisFeasLT(scip, SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var))
-         && !SCIPisInfinity(scip, -consdata->lhs) )
-      {
-         SCIPdebugMsg(scip, " --> fixing <%s>[%.15g,%.15g] to %.15g\n", SCIPvarGetName(consdata->var),
-            SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var), SCIPvarGetLbLocal(consdata->var));
-         SCIP_CALL( SCIPchgVarUb(scip, consdata->var, SCIPvarGetLbLocal(consdata->var)) );
-      }
-      else if( !SCIPisPositive(scip, SCIPvarGetObj(consdata->var))
-         && SCIPvarGetNLocksUpType(consdata->var, SCIP_LOCKTYPE_MODEL) == 1
-         && !SCIPisInfinity(scip, SCIPvarGetUbLocal(consdata->var))
-         && SCIPisFeasLT(scip, SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var))
-         && !SCIPisInfinity(scip, consdata->rhs) )
-      {
-         SCIPdebugMsg(scip, " --> fixing <%s>[%.15g,%.15g] to %.15g\n", SCIPvarGetName(consdata->var),
-            SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var));
-         SCIP_CALL( SCIPchgVarLb(scip, consdata->var, SCIPvarGetUbLocal(consdata->var)) );
-      }
+         /* local duality fixing of variables in the constraint */
+         if( !SCIPisNegative(scip, SCIPvarGetObj(consdata->vbdvar))
+            && SCIPvarGetNLocksDownType(consdata->vbdvar, SCIP_LOCKTYPE_MODEL) == 1
+            && !SCIPisInfinity(scip, -SCIPvarGetLbLocal(consdata->vbdvar))
+            && SCIPisFeasLT(scip, SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar))
+            && ((consdata->vbdcoef > 0.0 && !SCIPisInfinity(scip, -consdata->lhs))
+               || (consdata->vbdcoef < 0.0 && !SCIPisInfinity(scip, consdata->rhs))) )
+         {
+            SCIPdebugMsg(scip, " --> fixing <%s>[%.15g,%.15g] to %.15g\n", SCIPvarGetName(consdata->vbdvar),
+               SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar), SCIPvarGetLbLocal(consdata->vbdvar));
+            SCIP_CALL( SCIPchgVarUb(scip, consdata->vbdvar, SCIPvarGetLbLocal(consdata->vbdvar)) );
+         }
+         else if( !SCIPisPositive(scip, SCIPvarGetObj(consdata->vbdvar))
+            && SCIPvarGetNLocksUpType(consdata->vbdvar, SCIP_LOCKTYPE_MODEL) == 1
+            && !SCIPisInfinity(scip, SCIPvarGetUbLocal(consdata->vbdvar))
+            && SCIPisFeasLT(scip, SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar))
+            && ((consdata->vbdcoef < 0.0 && !SCIPisInfinity(scip, -consdata->lhs))
+               || (consdata->vbdcoef > 0.0 && !SCIPisInfinity(scip, consdata->rhs))) )
+         {
+            SCIPdebugMsg(scip, " --> fixing <%s>[%.15g,%.15g] to %.15g\n", SCIPvarGetName(consdata->vbdvar),
+               SCIPvarGetLbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar), SCIPvarGetUbLocal(consdata->vbdvar));
+            SCIP_CALL( SCIPchgVarLb(scip, consdata->vbdvar, SCIPvarGetUbLocal(consdata->vbdvar)) );
+         }
+         if( !SCIPisNegative(scip, SCIPvarGetObj(consdata->var))
+            && SCIPvarGetNLocksDownType(consdata->var, SCIP_LOCKTYPE_MODEL) == 1
+            && !SCIPisInfinity(scip, -SCIPvarGetLbLocal(consdata->var))
+            && SCIPisFeasLT(scip, SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var))
+            && !SCIPisInfinity(scip, -consdata->lhs) )
+         {
+            SCIPdebugMsg(scip, " --> fixing <%s>[%.15g,%.15g] to %.15g\n", SCIPvarGetName(consdata->var),
+               SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var), SCIPvarGetLbLocal(consdata->var));
+            SCIP_CALL( SCIPchgVarUb(scip, consdata->var, SCIPvarGetLbLocal(consdata->var)) );
+         }
+         else if( !SCIPisPositive(scip, SCIPvarGetObj(consdata->var))
+            && SCIPvarGetNLocksUpType(consdata->var, SCIP_LOCKTYPE_MODEL) == 1
+            && !SCIPisInfinity(scip, SCIPvarGetUbLocal(consdata->var))
+            && SCIPisFeasLT(scip, SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var))
+            && !SCIPisInfinity(scip, consdata->rhs) )
+         {
+            SCIPdebugMsg(scip, " --> fixing <%s>[%.15g,%.15g] to %.15g\n", SCIPvarGetName(consdata->var),
+               SCIPvarGetLbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var), SCIPvarGetUbLocal(consdata->var));
+            SCIP_CALL( SCIPchgVarLb(scip, consdata->var, SCIPvarGetUbLocal(consdata->var)) );
+         }
 #endif
-      if( ndelconss != NULL )
-         (*ndelconss)++;
+         if( ndelconss != NULL )
+            ++(*ndelconss);
+      }
+      else if( !SCIPinProbing(scip) && SCIPgetStage(scip) == SCIP_STAGE_PRESOLVING )
+      {
+         /* check left hand side for redundancy */
+         if( islhsredundant )
+         {
+            assert(!isrhsredundant);
+
+            if( !SCIPisInfinity(scip, -consdata->lhs) )
+            {
+               SCIPdebugMsg(scip, "left hand side of variable bound constraint <%s> is redundant\n", SCIPconsGetName(cons));
+
+               SCIP_CALL( chgLhs(scip, cons, -SCIPinfinity(scip)) );
+
+               if( nchgsides != NULL )
+                  ++(*nchgsides);
+            }
+         }
+         /* check right hand side for redundancy */
+         else if( isrhsredundant )
+         {
+            assert(!islhsredundant);
+
+            if( !SCIPisInfinity(scip, consdata->rhs) )
+            {
+               SCIPdebugMsg(scip, "right hand side of variable bound constraint <%s> is redundant\n", SCIPconsGetName(cons));
+
+               SCIP_CALL( chgRhs(scip, cons, SCIPinfinity(scip)) );
+
+               if( nchgsides != NULL )
+                  ++(*nchgsides);
+            }
+         }
+      }
    }
 
    SCIP_CALL( SCIPunmarkConsPropagate(scip, cons) );
@@ -1901,7 +2016,7 @@ SCIP_RETCODE propagateCons(
    return SCIP_OKAY;
 }
 
-/* check whether one constraints side is redundant to another constraints side by calculating extreme values for
+/* check whether one constraint side is redundant to another constraint side by calculating extreme values for
  * variables
  */
 static
@@ -1942,7 +2057,6 @@ void checkRedundancySide(
    SCIP_Real valuey2;
    SCIP_Bool* redundant0;
    SCIP_Bool* redundant1;
-   SCIP_Real eps = SCIPepsilon(scip);
 
    assert(scip != NULL);
    assert(var != NULL);
@@ -1950,9 +2064,10 @@ void checkRedundancySide(
    assert(sideequal != NULL);
    assert(cons0sidered != NULL);
    assert(cons1sidered != NULL);
+   assert(coef0 * coef1 > 0.0);
 
-   *cons0sidered = SCIPisInfinity(scip, REALABS(side0));
-   *cons1sidered = SCIPisInfinity(scip, REALABS(side1));
+   *cons0sidered = SCIPisInfinity(scip, islhs ? -side0 : side0);
+   *cons1sidered = SCIPisInfinity(scip, islhs ? -side1 : side1);
    *sideequal = FALSE;
 
    if( islhs )
@@ -1967,37 +2082,104 @@ void checkRedundancySide(
    }
 
    lbvar = SCIPvarGetLbGlobal(var);
+   assert(!SCIPisInfinity(scip, lbvar));
    ubvar = SCIPvarGetUbGlobal(var);
+   assert(!SCIPisInfinity(scip, -ubvar));
    lbvbdvar = SCIPvarGetLbGlobal(vbdvar);
+   assert(!SCIPisInfinity(scip, lbvbdvar));
    ubvbdvar = SCIPvarGetUbGlobal(vbdvar);
+   assert(!SCIPisInfinity(scip, -ubvbdvar));
 
-   /* if both constraint have this side */
+   /* if both constraints have this side */
    if( !*redundant0 && !*redundant1 )
    {
       /* calculate extreme values, which are reached by setting the other variable to their lower/upper bound */
-      boundxlb1 = side0 - lbvbdvar*coef0;
-      boundxlb2 = side1 - lbvbdvar*coef1;
-      boundylb1 = (side0 - lbvar)/coef0;
-      boundylb2 = (side1 - lbvar)/coef1;
-
-      boundxub1 = side0 - ubvbdvar*coef0;
-      boundxub2 = side1 - ubvbdvar*coef1;
-      boundyub1 = (side0 - ubvar)/coef0;
-      boundyub2 = (side1 - ubvar)/coef1;
-
-      if( islhs )
+      if( SCIPisInfinity(scip, -lbvbdvar) )
       {
-	 boundvaluex1 = MAX(boundxlb1, boundxlb2);
-	 boundvaluex2 = MAX(boundxub1, boundxub2);
+         if( coef0 > 0.0 )
+         {
+            boundxlb1 = SCIPinfinity(scip);
+            boundxlb2 = SCIPinfinity(scip);
+         }
+         else
+         {
+            boundxlb1 = -SCIPinfinity(scip);
+            boundxlb2 = -SCIPinfinity(scip);
+         }
       }
       else
       {
-	 boundvaluex1 = MIN(boundxlb1, boundxlb2);
-	 boundvaluex2 = MIN(boundxub1, boundxub2);
+         boundxlb1 = side0 - lbvbdvar * coef0;
+         boundxlb2 = side1 - lbvbdvar * coef1;
+      }
+      if( SCIPisInfinity(scip, -lbvar) )
+      {
+         if( coef0 > 0.0 )
+         {
+            boundylb1 = SCIPinfinity(scip);
+            boundylb2 = SCIPinfinity(scip);
+         }
+         else
+         {
+            boundylb1 = -SCIPinfinity(scip);
+            boundylb2 = -SCIPinfinity(scip);
+         }
+      }
+      else
+      {
+         boundylb1 = (side0 - lbvar) / coef0;
+         boundylb2 = (side1 - lbvar) / coef1;
+      }
+      if( SCIPisInfinity(scip, ubvbdvar) )
+      {
+         if( coef0 > 0.0 )
+         {
+            boundxub1 = -SCIPinfinity(scip);
+            boundxub2 = -SCIPinfinity(scip);
+         }
+         else
+         {
+            boundxub1 = SCIPinfinity(scip);
+            boundxub2 = SCIPinfinity(scip);
+         }
+      }
+      else
+      {
+         boundxub1 = side0 - ubvbdvar * coef0;
+         boundxub2 = side1 - ubvbdvar * coef1;
+      }
+      if( SCIPisInfinity(scip, ubvar) )
+      {
+         if( coef0 > 0.0 )
+         {
+            boundyub1 = -SCIPinfinity(scip);
+            boundyub2 = -SCIPinfinity(scip);
+         }
+         else
+         {
+            boundyub1 = SCIPinfinity(scip);
+            boundyub2 = SCIPinfinity(scip);
+         }
+      }
+      else
+      {
+         boundyub1 = (side0 - ubvar) / coef0;
+         boundyub2 = (side1 - ubvar) / coef1;
+      }
+
+      if( islhs )
+      {
+         boundvaluex1 = MAX(boundxlb1, boundxlb2);
+         boundvaluex2 = MAX(boundxub1, boundxub2);
+      }
+      else
+      {
+         boundvaluex1 = MIN(boundxlb1, boundxlb2);
+         boundvaluex2 = MIN(boundxub1, boundxub2);
       }
 
       /* calculate important values for variables */
-      if( SCIPisPositive(scip, coef0) )
+      if( coef0 > 0.0 )
       {
          valuex1 = MIN(boundvaluex1, ubvar);
          valuex1 = MAX(valuex1, lbvar);
@@ -2005,12 +2187,10 @@ void checkRedundancySide(
          valuex2 = MIN(valuex2, ubvar);
 
          /* if variable is of integral type make values integral too */
-         if( SCIPvarGetType(var) < SCIP_VARTYPE_CONTINUOUS )
+         if( SCIPvarIsIntegral(var) )
          {
-            if( !SCIPisFeasIntegral(scip, valuex1) )
-               valuex1 = SCIPfeasFloor(scip, valuex1);
-            if( !SCIPisFeasIntegral(scip, valuex2) )
-               valuex2 = SCIPfeasCeil(scip, valuex2);
+            valuex1 = SCIPfeasFloor(scip, valuex1);
+            valuex2 = SCIPfeasCeil(scip, valuex2);
          }
       }
       else
@@ -2021,23 +2201,45 @@ void checkRedundancySide(
          valuex2 = MAX(valuex2, lbvar);
 
          /* if variable is of integral type make values integral too */
-         if( SCIPvarGetType(var) < SCIP_VARTYPE_CONTINUOUS )
+         if( SCIPvarIsIntegral(var) )
          {
-            if( !SCIPisFeasIntegral(scip, valuex1) )
-               valuex1 = SCIPfeasCeil(scip, valuex1);
-            if( !SCIPisFeasIntegral(scip, valuex2) )
-               valuex2 = SCIPfeasFloor(scip, valuex2);
+            valuex1 = SCIPfeasCeil(scip, valuex1);
+            valuex2 = SCIPfeasFloor(scip, valuex2);
          }
       }
 
       /* calculate resulting values of variable y by setting x to valuex1 */
-      valuey1 = (side0 - valuex1)/coef0;
-      valuey2 = (side1 - valuex1)/coef1;
+      if( SCIPisInfinity(scip, ABS(valuex1)) )
+      {
+         /* only consider sides if coefficients are equal */
+         if( SCIPisEQ(scip, coef0, coef1) )
+         {
+            valuey1 = side0 / coef0;
+            valuey2 = side1 / coef1;
+         }
+         /* only consider original coefficients if otherwise x approaches plus infinity */
+         else if( valuex1 > 0.0 )
+         {
+            valuey1 = coef0;
+            valuey2 = coef1;
+         }
+         /* only consider swapped coefficients if otherwise x approaches minus infinity */
+         else
+         {
+            valuey1 = coef1;
+            valuey2 = coef0;
+         }
+      }
+      else
+      {
+         valuey1 = (side0 - valuex1) / coef0;
+         valuey2 = (side1 - valuex1) / coef1;
+      }
 
       /* determine redundancy of one constraints side */
-      if( valuey1 - valuey2 <= eps )
+      if( SCIPisEQ(scip, valuey1, valuey2) )
          *sideequal = TRUE;
-      else if( SCIPisPositive(scip, coef0) )
+      else if( coef0 > 0.0 )
       {
          if( valuey1 < valuey2 )
             *redundant1 = TRUE;
@@ -2053,159 +2255,240 @@ void checkRedundancySide(
       }
 
       /* calculate resulting values of variable y by setting x to valuex2 */
-      valuey1 = (side0 - valuex2)/coef0;
-      valuey2 = (side1 - valuex2)/coef1;
-
-      /* determine redundancy of one constraints side by checking for the first valuex2 */
-      if( SCIPisPositive(scip, coef0) )
+      if( SCIPisInfinity(scip, ABS(valuex2)) )
       {
-         /* if both constraints are weaker than the other on one value, we have no redundancy */
-         if( (*redundant1 && valuey1 > valuey2) || (*redundant0 && valuey1 < valuey2) )
+         /* only consider sides if coefficients are equal */
+         if( SCIPisEQ(scip, coef0, coef1) )
          {
-            *sideequal = FALSE;
-            *redundant0 = FALSE;
-            *redundant1 = FALSE;
-            return;
+            valuey1 = side0 / coef0;
+            valuey2 = side1 / coef1;
          }
-         else if( *sideequal )
+         /* only consider original coefficients if otherwise x approaches plus infinity */
+         else if( valuex2 > 0.0 )
          {
-            if( valuey1 + eps < valuey2 )
-            {
-               *sideequal = FALSE;
-               *redundant1 = TRUE;
-            }
-            else if( valuey1 + eps > valuey2 )
-            {
-               *sideequal = FALSE;
-               *redundant0 = TRUE;
-            }
+            valuey1 = coef0;
+            valuey2 = coef1;
+         }
+         /* only consider swapped coefficients if otherwise x approaches minus infinity */
+         else
+         {
+            valuey1 = coef1;
+            valuey2 = coef0;
          }
       }
       else
       {
-         /* if both constraints are weaker than the other one on one value, we have no redundancy */
-         if( (*redundant1 && valuey1 < valuey2) || (*redundant0 && valuey1 > valuey2) )
+         valuey1 = (side0 - valuex2) / coef0;
+         valuey2 = (side1 - valuex2) / coef1;
+      }
+
+      /* determine redundancy of one constraints side by checking for the first valuex2 */
+      if( coef0 > 0.0 )
+      {
+         /* if both constraints are equal on one value, only consider the other value */
+         if( *sideequal )
          {
-            *sideequal = FALSE;
-            *redundant0 = FALSE;
-            *redundant1 = FALSE;
-            return;
-         }
-         else if( *sideequal )
-         {
-            if( valuey1 + eps < valuey2 )
-            {
-               *sideequal = FALSE;
-               *redundant0 = TRUE;
-            }
-            else if( valuey1 + eps > valuey2 )
+            assert(!(*redundant0));
+            assert(!(*redundant1));
+
+            if( SCIPisLT(scip, valuey1, valuey2) )
             {
                *sideequal = FALSE;
                *redundant1 = TRUE;
             }
+            else if( SCIPisGT(scip, valuey1, valuey2) )
+            {
+               *sideequal = FALSE;
+               *redundant0 = TRUE;
+            }
+         }
+         /* if both constraints are weaker than the other on one value, we have no redundancy */
+         else if( ( *redundant1 && SCIPisGT(scip, valuey1, valuey2) )
+            || ( *redundant0 && SCIPisLT(scip, valuey1, valuey2) ) )
+         {
+            *redundant0 = FALSE;
+            *redundant1 = FALSE;
+            return;
+         }
+      }
+      else
+      {
+         /* if both constraints are equal on one value, only consider the other value */
+         if( *sideequal )
+         {
+            assert(!(*redundant0));
+            assert(!(*redundant1));
+
+            if( SCIPisLT(scip, valuey1, valuey2) )
+            {
+               *sideequal = FALSE;
+               *redundant0 = TRUE;
+            }
+            else if( SCIPisGT(scip, valuey1, valuey2) )
+            {
+               *sideequal = FALSE;
+               *redundant1 = TRUE;
+            }
+         }
+         /* if both constraints are weaker than the other one on one value, we have no redundancy */
+         else if( ( *redundant0 && SCIPisGT(scip, valuey1, valuey2) )
+            || ( *redundant1 && SCIPisLT(scip, valuey1, valuey2) ) )
+         {
+            *redundant0 = FALSE;
+            *redundant1 = FALSE;
+            return;
          }
       }
       assert(*sideequal || *redundant0 || *redundant1);
 
       /* calculate feasibility domain values for variable y concerning these both constraints */
-      if( SCIPisPositive(scip, coef0) )
+      if( coef0 > 0.0 )
       {
-	 if( islhs )
-	 {
-	    boundvaluey1 = MAX(boundylb1, boundylb2);
-	    boundvaluey2 = MAX(boundyub1, boundyub2);
-	 }
-	 else
-	 {
-	    boundvaluey1 = MIN(boundylb1, boundylb2);
-	    boundvaluey2 = MIN(boundyub1, boundyub2);
-	 }
+         if( islhs )
+         {
+            boundvaluey1 = MAX(boundylb1, boundylb2);
+            boundvaluey2 = MAX(boundyub1, boundyub2);
+         }
+         else
+         {
+            boundvaluey1 = MIN(boundylb1, boundylb2);
+            boundvaluey2 = MIN(boundyub1, boundyub2);
+         }
 
          valuey1 = MIN(boundvaluey1, ubvbdvar);
          valuey1 = MAX(valuey1, lbvbdvar);
          valuey2 = MAX(boundvaluey2, lbvbdvar);
          valuey2 = MIN(valuey2, ubvbdvar);
 
-         if( !SCIPisFeasIntegral(scip, valuey1) )
-            valuey1 = SCIPfeasFloor(scip, valuey1);
-         if( !SCIPisFeasIntegral(scip, valuey2) )
-            valuey2 = SCIPfeasCeil(scip, valuey2);
+         valuey1 = SCIPfeasFloor(scip, valuey1);
+         valuey2 = SCIPfeasCeil(scip, valuey2);
       }
       else
       {
-	 if( islhs )
-	 {
-	    boundvaluey1 = MIN(boundylb1, boundylb2);
-	    boundvaluey2 = MIN(boundyub1, boundyub2);
-	 }
-	 else
-	 {
-	    boundvaluey1 = MAX(boundylb1, boundylb2);
-	    boundvaluey2 = MAX(boundyub1, boundyub2);
-	 }
+         if( islhs )
+         {
+            boundvaluey1 = MIN(boundylb1, boundylb2);
+            boundvaluey2 = MIN(boundyub1, boundyub2);
+         }
+         else
+         {
+            boundvaluey1 = MAX(boundylb1, boundylb2);
+            boundvaluey2 = MAX(boundyub1, boundyub2);
+         }
 
          valuey1 = MAX(boundvaluey1, lbvbdvar);
          valuey1 = MIN(valuey1, ubvbdvar);
          valuey2 = MIN(boundvaluey2, ubvbdvar);
          valuey2 = MAX(valuey2, lbvbdvar);
 
-         /* if variable is of integral type make values integral too */
-         if( !SCIPisFeasIntegral(scip, valuey1) )
-            valuey1 = SCIPfeasCeil(scip, valuey1);
-         if( !SCIPisFeasIntegral(scip, valuey2) )
-            valuey2 = SCIPfeasFloor(scip, valuey2);
+         valuey1 = SCIPfeasCeil(scip, valuey1);
+         valuey2 = SCIPfeasFloor(scip, valuey2);
       }
 
       /* calculate resulting values of variable x by setting y to valuey1 */
-      valuex1 = side0 - valuey1*coef0;
-      valuex2 = side1 - valuey1*coef1;
+      if( SCIPisInfinity(scip, ABS(valuey1)) )
+      {
+         /* only consider sides if coefficients are equal */
+         if( SCIPisEQ(scip, coef0, coef1) )
+         {
+            valuex1 = side0;
+            valuex2 = side1;
+         }
+         /* only consider swapped coefficients if otherwise y approaches plus infinity */
+         else if( valuey1 > 0.0 )
+         {
+            valuex1 = coef1;
+            valuex2 = coef0;
+         }
+         /* only consider original coefficients if otherwise y approaches minus infinity */
+         else
+         {
+            valuex1 = coef0;
+            valuex2 = coef1;
+         }
+      }
+      else
+      {
+         valuex1 = side0 - valuey1 * coef0;
+         valuex2 = side1 - valuey1 * coef1;
+      }
 
       /* determine redundancy of one constraints side by checking for the first valuey1 */
-      if( (*redundant1 && valuex1 > valuex2) || (*redundant0 && valuex1 < valuex2) )
-      {
-         *sideequal = FALSE;
-         *redundant0 = FALSE;
-         *redundant1 = FALSE;
-         return;
-      }
       if( *sideequal )
       {
-         if( valuex1 + eps < valuex2 )
+         assert(!(*redundant0));
+         assert(!(*redundant1));
+
+         if( SCIPisLT(scip, valuex1, valuex2) )
          {
             *sideequal = FALSE;
             *redundant1 = TRUE;
          }
-         else if( valuex1 + eps > valuex2 )
+         else if( SCIPisGT(scip, valuex1, valuex2) )
          {
             *sideequal = FALSE;
             *redundant0 = TRUE;
          }
+      }
+      else if( ( *redundant1 && SCIPisGT(scip, valuex1, valuex2) )
+         || ( *redundant0 && SCIPisLT(scip, valuex1, valuex2) ) )
+      {
+         *redundant0 = FALSE;
+         *redundant1 = FALSE;
+         return;
       }
 
       /* calculate resulting values of variable x by setting y to valuey2 */
-      valuex1 = side0 - valuey2*coef0;
-      valuex2 = side1 - valuey2*coef1;
-
-      /* determine redundancy of one constraints side by checking for the first valuey1 */
-      if( (*redundant1 && valuex1 > valuex2) || (*redundant0 && valuex1 < valuex2) )
+      if( SCIPisInfinity(scip, ABS(valuey2)) )
       {
-         *sideequal = FALSE;
-         *redundant0 = FALSE;
-         *redundant1 = FALSE;
-         return;
+         /* only consider sides if coefficients are equal */
+         if( SCIPisEQ(scip, coef0, coef1) )
+         {
+            valuex1 = side0;
+            valuex2 = side1;
+         }
+         /* only consider swapped coefficients if otherwise y approaches plus infinity */
+         else if( valuey2 > 0.0 )
+         {
+            valuex1 = coef1;
+            valuex2 = coef0;
+         }
+         /* only consider original coefficients if otherwise y approaches minus infinity */
+         else
+         {
+            valuex1 = coef0;
+            valuex2 = coef1;
+         }
       }
+      else
+      {
+         valuex1 = side0 - valuey2 * coef0;
+         valuex2 = side1 - valuey2 * coef1;
+      }
+
+      /* determine redundancy of one constraints side by checking for the second valuey2 */
       if( *sideequal )
       {
-         if( valuex1 + eps < valuex2 )
+         assert(!(*redundant0));
+         assert(!(*redundant1));
+
+         if( SCIPisLT(scip, valuex1, valuex2) )
          {
             *sideequal = FALSE;
             *redundant1 = TRUE;
          }
-         else if( valuex1 + eps > valuex2 )
+         else if( SCIPisGT(scip, valuex1, valuex2) )
          {
             *sideequal = FALSE;
             *redundant0 = TRUE;
          }
+      }
+      else if( ( *redundant1 && SCIPisGT(scip, valuex1, valuex2) )
+         || ( *redundant0 && SCIPisLT(scip, valuex1, valuex2) ) )
+      {
+         *redundant0 = FALSE;
+         *redundant1 = FALSE;
+         return;
       }
       assert(*redundant0 || *redundant1 || *sideequal);
    }
@@ -2370,6 +2653,12 @@ SCIP_RETCODE preprocessConstraintPairs(
                   {
                      newbnd = SCIPadjustedVarLb(scip, consdata0->var, bnd);
                      SCIP_CALL( SCIPtightenVarLb(scip, consdata0->var, newbnd, FALSE, cutoff, &tightened) );
+                     if ( *cutoff )
+                     {
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightening <%s> >= %.15g infeasible\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                           SCIPvarGetName(consdata0->var), newbnd);
+                        break;
+                     }
                      if ( tightened )
                      {
                         SCIPdebugMsg(scip, "<%s>, <%s> -> tightened lower bound: <%s> >= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
@@ -2381,9 +2670,15 @@ SCIP_RETCODE preprocessConstraintPairs(
                   {
                      newbnd = SCIPadjustedVarUb(scip, consdata0->var, bnd);
                      SCIP_CALL( SCIPtightenVarUb(scip, consdata0->var, newbnd, FALSE, cutoff, &tightened) );
+                     if ( *cutoff )
+                     {
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightening <%s> <= %.15g infeasible\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                           SCIPvarGetName(consdata0->var), newbnd);
+                        break;
+                     }
                      if ( tightened )
                      {
-                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightened upper bound: <%s> >= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightened upper bound: <%s> <= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
                            SCIPvarGetName(consdata0->var), SCIPvarGetUbGlobal(consdata0->var));
                         (*nchgbds)++;
                      }
@@ -2413,9 +2708,15 @@ SCIP_RETCODE preprocessConstraintPairs(
                   {
                      newbnd = SCIPadjustedVarUb(scip, consdata0->var, bnd);
                      SCIP_CALL( SCIPtightenVarUb(scip, consdata0->var, newbnd, FALSE, cutoff, &tightened) );
+                     if ( *cutoff )
+                     {
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightening <%s> <= %.15g infeasible\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                           SCIPvarGetName(consdata0->var), newbnd);
+                        break;
+                     }
                      if ( tightened )
                      {
-                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightened upper bound: <%s> >= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightened upper bound: <%s> <= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
                            SCIPvarGetName(consdata0->var), SCIPvarGetUbGlobal(consdata0->var));
                         (*nchgbds)++;
                      }
@@ -2424,6 +2725,12 @@ SCIP_RETCODE preprocessConstraintPairs(
                   {
                      newbnd = SCIPadjustedVarLb(scip, consdata0->var, bnd);
                      SCIP_CALL( SCIPtightenVarLb(scip, consdata0->var, newbnd, FALSE, cutoff, &tightened) );
+                     if ( *cutoff )
+                     {
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightening <%s> >= %.15g infeasible\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                           SCIPvarGetName(consdata0->var), newbnd);
+                        break;
+                     }
                      if ( tightened )
                      {
                         SCIPdebugMsg(scip, "<%s>, <%s> -> tightened lower bound: <%s> >= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
@@ -2456,6 +2763,12 @@ SCIP_RETCODE preprocessConstraintPairs(
                   {
                      newbnd = SCIPadjustedVarLb(scip, consdata1->var, bnd);
                      SCIP_CALL( SCIPtightenVarLb(scip, consdata1->var, newbnd, FALSE, cutoff, &tightened) );
+                     if ( *cutoff )
+                     {
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightening <%s> >= %.15g infeasible\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                           SCIPvarGetName(consdata1->var), newbnd);
+                        break;
+                     }
                      if ( tightened )
                      {
                         SCIPdebugMsg(scip, "<%s>, <%s> -> tightened lower bound: <%s> >= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
@@ -2467,9 +2780,15 @@ SCIP_RETCODE preprocessConstraintPairs(
                   {
                      newbnd = SCIPadjustedVarUb(scip, consdata1->var, bnd);
                      SCIP_CALL( SCIPtightenVarUb(scip, consdata1->var, newbnd, FALSE, cutoff, &tightened) );
+                     if ( *cutoff )
+                     {
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightening <%s> <= %.15g infeasible\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                           SCIPvarGetName(consdata1->var), newbnd);
+                        break;
+                     }
                      if ( tightened )
                      {
-                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightened upper bound: <%s> >= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightened upper bound: <%s> <= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
                            SCIPvarGetName(consdata1->var), SCIPvarGetUbGlobal(consdata1->var));
                         (*nchgbds)++;
                      }
@@ -2499,9 +2818,15 @@ SCIP_RETCODE preprocessConstraintPairs(
                   {
                      newbnd = SCIPadjustedVarUb(scip, consdata1->var, bnd);
                      SCIP_CALL( SCIPtightenVarUb(scip, consdata1->var, newbnd, FALSE, cutoff, &tightened) );
+                     if ( *cutoff )
+                     {
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightening <%s> <= %.15g infeasible\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                           SCIPvarGetName(consdata1->var), newbnd);
+                        break;
+                     }
                      if ( tightened )
                      {
-                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightened upper bound: <%s> >= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightened upper bound: <%s> <= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
                            SCIPvarGetName(consdata1->var), SCIPvarGetUbGlobal(consdata1->var));
                         (*nchgbds)++;
                      }
@@ -2510,6 +2835,12 @@ SCIP_RETCODE preprocessConstraintPairs(
                   {
                      newbnd = SCIPadjustedVarLb(scip, consdata1->var, bnd);
                      SCIP_CALL( SCIPtightenVarLb(scip, consdata1->var, newbnd, FALSE, cutoff, &tightened) );
+                     if ( *cutoff )
+                     {
+                        SCIPdebugMsg(scip, "<%s>, <%s> -> tightening <%s> >= %.15g infeasible\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
+                           SCIPvarGetName(consdata1->var), newbnd);
+                        break;
+                     }
                      if ( tightened )
                      {
                         SCIPdebugMsg(scip, "<%s>, <%s> -> tightened lower bound: <%s> >= %.15g\n", SCIPconsGetName(cons0), SCIPconsGetName(cons1),
@@ -2616,48 +2947,63 @@ SCIP_RETCODE preprocessConstraintPairs(
             /* if left hand side of cons0 is redundant set it to -infinity */
             else if( (lhsequal || cons0lhsred) && !SCIPisInfinity(scip, -lhs) )
             {
+               /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
+               SCIP_CALL( SCIPupdateConsFlags(scip, cons1, cons0) );
+
                lhs = -SCIPinfinity(scip);
 
-	       /* if right hand side of cons1 is redundant too, set it to infinity */
-	       if( cons1rhsred && !SCIPisInfinity(scip, consdata1->rhs) )
-	       {
-		  SCIP_CALL( chgRhs(scip, cons1, SCIPinfinity(scip)) );
-		  ++(*nchgsides);
+               /* if right hand side of cons1 is redundant too, set it to infinity */
+               if( cons1rhsred && !SCIPisInfinity(scip, consdata1->rhs) )
+               {
+                  /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
+                  SCIP_CALL( SCIPupdateConsFlags(scip, cons0, cons1) );
 
-		  SCIPdebugMsg(scip, "deleted rhs of constraint: ");
-		  SCIPdebugPrintCons(scip, cons1, NULL);
-		  SCIPdebugMsg(scip, "due to constraint: ");
-		  SCIPdebugPrintCons(scip, cons0, NULL);
-	       }
+                  SCIP_CALL( chgRhs(scip, cons1, SCIPinfinity(scip)) );
+                  ++(*nchgsides);
 
-               /* later on we cannot not want to delete cons1 */
+                  SCIPdebugMsg(scip, "deleted rhs of constraint: ");
+                  SCIPdebugPrintCons(scip, cons1, NULL);
+                  SCIPdebugMsg(scip, "due to constraint: ");
+                  SCIPdebugPrintCons(scip, cons0, NULL);
+               }
+
+               /* later on we do not want to delete cons1 */
                deletecons1 = FALSE;
             }
             /* if right hand side of cons0 is redundant set it to infinity */
             else if( (rhsequal || cons0rhsred) && !SCIPisInfinity(scip, rhs) )
             {
+               /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
+               SCIP_CALL( SCIPupdateConsFlags(scip, cons1, cons0) );
+
                rhs = SCIPinfinity(scip);
 
-	       /* if left hand side of cons1 is redundant too, set it to -infinity */
-	       if( cons1lhsred && !SCIPisInfinity(scip, -consdata1->lhs) )
-	       {
-		  SCIP_CALL( chgLhs(scip, cons1, -SCIPinfinity(scip)) );
-		  ++(*nchgsides);
+               /* if left hand side of cons1 is redundant too, set it to -infinity */
+               if( cons1lhsred && !SCIPisInfinity(scip, -consdata1->lhs) )
+               {
+                  /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
+                  SCIP_CALL( SCIPupdateConsFlags(scip, cons0, cons1) );
 
-		  SCIPdebugMsg(scip, "deleted lhs of constraint: ");
-		  SCIPdebugPrintCons(scip, cons1, NULL);
-		  SCIPdebugMsg(scip, "due to constraint: ");
-		  SCIPdebugPrintCons(scip, cons0, NULL);
-	       }
+                  SCIP_CALL( chgLhs(scip, cons1, -SCIPinfinity(scip)) );
+                  ++(*nchgsides);
 
-               /* later on we cannot not want to delete cons1 */
+                  SCIPdebugMsg(scip, "deleted lhs of constraint: ");
+                  SCIPdebugPrintCons(scip, cons1, NULL);
+                  SCIPdebugMsg(scip, "due to constraint: ");
+                  SCIPdebugPrintCons(scip, cons0, NULL);
+               }
+
+               /* later on we do not want to delete cons1 */
                deletecons1 = FALSE;
             }
             /* if left hand side of cons1 is redundant set it to -infinity */
             else if( cons1lhsred && !SCIPisInfinity(scip, -consdata1->lhs) )
             {
-	       SCIP_CALL( chgLhs(scip, cons1, -SCIPinfinity(scip)) );
-	       ++(*nchgsides);
+               /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
+               SCIP_CALL( SCIPupdateConsFlags(scip, cons0, cons1) );
+
+               SCIP_CALL( chgLhs(scip, cons1, -SCIPinfinity(scip)) );
+               ++(*nchgsides);
 
                SCIPdebugMsg(scip, "deleted lhs of constraint: ");
                SCIPdebugPrintCons(scip, cons1, NULL);
@@ -2669,8 +3015,11 @@ SCIP_RETCODE preprocessConstraintPairs(
             /* if right hand side of cons1 is redundant set it to infinity */
             else if( cons1rhsred && !SCIPisInfinity(scip, consdata1->rhs) )
             {
-	       SCIP_CALL( chgRhs(scip, cons1, SCIPinfinity(scip)) );
-	       ++(*nchgsides);
+               /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
+               SCIP_CALL( SCIPupdateConsFlags(scip, cons0, cons1) );
+
+               SCIP_CALL( chgRhs(scip, cons1, SCIPinfinity(scip)) );
+               ++(*nchgsides);
 
                SCIPdebugMsg(scip, "deleted rhs of constraint: ");
                SCIPdebugPrintCons(scip, cons1, NULL);
@@ -2709,7 +3058,6 @@ SCIP_RETCODE preprocessConstraintPairs(
          /* special case if new coefficient becomes zero, both constraints are redundant but we may tighten the bounds */
          if( SCIPisZero(scip, coef) )
          {
-            SCIP_Bool infeasible;
             SCIP_Bool tightened;
 
             SCIPdebugMsg(scip, "constraint: ");
@@ -2726,12 +3074,9 @@ SCIP_RETCODE preprocessConstraintPairs(
              *
              * @note we need to force the bound change since we are deleting the constraint afterwards
              */
-            SCIP_CALL( SCIPtightenVarUb(scip, consdata0->var, rhs, TRUE, &infeasible, &tightened) );
-            if( infeasible )
-            {
-               *cutoff = TRUE;
+            SCIP_CALL( SCIPtightenVarUb(scip, consdata0->var, rhs, TRUE, cutoff, &tightened) );
+            if( *cutoff )
                break;
-            }
             if( tightened )
                ++(*nchgbds);
 
@@ -2739,12 +3084,9 @@ SCIP_RETCODE preprocessConstraintPairs(
              *
              * @note we need to force the bound change since we are deleting the constraint afterwards
              */
-            SCIP_CALL( SCIPtightenVarLb(scip, consdata0->var, lhs, TRUE, &infeasible, &tightened) );
-            if( infeasible )
-            {
-               *cutoff = TRUE;
+            SCIP_CALL( SCIPtightenVarLb(scip, consdata0->var, lhs, TRUE, cutoff, &tightened) );
+            if( *cutoff )
                break;
-            }
             if( tightened )
                ++(*nchgbds);
 
@@ -2769,7 +3111,7 @@ SCIP_RETCODE preprocessConstraintPairs(
             /* remove locks for variable with old coefficient and install locks for variable with new
              * coefficient
              */
-            if( SCIPisPositive(scip, consdata0->vbdcoef) )
+            if( consdata0->vbdcoef > 0.0 )
             {
                SCIP_CALL( SCIPunlockVarCons(scip, consdata0->vbdvar, cons0, !SCIPisInfinity(scip, -consdata0->lhs),
                      !SCIPisInfinity(scip, consdata0->rhs)) );
@@ -2792,11 +3134,11 @@ SCIP_RETCODE preprocessConstraintPairs(
 
             /* mark to add new varbound information */
             consdata0->varboundsadded = FALSE;
-	    consdata0->tightened = FALSE;
-	    consdata0->presolved = FALSE;
-	    consdata0->changed = FALSE;
+            consdata0->tightened = FALSE;
+            consdata0->presolved = FALSE;
+            consdata0->changed = FALSE;
 
-	    consdata0->vbdcoef = coef;
+            consdata0->vbdcoef = coef;
 
             SCIP_CALL( SCIPmarkConsPropagate(scip, cons0) );
          }
@@ -2804,28 +3146,28 @@ SCIP_RETCODE preprocessConstraintPairs(
          /* update lhs and rhs of cons0 */
          if( !SCIPisEQ(scip, consdata0->lhs, lhs) )
          {
-	    SCIP_CALL( chgLhs(scip, cons0, lhs) );
-	    ++(*nchgsides);
-	 }
+            SCIP_CALL( chgLhs(scip, cons0, lhs) );
+            ++(*nchgsides);
+         }
          if( !SCIPisEQ(scip, consdata0->rhs, rhs) )
          {
-	    SCIP_CALL( chgRhs(scip, cons0, rhs) );
-	    ++(*nchgsides);
-	 }
-
-         /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
-         SCIP_CALL( SCIPupdateConsFlags(scip, cons0, cons1) );
+            SCIP_CALL( chgRhs(scip, cons0, rhs) );
+            ++(*nchgsides);
+         }
 
          SCIPdebugMsg(scip, "lead to new constraint: ");
          SCIPdebugPrintCons(scip, cons0, NULL);
 
-	 /* if cons1 is still marked for deletion, delete it */
+         /* if cons1 is still marked for deletion, delete it */
          if( deletecons1 )
          {
-	    /* delete cons1 */
-	    SCIP_CALL( SCIPdelCons(scip, cons1) );
-	    ++(*ndelconss);
-	 }
+            /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
+            SCIP_CALL( SCIPupdateConsFlags(scip, cons0, cons1) );
+
+            /* delete cons1 */
+            SCIP_CALL( SCIPdelCons(scip, cons1) );
+            ++(*ndelconss);
+         }
 
          assert(SCIPconsIsActive(cons0));
       }
@@ -2873,13 +3215,12 @@ void prettifyConss(
       /* @note: we allow that the variable type of the bounded variable can be smaller than the variable type of the
        *        bounding variable
        */
-      if( (SCIPvarGetType(consdata->var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(consdata->var) == SCIP_VARTYPE_INTEGER
-	    || SCIPvarGetType(consdata->var) == SCIP_VARTYPE_IMPLINT)
-	 && (SCIPvarGetType(consdata->vbdvar) == SCIP_VARTYPE_INTEGER || SCIPvarGetType(consdata->vbdvar) == SCIP_VARTYPE_IMPLINT)
-	 && SCIPisLT(scip, REALABS(consdata->vbdcoef), 1.0) )
+      if( SCIPvarIsIntegral(consdata->var) && SCIPvarIsIntegral(consdata->vbdvar)
+         && SCIPvarGetType(consdata->vbdvar) != SCIP_VARTYPE_BINARY
+         && SCIPisLT(scip, REALABS(consdata->vbdcoef), 1.0) )
       {
          SCIP_Real epsilon;
-         SCIP_Longint nominator;
+         SCIP_Longint numerator;
          SCIP_Longint denominator;
          SCIP_Longint maxmult;
          SCIP_Bool success;
@@ -2891,21 +3232,21 @@ void prettifyConss(
          epsilon = SCIPepsilon(scip) / (SCIP_Real)maxmult;
          epsilon *= 0.9;
 
-         success = SCIPrealToRational(consdata->vbdcoef, -epsilon, epsilon , maxmult, &nominator, &denominator);
+         success = SCIPrealToRational(consdata->vbdcoef, -epsilon, epsilon , maxmult, &numerator, &denominator);
 
          if( success )
          {
-            /* it is possible that the dominator is a multiple of the nominator */
-            if( SCIPisIntegral(scip, (SCIP_Real) denominator / (SCIP_Real) nominator) )
+            /* it is possible that the dominator is a multiple of the numerator */
+            if( SCIPisIntegral(scip, (SCIP_Real) denominator / (SCIP_Real) numerator) )
             {
-               denominator /= nominator;
-               nominator = 1;
+               denominator /= numerator;
+               numerator = 1;
             }
 
             success = success && (denominator <= maxmult);
 
-            /* scale the constraint denominator/nominator */
-            if( success && ABS(denominator) > 1 && nominator == 1 )
+            /* scale the constraint denominator/numerator */
+            if( success && ABS(denominator) > 1 && numerator == 1 )
             {
                SCIP_VAR* swapvar;
 
@@ -2945,7 +3286,7 @@ void prettifyConss(
                      tmp = consdata->lhs;
                      consdata->lhs = consdata->rhs * denominator;
                      consdata->rhs = tmp * denominator;
-		     consdata->tightened = FALSE;
+                     consdata->tightened = FALSE;
 
                      assert(!SCIPisInfinity(scip, consdata->lhs) && !SCIPisInfinity(scip, -consdata->lhs));
                      assert(SCIPisGE(scip, consdata->rhs, consdata->lhs) && !SCIPisInfinity(scip, consdata->rhs));
@@ -2987,7 +3328,7 @@ void prettifyConss(
 
                /* mark to add new varbound information */
                consdata->varboundsadded = FALSE;
-	       consdata->tightened = FALSE;
+               consdata->tightened = FALSE;
 
                /* print constraint after scaling */
                SCIPdebugMsg(scip, "transformed into:");
@@ -3012,11 +3353,12 @@ SCIP_RETCODE applyFixings(
 {
    SCIP_CONSDATA* consdata;
    SCIP_VAR* var;
+   SCIP_VAR* vbdvar;
    SCIP_Real varscalar;
    SCIP_Real varconstant;
-   SCIP_VAR* vbdvar;
    SCIP_Real vbdvarscalar;
    SCIP_Real vbdvarconstant;
+   SCIP_Real newbnd;
    SCIP_Bool varschanged;
    SCIP_Bool redundant;
 
@@ -3063,26 +3405,41 @@ SCIP_RETCODE applyFixings(
       {
          /* no variable is left: the constraint is redundant or infeasible */
          if( SCIPisFeasLT(scip, constant, consdata->lhs) || SCIPisFeasGT(scip, constant, consdata->rhs) )
+         {
             *cutoff = TRUE;
+            return SCIP_OKAY;
+         }
       }
       else if( scalar > 0.0 )
       {
-         if( !SCIPisInfinity(scip, -consdata->lhs) && !(*cutoff) )
+         if( !SCIPisInfinity(scip, -consdata->lhs) )
          {
             SCIP_Bool tightened;
 
-            SCIP_CALL( SCIPtightenVarLb(scip, var, (consdata->lhs - constant)/scalar, TRUE, cutoff, &tightened) );
+            newbnd = (consdata->lhs - constant) / scalar;
+            SCIP_CALL( SCIPtightenVarLb(scip, var, newbnd, TRUE, cutoff, &tightened) );
+            if( *cutoff )
+            {
+               SCIPdebugMsg(scip, " -> tightening <%s> >= %.15g infeasible\n", SCIPvarGetName(var), newbnd);
+               return SCIP_OKAY;
+            }
             if( tightened )
             {
                SCIPdebugMsg(scip, " -> tightened lower bound: <%s> >= %.15g\n", SCIPvarGetName(var), SCIPvarGetLbGlobal(var));
                (*nchgbds)++;
             }
          }
-         if( !SCIPisInfinity(scip, consdata->rhs) && !(*cutoff) )
+         if( !SCIPisInfinity(scip, consdata->rhs) )
          {
             SCIP_Bool tightened;
 
-            SCIP_CALL( SCIPtightenVarUb(scip, var, (consdata->rhs - constant)/scalar, TRUE, cutoff, &tightened) );
+            newbnd = (consdata->rhs - constant) / scalar;
+            SCIP_CALL( SCIPtightenVarUb(scip, var, newbnd, TRUE, cutoff, &tightened) );
+            if( *cutoff )
+            {
+               SCIPdebugMsg(scip, " -> tightening <%s> <= %.15g infeasible\n", SCIPvarGetName(var), newbnd);
+               return SCIP_OKAY;
+            }
             if( tightened )
             {
                SCIPdebugMsg(scip, " -> tightened upper bound: <%s> <= %.15g\n", SCIPvarGetName(var), SCIPvarGetUbGlobal(var));
@@ -3092,22 +3449,34 @@ SCIP_RETCODE applyFixings(
       }
       else
       {
-         if( !SCIPisInfinity(scip, -consdata->lhs) && !(*cutoff) )
+         if( !SCIPisInfinity(scip, -consdata->lhs) )
          {
             SCIP_Bool tightened;
 
-            SCIP_CALL( SCIPtightenVarUb(scip, var, (consdata->lhs - constant)/scalar, TRUE, cutoff, &tightened) );
+            newbnd = (consdata->lhs - constant) / scalar;
+            SCIP_CALL( SCIPtightenVarUb(scip, var, newbnd, TRUE, cutoff, &tightened) );
+            if( *cutoff )
+            {
+               SCIPdebugMsg(scip, " -> tightening <%s> <= %.15g infeasible\n", SCIPvarGetName(var), newbnd);
+               return SCIP_OKAY;
+            }
             if( tightened )
             {
                SCIPdebugMsg(scip, " -> tightened upper bound: <%s> <= %.15g\n", SCIPvarGetName(var), SCIPvarGetUbGlobal(var));
                (*nchgbds)++;
             }
          }
-         if( !SCIPisInfinity(scip, consdata->rhs) && !(*cutoff) )
+         if( !SCIPisInfinity(scip, consdata->rhs) )
          {
             SCIP_Bool tightened;
 
-            SCIP_CALL( SCIPtightenVarLb(scip, var, (consdata->rhs - constant)/scalar, TRUE, cutoff, &tightened) );
+            newbnd = (consdata->rhs - constant) / scalar;
+            SCIP_CALL( SCIPtightenVarLb(scip, var, newbnd, TRUE, cutoff, &tightened) );
+            if( *cutoff )
+            {
+               SCIPdebugMsg(scip, " -> tightening <%s> >= %.15g infeasible\n", SCIPvarGetName(var), newbnd);
+               return SCIP_OKAY;
+            }
             if( tightened )
             {
                SCIPdebugMsg(scip, " -> tightened lower bound: <%s> >= %.15g\n", SCIPvarGetName(var), SCIPvarGetLbGlobal(var));
@@ -3128,22 +3497,45 @@ SCIP_RETCODE applyFixings(
       /* apply aggregation on x */
       if( SCIPisZero(scip, varscalar) )
       {
-         SCIPdebugMsg(scip, "variable bound constraint <%s>: variable <%s> is fixed to %.15g\n",
-            SCIPconsGetName(cons), SCIPvarGetName(consdata->var), varconstant);
-
-         /* cannot change bounds on multi-aggregated variables */
-         if( SCIPvarGetStatus(vbdvar) != SCIP_VARSTATUS_MULTAGGR )
+         /* the variable being fixed or corresponding to an aggregation might lead to numerical difficulties */
+         if( SCIPisZero(scip, consdata->vbdcoef * vbdvarscalar) )
          {
+            SCIP_Real activity = varconstant + consdata->vbdcoef * vbdvarconstant;
+
+            SCIPdebugMsg(scip, "variable bound constraint <%s>: variable <%s> is fixed to %.15g\n",
+               SCIPconsGetName(cons), SCIPvarGetName(consdata->var), varconstant);
+
+            assert(SCIPisGE(scip, varconstant, SCIPvarGetLbGlobal(consdata->var)));
+            assert(SCIPisLE(scip, varconstant, SCIPvarGetUbGlobal(consdata->var)));
+            assert(SCIPisGE(scip, vbdvarconstant, SCIPvarGetLbGlobal(consdata->vbdvar)));
+            assert(SCIPisLE(scip, vbdvarconstant, SCIPvarGetUbGlobal(consdata->vbdvar)));
+
+            if( ( !SCIPisInfinity(scip, -consdata->lhs) && SCIPisFeasLT(scip, activity, consdata->lhs) )
+               || ( !SCIPisInfinity(scip, consdata->rhs) && SCIPisFeasGT(scip, activity, consdata->rhs) ) )
+               *cutoff = TRUE;
+
+            redundant = TRUE;
+         }
+         /* cannot change bounds on multi-aggregated variables */
+         else if( SCIPvarGetStatus(vbdvar) != SCIP_VARSTATUS_MULTAGGR )
+         {
+            assert( consdata->vbdcoef != 0.0 );
+            assert( vbdvarscalar != 0.0 );
+
             /* x is fixed to varconstant: update bounds of y and delete the variable bound constraint */
-            if( !SCIPisInfinity(scip, -consdata->lhs) && !(*cutoff) )
+            if( !(*cutoff) && !SCIPisInfinity(scip, -consdata->lhs) )
             {
                if( consdata->vbdcoef > 0.0 )
                {
                   SCIP_Bool tightened;
 
-                  SCIP_CALL( SCIPtightenVarLb(scip, consdata->vbdvar, (consdata->lhs - varconstant)/consdata->vbdcoef,
-                        TRUE, cutoff, &tightened) );
-                  if( tightened )
+                  newbnd = (consdata->lhs - varconstant) / consdata->vbdcoef;
+                  SCIP_CALL( SCIPtightenVarLb(scip, consdata->vbdvar, newbnd, TRUE, cutoff, &tightened) );
+                  if( *cutoff )
+                  {
+                     SCIPdebugMsg(scip, " -> tightening <%s> >= %.15g infeasible\n", SCIPvarGetName(consdata->vbdvar), newbnd);
+                  }
+                  else if( tightened )
                   {
                      SCIPdebugMsg(scip, " -> tightened lower bound: <%s> >= %.15g\n", SCIPvarGetName(consdata->vbdvar), SCIPvarGetLbGlobal(consdata->vbdvar));
                      (*nchgbds)++;
@@ -3153,24 +3545,32 @@ SCIP_RETCODE applyFixings(
                {
                   SCIP_Bool tightened;
 
-                  SCIP_CALL( SCIPtightenVarUb(scip, consdata->vbdvar, (consdata->lhs - varconstant)/consdata->vbdcoef,
-                        TRUE, cutoff, &tightened) );
-                  if( tightened )
+                  newbnd = (consdata->lhs - varconstant) / consdata->vbdcoef;
+                  SCIP_CALL( SCIPtightenVarUb(scip, consdata->vbdvar, newbnd, TRUE, cutoff, &tightened) );
+                  if( *cutoff )
+                  {
+                     SCIPdebugMsg(scip, " -> tightening <%s> <= %.15g infeasible\n", SCIPvarGetName(consdata->vbdvar), newbnd);
+                  }
+                  else if( tightened )
                   {
                      SCIPdebugMsg(scip, " -> tightened upper bound: <%s> <= %.15g\n", SCIPvarGetName(consdata->vbdvar), SCIPvarGetUbGlobal(consdata->vbdvar));
                      (*nchgbds)++;
                   }
                }
             }
-            if( !SCIPisInfinity(scip, consdata->rhs) && !(*cutoff) )
+            if( !(*cutoff) && !SCIPisInfinity(scip, consdata->rhs) )
             {
                if( consdata->vbdcoef > 0.0 )
                {
                   SCIP_Bool tightened;
 
-                  SCIP_CALL( SCIPtightenVarUb(scip, consdata->vbdvar, (consdata->rhs - varconstant)/consdata->vbdcoef,
-                        TRUE, cutoff, &tightened) );
-                  if( tightened )
+                  newbnd = (consdata->rhs - varconstant) / consdata->vbdcoef;
+                  SCIP_CALL( SCIPtightenVarUb(scip, consdata->vbdvar, newbnd, TRUE, cutoff, &tightened) );
+                  if( *cutoff )
+                  {
+                     SCIPdebugMsg(scip, " -> tightening <%s> <= %.15g infeasible\n", SCIPvarGetName(consdata->vbdvar), newbnd);
+                  }
+                  else if( tightened )
                   {
                      SCIPdebugMsg(scip, " -> tightened upper bound: <%s> <= %.15g\n", SCIPvarGetName(consdata->vbdvar), SCIPvarGetUbGlobal(consdata->vbdvar));
                      (*nchgbds)++;
@@ -3180,9 +3580,13 @@ SCIP_RETCODE applyFixings(
                {
                   SCIP_Bool tightened;
 
-                  SCIP_CALL( SCIPtightenVarLb(scip, consdata->vbdvar, (consdata->rhs - varconstant)/consdata->vbdcoef,
-                        TRUE, cutoff, &tightened) );
-                  if( tightened )
+                  newbnd = (consdata->rhs - varconstant) / consdata->vbdcoef;
+                  SCIP_CALL( SCIPtightenVarLb(scip, consdata->vbdvar, newbnd, TRUE, cutoff, &tightened) );
+                  if( *cutoff )
+                  {
+                     SCIPdebugMsg(scip, " -> tightening <%s> >= %.15g infeasible\n", SCIPvarGetName(consdata->vbdvar), newbnd);
+                  }
+                  else if( tightened )
                   {
                      SCIPdebugMsg(scip, " -> tightened lower bound: <%s> >= %.15g\n", SCIPvarGetName(consdata->vbdvar), SCIPvarGetLbGlobal(consdata->vbdvar));
                      (*nchgbds)++;
@@ -3198,6 +3602,18 @@ SCIP_RETCODE applyFixings(
          SCIP_CALL( SCIPunlockVarCons(scip, consdata->var, cons, !SCIPisInfinity(scip, -consdata->lhs),
                !SCIPisInfinity(scip, consdata->rhs)) );
          SCIP_CALL( SCIPreleaseVar(scip, &(consdata->var)) );
+
+         /* unlock vbdvar, because we possibly change lhs/rhs/vbdcoef */
+         if( consdata->vbdcoef > 0.0 )
+         {
+            SCIP_CALL( SCIPunlockVarCons(scip, consdata->vbdvar, cons, !SCIPisInfinity(scip, -consdata->lhs),
+                  !SCIPisInfinity(scip, consdata->rhs)) );
+         }
+         else
+         {
+            SCIP_CALL( SCIPunlockVarCons(scip, consdata->vbdvar, cons, !SCIPisInfinity(scip, consdata->rhs),
+                  !SCIPisInfinity(scip, -consdata->lhs)) );
+         }
 
          /* replace aggregated variable x in the constraint by its aggregation */
          if( varscalar > 0.0 )
@@ -3250,37 +3666,60 @@ SCIP_RETCODE applyFixings(
          SCIP_CALL( SCIPcaptureVar(scip, consdata->var) );
          SCIP_CALL( SCIPlockVarCons(scip, consdata->var, cons, !SCIPisInfinity(scip, -consdata->lhs),
                !SCIPisInfinity(scip, consdata->rhs)) );
+
+         /* lock vbdvar */
+         if( consdata->vbdcoef > 0.0 )
+         {
+            SCIP_CALL( SCIPlockVarCons(scip, consdata->vbdvar, cons, !SCIPisInfinity(scip, -consdata->lhs),
+               !SCIPisInfinity(scip, consdata->rhs)) );
+         }
+         else
+         {
+            SCIP_CALL( SCIPlockVarCons(scip, consdata->vbdvar, cons, !SCIPisInfinity(scip, consdata->rhs),
+               !SCIPisInfinity(scip, -consdata->lhs)) );
+         }
       }
 
       /* apply aggregation on y */
-      if( SCIPisZero(scip, vbdvarscalar) )
+      if( SCIPisZero(scip, consdata->vbdcoef * vbdvarscalar) )
       {
          SCIPdebugMsg(scip, "variable bound constraint <%s>: vbd variable <%s> is fixed to %.15g\n",
             SCIPconsGetName(cons), SCIPvarGetName(consdata->vbdvar), vbdvarconstant);
 
          /* cannot change bounds on multi-aggregated variables */
-         if( SCIPvarGetStatus(var) != SCIP_VARSTATUS_MULTAGGR )
+         if( !redundant && SCIPvarGetStatus(var) != SCIP_VARSTATUS_MULTAGGR )
          {
+            assert( SCIPvarGetStatus(var) != SCIP_VARSTATUS_FIXED );
+            assert( !SCIPisZero(scip, varscalar) );
+
             /* y is fixed to vbdvarconstant: update bounds of x and delete the variable bound constraint */
-            if( !SCIPisInfinity(scip, -consdata->lhs) && !(*cutoff) )
+            if( !(*cutoff) && !SCIPisInfinity(scip, -consdata->lhs) )
             {
                SCIP_Bool tightened;
 
-               SCIP_CALL( SCIPtightenVarLb(scip, consdata->var, consdata->lhs - consdata->vbdcoef * vbdvarconstant,
-                     TRUE, cutoff, &tightened) );
-               if( tightened )
+               newbnd = consdata->lhs - consdata->vbdcoef * vbdvarconstant;
+               SCIP_CALL( SCIPtightenVarLb(scip, consdata->var, newbnd, TRUE, cutoff, &tightened) );
+               if( *cutoff )
+               {
+                  SCIPdebugMsg(scip, " -> tightening <%s> >= %.15g infeasible\n", SCIPvarGetName(consdata->var), newbnd);
+               }
+               else if( tightened )
                {
                   SCIPdebugMsg(scip, " -> tightened lower bound: <%s> >= %.15g\n", SCIPvarGetName(consdata->var), SCIPvarGetLbGlobal(consdata->var));
                   (*nchgbds)++;
                }
             }
-            if( !SCIPisInfinity(scip, consdata->rhs) && !(*cutoff) )
+            if( !(*cutoff) && !SCIPisInfinity(scip, consdata->rhs) )
             {
                SCIP_Bool tightened;
 
-               SCIP_CALL( SCIPtightenVarUb(scip, consdata->var, consdata->rhs - consdata->vbdcoef * vbdvarconstant,
-                     TRUE, cutoff, &tightened) );
-               if( tightened )
+               newbnd = consdata->rhs - consdata->vbdcoef * vbdvarconstant;
+               SCIP_CALL( SCIPtightenVarUb(scip, consdata->var, newbnd, TRUE, cutoff, &tightened) );
+               if( *cutoff )
+               {
+                  SCIPdebugMsg(scip, " -> tightening <%s> <= %.15g infeasible\n", SCIPvarGetName(consdata->var), newbnd);
+               }
+               else if( tightened )
                {
                   SCIPdebugMsg(scip, " -> tightened upper bound: <%s> <= %.15g\n", SCIPvarGetName(consdata->var), SCIPvarGetUbGlobal(consdata->var));
                   (*nchgbds)++;
@@ -3289,22 +3728,10 @@ SCIP_RETCODE applyFixings(
             redundant = TRUE;
          }
       }
-      else if( vbdvar != consdata->vbdvar )
+      else if( !(*cutoff) && vbdvar != consdata->vbdvar )
       {
-         /* replace aggregated variable y in the constraint by its aggregation:
-          * lhs := lhs - c * vbdvarconstant
-          * rhs := rhs - c * vbdvarconstant
-          * c   := c * vbdvarscalar
-          */
-         if( !SCIPisInfinity(scip, -consdata->lhs) )
-            consdata->lhs -= consdata->vbdcoef * vbdvarconstant;
-         if( !SCIPisInfinity(scip, consdata->rhs) )
-            consdata->rhs -= consdata->vbdcoef * vbdvarconstant;
-
-         consdata->tightened = FALSE;
-
          /* release and unlock old variable */
-         if( SCIPisPositive(scip, consdata->vbdcoef) )
+         if( consdata->vbdcoef > 0.0 )
          {
             SCIP_CALL( SCIPunlockVarCons(scip, consdata->vbdvar, cons, !SCIPisInfinity(scip, -consdata->lhs),
                   !SCIPisInfinity(scip, consdata->rhs)) );
@@ -3316,12 +3743,27 @@ SCIP_RETCODE applyFixings(
          }
          SCIP_CALL( SCIPreleaseVar(scip, &(consdata->vbdvar)) );
 
+         /* also unlock var, because we possibly change lhs/rhs/vbdcoef */
+         SCIP_CALL( SCIPunlockVarCons(scip, consdata->var, cons, !SCIPisInfinity(scip, -consdata->lhs),
+               !SCIPisInfinity(scip, consdata->rhs)) );
+
+         /* replace aggregated variable y in the constraint by its aggregation:
+          * lhs := lhs - c * vbdvarconstant
+          * rhs := rhs - c * vbdvarconstant
+          * c   := c * vbdvarscalar
+          */
+         if( !SCIPisInfinity(scip, -consdata->lhs) )
+            consdata->lhs -= consdata->vbdcoef * vbdvarconstant;
+         if( !SCIPisInfinity(scip, consdata->rhs) )
+            consdata->rhs -= consdata->vbdcoef * vbdvarconstant;
+
+         consdata->tightened = FALSE;
          consdata->vbdcoef *= vbdvarscalar;
          consdata->vbdvar = vbdvar;
 
          /* capture and lock new variable */
          SCIP_CALL( SCIPcaptureVar(scip, consdata->vbdvar) );
-         if( SCIPisPositive(scip, consdata->vbdcoef) )
+         if( consdata->vbdcoef > 0.0 )
          {
             SCIP_CALL( SCIPlockVarCons(scip, consdata->vbdvar, cons, !SCIPisInfinity(scip, -consdata->lhs),
                   !SCIPisInfinity(scip, consdata->rhs)) );
@@ -3331,6 +3773,8 @@ SCIP_RETCODE applyFixings(
             SCIP_CALL( SCIPlockVarCons(scip, consdata->vbdvar, cons, !SCIPisInfinity(scip, consdata->rhs),
                   !SCIPisInfinity(scip, -consdata->lhs)) );
          }
+         SCIP_CALL( SCIPlockVarCons(scip, consdata->var, cons, !SCIPisInfinity(scip, -consdata->lhs),
+               !SCIPisInfinity(scip, consdata->rhs)) );
       }
 
       /* catch the events again on the new variables */
@@ -3338,6 +3782,10 @@ SCIP_RETCODE applyFixings(
       {
          SCIP_CALL( catchEvents(scip, cons, eventhdlr) );
       }
+
+      /* terminate on cutoff after catching events */
+      if( *cutoff )
+         return SCIP_OKAY;
    }
 
    /* mark constraint changed, if a variable was exchanged */
@@ -3347,7 +3795,7 @@ SCIP_RETCODE applyFixings(
    }
 
    /* active multi aggregations are now resolved by creating a new linear constraint */
-   if( !(*cutoff) && !redundant && (SCIPvarGetStatus(var) == SCIP_VARSTATUS_MULTAGGR || SCIPvarGetStatus(vbdvar) == SCIP_VARSTATUS_MULTAGGR) )
+   if( !redundant && (SCIPvarGetStatus(var) == SCIP_VARSTATUS_MULTAGGR || SCIPvarGetStatus(vbdvar) == SCIP_VARSTATUS_MULTAGGR) )
    {
       SCIP_CONS* newcons;
       SCIP_Real lhs;
@@ -3366,60 +3814,59 @@ SCIP_RETCODE applyFixings(
       /* if var was fixed, then the case that vbdvar was multi-aggregated, was not yet resolved */
       if( var != consdata->var )
       {
-	 assert(SCIPvarGetStatus(vbdvar) == SCIP_VARSTATUS_MULTAGGR);
-	 assert(SCIPisZero(scip, varscalar)); /* this means that var was fixed */
+         assert(SCIPvarGetStatus(vbdvar) == SCIP_VARSTATUS_MULTAGGR);
+         assert(SCIPisZero(scip, varscalar)); /* this means that var was fixed */
 
-	 /* add offset that results from the fixed variable */
-	 if( ! SCIPisZero(scip, varconstant) )
-	 {
-	    if( !SCIPisInfinity(scip, rhs) )
-	    {
-	       SCIP_CALL( SCIPchgRhsLinear(scip, newcons, rhs - varconstant) );
-	    }
-	    if( !SCIPisInfinity(scip, -lhs) )
-	    {
-	       SCIP_CALL( SCIPchgLhsLinear(scip, newcons, lhs - varconstant) );
-	    }
-	 }
+         /* add offset that results from the fixed variable */
+         if( ! SCIPisZero(scip, varconstant) )
+         {
+            if( !SCIPisInfinity(scip, rhs) )
+            {
+               SCIP_CALL( SCIPchgRhsLinear(scip, newcons, rhs - varconstant) );
+            }
+            if( !SCIPisInfinity(scip, -lhs) )
+            {
+               SCIP_CALL( SCIPchgLhsLinear(scip, newcons, lhs - varconstant) );
+            }
+         }
       }
       else
       {
-	 assert(var == consdata->var);
+         assert(var == consdata->var);
 
-	 SCIP_CALL( SCIPaddCoefLinear(scip, newcons, consdata->var, 1.0) );
+         SCIP_CALL( SCIPaddCoefLinear(scip, newcons, consdata->var, 1.0) );
       }
 
       /* if vbdvar was fixed, then the case that var was multi-aggregated, was not yet resolved */
       if( vbdvar != consdata->vbdvar )
       {
-	 assert(SCIPvarGetStatus(var) == SCIP_VARSTATUS_MULTAGGR);
-	 assert(SCIPisZero(scip, vbdvarscalar)); /* this means that var was fixed */
+         assert(SCIPvarGetStatus(var) == SCIP_VARSTATUS_MULTAGGR);
+         assert(SCIPisZero(scip, vbdvarscalar)); /* this means that var was fixed */
 
-	 /* add offset that results from the fixed variable */
-	 if( ! SCIPisZero(scip, vbdvarconstant) )
-	 {
-	    if( !SCIPisInfinity(scip, rhs) )
-	    {
-	       SCIP_CALL( SCIPchgRhsLinear(scip, newcons, rhs - consdata->vbdcoef * vbdvarconstant) );
-	    }
-	    if( !SCIPisInfinity(scip, -lhs) )
-	    {
-	       SCIP_CALL( SCIPchgLhsLinear(scip, newcons, lhs - consdata->vbdcoef * vbdvarconstant) );
-	    }
-	 }
+         /* add offset that results from the fixed variable */
+         if( ! SCIPisZero(scip, vbdvarconstant) )
+         {
+            if( !SCIPisInfinity(scip, rhs) )
+            {
+               SCIP_CALL( SCIPchgRhsLinear(scip, newcons, rhs - consdata->vbdcoef * vbdvarconstant) );
+            }
+            if( !SCIPisInfinity(scip, -lhs) )
+            {
+               SCIP_CALL( SCIPchgLhsLinear(scip, newcons, lhs - consdata->vbdcoef * vbdvarconstant) );
+            }
+         }
       }
       else
       {
-	 assert(vbdvar == consdata->vbdvar);
+         assert(vbdvar == consdata->vbdvar);
 
-	 SCIP_CALL( SCIPaddCoefLinear(scip, newcons, consdata->vbdvar, consdata->vbdcoef) );
+         SCIP_CALL( SCIPaddCoefLinear(scip, newcons, consdata->vbdvar, consdata->vbdcoef) );
       }
-
-      SCIP_CALL( SCIPaddCons(scip, newcons) );
 
       SCIPdebugMsg(scip, "resolved multi aggregation in varbound constraint <%s> by creating a new linear constraint\n", SCIPconsGetName(cons));
       SCIPdebugPrintCons(scip, newcons, NULL);
 
+      SCIP_CALL( SCIPaddCons(scip, newcons) );
       SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
 
       redundant = TRUE;
@@ -3427,7 +3874,7 @@ SCIP_RETCODE applyFixings(
    }
 
    /* delete a redundant constraint */
-   if( !(*cutoff) && redundant )
+   if( redundant )
    {
       SCIPdebugMsg(scip, " -> variable bound constraint <%s> is redundant\n", SCIPconsGetName(cons));
       SCIP_CALL( SCIPdelCons(scip, cons) );
@@ -3474,8 +3921,7 @@ SCIP_RETCODE tightenCoefs(
    consdata->tightened = TRUE;
 
    /* if values and variable are integral the sides should it be too */
-   if( SCIPvarGetType(consdata->var) <= SCIP_VARTYPE_IMPLINT
-      && SCIPvarGetType(consdata->vbdvar) <= SCIP_VARTYPE_IMPLINT
+   if( SCIPvarIsIntegral(consdata->var) && SCIPvarIsIntegral(consdata->vbdvar)
       && SCIPisIntegral(scip, consdata->vbdcoef) )
    {
       if( !SCIPisIntegral(scip, consdata->lhs) )
@@ -3543,10 +3989,9 @@ SCIP_RETCODE tightenCoefs(
     *
     *             x + b*y <= rhs  =>   x + b*y <= floor(rhs)
     */
-   if( (SCIPvarGetType(consdata->var) == SCIP_VARTYPE_INTEGER || SCIPvarGetType(consdata->var) == SCIP_VARTYPE_IMPLINT || SCIPvarGetType(consdata->var) == SCIP_VARTYPE_BINARY)
-      && !SCIPisIntegral(scip, consdata->vbdcoef)
-      && (!SCIPisIntegral(scip, consdata->lhs) || SCIPisInfinity(scip, -consdata->lhs)
-	 || !SCIPisIntegral(scip, consdata->rhs) || SCIPisInfinity(scip, consdata->rhs)) )
+   if( SCIPvarIsIntegral(consdata->var) && !SCIPisIntegral(scip, consdata->vbdcoef)
+      && ( !SCIPisIntegral(scip, consdata->lhs) || SCIPisInfinity(scip, -consdata->lhs)
+      || !SCIPisIntegral(scip, consdata->rhs) || SCIPisInfinity(scip, consdata->rhs) ) )
    {
       /* infinity should be an integral value */
       assert(!SCIPisInfinity(scip, -consdata->lhs) || SCIPisIntegral(scip, consdata->lhs));
@@ -3571,7 +4016,6 @@ SCIP_RETCODE tightenCoefs(
       /* case 2 */
       else if( SCIPisIntegral(scip, consdata->rhs) && !SCIPisInfinity(scip, consdata->rhs) &&
          (SCIPisInfinity(scip, -consdata->lhs) || SCIPisFeasGE(scip, consdata->vbdcoef - SCIPfeasFloor(scip, consdata->vbdcoef), consdata->lhs - SCIPfeasFloor(scip, consdata->lhs))) )
-
       {
          consdata->vbdcoef = SCIPfeasCeil(scip, consdata->vbdcoef);
          ++(*nchgcoefs);
@@ -3669,7 +4113,12 @@ SCIP_RETCODE tightenCoefs(
          SCIP_Bool tightened;
 
          SCIP_CALL( SCIPtightenVarLbGlobal(scip, consdata->var, consdata->lhs, TRUE, cutoff, &tightened) );
-
+         if( *cutoff )
+         {
+            SCIPdebugMsg(scip, " -> tightening lower bound of <%s> to %.15g infeasible\n", SCIPvarGetName(consdata->var),
+               consdata->lhs);
+            return SCIP_OKAY;
+         }
          if( tightened )
          {
             SCIPdebugMsg(scip, " -> tighten domain of <%s> to [%.15g,%.15g]\n", SCIPvarGetName(consdata->var),
@@ -3682,7 +4131,12 @@ SCIP_RETCODE tightenCoefs(
          SCIP_Bool tightened;
 
          SCIP_CALL( SCIPtightenVarUbGlobal(scip, consdata->var, consdata->rhs, TRUE, cutoff, &tightened) );
-
+         if( *cutoff )
+         {
+            SCIPdebugMsg(scip, " -> tightening upper bound of <%s> to %.15g infeasible\n", SCIPvarGetName(consdata->var),
+               consdata->rhs);
+            return SCIP_OKAY;
+         }
          if( tightened )
          {
             SCIPdebugMsg(scip, " -> tighten domain of <%s> to [%.15g,%.15g]\n", SCIPvarGetName(consdata->var),
@@ -3768,8 +4222,9 @@ SCIP_RETCODE tightenCoefs(
             if( !SCIPisFeasIntegral(scip, oldrhs) && SCIPisFeasIntegral(scip, newrhs))
             {
                consdata->tightened = FALSE;
-               SCIP_CALL(tightenCoefs(scip, cons, nchgcoefs, nchgsides, ndelconss, cutoff, nchgbds));
+               SCIP_CALL( tightenCoefs(scip, cons, nchgcoefs, nchgsides, ndelconss, cutoff, nchgbds) );
                assert(consdata->tightened);
+               assert(!(*cutoff));
             }
             else
                consdata->tightened = (SCIPisIntegral(scip, consdata->vbdcoef) && SCIPisIntegral(scip, consdata->rhs));
@@ -3825,8 +4280,9 @@ SCIP_RETCODE tightenCoefs(
             if( !SCIPisFeasIntegral(scip, oldlhs) && SCIPisFeasIntegral(scip, newlhs))
             {
                consdata->tightened = FALSE;
-               SCIP_CALL(tightenCoefs(scip, cons, nchgcoefs, nchgsides, ndelconss, cutoff, nchgbds));
+               SCIP_CALL( tightenCoefs(scip, cons, nchgcoefs, nchgsides, ndelconss, cutoff, nchgbds) );
                assert(consdata->tightened);
+               assert(!(*cutoff));
             }
             else
                consdata->tightened = (SCIPisIntegral(scip, consdata->vbdcoef) && SCIPisIntegral(scip, consdata->lhs));
@@ -3987,6 +4443,8 @@ SCIP_RETCODE tightenCoefs(
    {
       consdata->varboundsadded = FALSE;
       consdata->changed = TRUE;
+
+      SCIP_CALL( SCIPmarkConsPropagate(scip, cons) );
    }
 
    return SCIP_OKAY;
@@ -4039,8 +4497,8 @@ SCIP_RETCODE upgradeConss(
       cons = conss[c];
       assert(cons != NULL);
 
-      if( !SCIPconsIsActive(cons) )
-	 continue;
+      if( !SCIPconsIsActive(cons) || SCIPconsGetNUpgradeLocks(cons) >= 1 )
+         continue;
 
       consdata = SCIPconsGetData(cons);
       assert(consdata != NULL);
@@ -4084,106 +4542,105 @@ SCIP_RETCODE upgradeConss(
       /* check if both variables are of binary type */
       if( SCIPvarIsBinary(consdata->vbdvar) && SCIPvarIsBinary(consdata->var) )
       {
-	 /* coefficient and sides should be tightened and we assume that the constraint is not redundant */
-	 assert(SCIPisEQ(scip, REALABS(consdata->vbdcoef), 1.0));
-	 assert(SCIPisZero(scip, consdata->rhs) || SCIPisEQ(scip, consdata->rhs, 1.0) || SCIPisInfinity(scip, consdata->rhs));
-	 assert(SCIPisZero(scip, consdata->lhs) || SCIPisEQ(scip, consdata->lhs, 1.0) || SCIPisInfinity(scip, -consdata->lhs));
-	 assert(!SCIPisInfinity(scip, consdata->rhs) || !SCIPisInfinity(scip, -consdata->lhs));
+         /* coefficient and sides should be tightened and we assume that the constraint is not redundant */
+         assert(SCIPisEQ(scip, REALABS(consdata->vbdcoef), 1.0));
+         assert(SCIPisZero(scip, consdata->rhs) || SCIPisEQ(scip, consdata->rhs, 1.0) || SCIPisInfinity(scip, consdata->rhs));
+         assert(SCIPisZero(scip, consdata->lhs) || SCIPisEQ(scip, consdata->lhs, 1.0) || SCIPisInfinity(scip, -consdata->lhs));
+         assert(!SCIPisInfinity(scip, consdata->rhs) || !SCIPisInfinity(scip, -consdata->lhs));
 
-	 /* the case x + y <= 1 or x + y >= 1 */
-	 if( consdata->vbdcoef > 0.0 )
-	 {
-	    if( SCIPisEQ(scip, consdata->rhs, 1.0) )
-	    {
-	       /* check for aggregations like x + y == 1 */
-	       if( SCIPisEQ(scip, consdata->lhs, 1.0) )
-	       {
-		  SCIP_Bool infeasible;
-		  SCIP_Bool redundant;
-		  SCIP_Bool aggregated;
+         /* the case x + y <= 1 or x + y >= 1 */
+         if( consdata->vbdcoef > 0.0 )
+         {
+            if( SCIPisEQ(scip, consdata->rhs, 1.0) )
+            {
+               /* check for aggregations like x + y == 1 */
+               if( SCIPisEQ(scip, consdata->lhs, 1.0) )
+               {
+                  SCIP_Bool infeasible;
+                  SCIP_Bool redundant;
+                  SCIP_Bool aggregated;
 
-		  SCIPdebugMsg(scip, "varbound constraint <%s>: aggregate <%s> + <%s> == 1\n",
-		     SCIPconsGetName(cons), SCIPvarGetName(consdata->var), SCIPvarGetName(consdata->vbdvar));
+                  SCIPdebugMsg(scip, "varbound constraint <%s>: aggregate <%s> + <%s> == 1\n",
+                     SCIPconsGetName(cons), SCIPvarGetName(consdata->var), SCIPvarGetName(consdata->vbdvar));
 
-		  /* aggregate both variables */
-		  SCIP_CALL( SCIPaggregateVars(scip, consdata->var, consdata->vbdvar, 1.0, 1.0, 1.0, &infeasible, &redundant, &aggregated) );
-		  assert(!infeasible);
-		  ++(*naggrvars);
+                  /* aggregate both variables */
+                  SCIP_CALL( SCIPaggregateVars(scip, consdata->var, consdata->vbdvar, 1.0, 1.0, 1.0, &infeasible, &redundant, &aggregated) );
+                  assert(!infeasible);
+                  ++(*naggrvars);
 
-		  SCIP_CALL( SCIPdelCons(scip, cons) );
-		  ++(*ndelconss);
+                  SCIP_CALL( SCIPdelCons(scip, cons) );
+                  ++(*ndelconss);
 
-		  continue;
-	       }
-	       assert(consdata->lhs < 0.5);
+                  continue;
+               }
+               assert(consdata->lhs < 0.5);
 
-	       vars[0] = consdata->var;
-	       vars[1] = consdata->vbdvar;
-	    }
-	    else
-	    {
-	       assert(SCIPisEQ(scip, consdata->lhs, 1.0));
+               vars[0] = consdata->var;
+               vars[1] = consdata->vbdvar;
+            }
+            else
+            {
+               assert(SCIPisEQ(scip, consdata->lhs, 1.0));
 
-	       SCIP_CALL( SCIPgetNegatedVar(scip, consdata->var, &vars[0]) );
-	       SCIP_CALL( SCIPgetNegatedVar(scip, consdata->vbdvar, &vars[1]) );
-	    }
-	 }
-	 /* the case x - y <= 0 or x - y >= 0 */
-	 else
-	 {
-	    /* the case x - y <= 0 */
-	    if( SCIPisZero(scip, consdata->rhs) )
-	    {
-	       /* check for aggregations like x - y == 0 */
-	       if( SCIPisZero(scip, consdata->lhs) )
-	       {
-		  SCIP_Bool infeasible;
-		  SCIP_Bool redundant;
-		  SCIP_Bool aggregated;
+               SCIP_CALL( SCIPgetNegatedVar(scip, consdata->var, &vars[0]) );
+               SCIP_CALL( SCIPgetNegatedVar(scip, consdata->vbdvar, &vars[1]) );
+            }
+         }
+         /* the case x - y <= 0 or x - y >= 0 */
+         else
+         {
+            /* the case x - y <= 0 */
+            if( SCIPisZero(scip, consdata->rhs) )
+            {
+               /* check for aggregations like x - y == 0 */
+               if( SCIPisZero(scip, consdata->lhs) )
+               {
+                  SCIP_Bool infeasible;
+                  SCIP_Bool redundant;
+                  SCIP_Bool aggregated;
 
-		  SCIPdebugMsg(scip, "varbound constraint <%s>: aggregate <%s> - <%s> == 0\n",
-		     SCIPconsGetName(cons), SCIPvarGetName(consdata->var), SCIPvarGetName(consdata->vbdvar));
+                  SCIPdebugMsg(scip, "varbound constraint <%s>: aggregate <%s> - <%s> == 0\n",
+                     SCIPconsGetName(cons), SCIPvarGetName(consdata->var), SCIPvarGetName(consdata->vbdvar));
 
-		  /* aggregate both variables */
-		  SCIP_CALL( SCIPaggregateVars(scip, consdata->var, consdata->vbdvar, 1.0, -1.0, 0.0, &infeasible, &redundant, &aggregated) );
-		  assert(!infeasible);
-		  ++(*naggrvars);
+                  /* aggregate both variables */
+                  SCIP_CALL( SCIPaggregateVars(scip, consdata->var, consdata->vbdvar, 1.0, -1.0, 0.0, &infeasible, &redundant, &aggregated) );
+                  assert(!infeasible);
+                  ++(*naggrvars);
 
-		  SCIP_CALL( SCIPdelCons(scip, cons) );
-		  ++(*ndelconss);
+                  SCIP_CALL( SCIPdelCons(scip, cons) );
+                  ++(*ndelconss);
 
-		  continue;
-	       }
-	       assert(consdata->lhs < -0.5);
+                  continue;
+               }
+               assert(consdata->lhs < -0.5);
 
-	       vars[0] = consdata->var;
-	       SCIP_CALL( SCIPgetNegatedVar(scip, consdata->vbdvar, &vars[1]) );
-	    }
-	    /* the case x - y >= 0 */
-	    else
-	    {
-	       assert(SCIPisZero(scip, consdata->lhs));
+               vars[0] = consdata->var;
+               SCIP_CALL( SCIPgetNegatedVar(scip, consdata->vbdvar, &vars[1]) );
+            }
+            /* the case x - y >= 0 */
+            else
+            {
+               assert(SCIPisZero(scip, consdata->lhs));
 
-	       SCIP_CALL( SCIPgetNegatedVar(scip, consdata->var, &vars[0]) );
-	       vars[1] = consdata->vbdvar;
-	    }
-	 }
+               SCIP_CALL( SCIPgetNegatedVar(scip, consdata->var, &vars[0]) );
+               vars[1] = consdata->vbdvar;
+            }
+         }
 
-	 SCIP_CALL( SCIPcreateConsSetpack(scip, &newcons, SCIPconsGetName(cons), 2, vars,
-	       SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
-	       SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons),
-	       SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
-	       SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
+         SCIP_CALL( SCIPcreateConsSetpack(scip, &newcons, SCIPconsGetName(cons), 2, vars,
+            SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
+            SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons),
+            SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
+            SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
 
-	 SCIP_CALL( SCIPaddCons(scip, newcons) );
-	 SCIPdebugMsg(scip, "upgraded varbound constraint <%s> to a set-packing constraint\n", SCIPconsGetName(cons));
-	 SCIPdebugPrintCons(scip, newcons, NULL);
+         SCIPdebugMsg(scip, "upgraded varbound constraint <%s> to a set-packing constraint\n", SCIPconsGetName(cons));
+         SCIPdebugPrintCons(scip, newcons, NULL);
 
-	 SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
-	 ++(*naddconss);
+         SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &newcons) );
+         ++(*naddconss);
 
-	 SCIP_CALL( SCIPdelCons(scip, cons) );
-	 ++(*ndelconss);
+         SCIP_CALL( SCIPdelCons(scip, cons) );
+         ++(*ndelconss);
       }
    }
 
@@ -4220,12 +4677,14 @@ SCIP_DECL_LINCONSUPGD(linconsUpgdVarbound)
       SCIP_Real vbdcoef;
       SCIP_Real vbdlhs;
       SCIP_Real vbdrhs;
+      SCIP_VARTYPE zerotype = SCIPvarIsImpliedIntegral(vars[0]) ? SCIP_DEPRECATED_VARTYPE_IMPLINT : SCIPvarGetType(vars[0]);
+      SCIP_VARTYPE onetype = SCIPvarIsImpliedIntegral(vars[1]) ? SCIP_DEPRECATED_VARTYPE_IMPLINT : SCIPvarGetType(vars[1]);
       int vbdind;
 
       /* decide which variable we want to use as bounding variable y */
-      if( SCIPvarGetType(vars[0]) < SCIPvarGetType(vars[1]) )
+      if( zerotype < onetype )
          vbdind = 0;
-      else if( SCIPvarGetType(vars[0]) > SCIPvarGetType(vars[1]) )
+      else if( zerotype > onetype )
          vbdind = 1;
       else if( SCIPisIntegral(scip, vals[0]) && !SCIPisIntegral(scip, vals[1]) )
          vbdind = 0;
@@ -4262,11 +4721,59 @@ SCIP_DECL_LINCONSUPGD(linconsUpgdVarbound)
       /* create the bin variable bound constraint (an automatically upgraded constraint is always unmodifiable) */
       assert(!SCIPconsIsModifiable(cons));
       SCIP_CALL( SCIPcreateConsVarbound(scip, upgdcons, SCIPconsGetName(cons), var, vbdvar, vbdcoef, vbdlhs, vbdrhs,
-            SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons), 
-            SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons), 
-            SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons), 
+            SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
+            SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons),
+            SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
             SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
    }
+
+   return SCIP_OKAY;
+}
+
+/** adds symmetry information of constraint to a symmetry detection graph */
+static
+SCIP_RETCODE addSymmetryInformation(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries that need to be added */
+   SCIP_CONS*            cons,               /**< constraint */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether symmetry information could be added */
+   )
+{
+   SCIP_VAR** vars;
+   SCIP_Real* vals;
+   SCIP_Real constant = 0.0;
+   SCIP_Real lhs;
+   SCIP_Real rhs;
+   int nlocvars;
+   int nvars;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+   assert(graph != NULL);
+   assert(success != NULL);
+
+   /* get active variables of the constraint */
+   nvars = SCIPgetNVars(scip);
+   nlocvars = 2;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &vars, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &vals, nvars) );
+
+   vars[0] = SCIPgetVarVarbound(scip, cons);
+   vars[1] = SCIPgetVbdvarVarbound(scip, cons);
+   vals[0] = 1.0;
+   vals[1] = SCIPgetVbdcoefVarbound(scip, cons);
+
+   SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+   lhs = SCIPgetLhsVarbound(scip, cons) - constant;
+   rhs = SCIPgetRhsVarbound(scip, cons) - constant;
+
+   SCIP_CALL( SCIPextendPermsymDetectionGraphLinear(scip, graph, vars, vals, nlocvars,
+         cons, lhs, rhs, success) );
+
+   SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
 
    return SCIP_OKAY;
 }
@@ -4285,7 +4792,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyVarbound)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrVarbound(scip) );
@@ -4303,7 +4811,8 @@ SCIP_DECL_CONSFREE(consFreeVarbound)
 
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* free constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -4320,7 +4829,6 @@ SCIP_DECL_CONSFREE(consFreeVarbound)
 static
 SCIP_DECL_CONSINITSOL(consInitsolVarbound)
 {  /*lint --e{715}*/
-
    /* add nlrow representation to NLP, if NLP had been constructed */
    if( SCIPisNLPConstructed(scip) )
    {
@@ -4383,7 +4891,7 @@ SCIP_DECL_CONSDELETE(consDeleteVarbound)
 }
 
 
-/** transforms constraint data into data belonging to the transformed problem */ 
+/** transforms constraint data into data belonging to the transformed problem */
 static
 SCIP_DECL_CONSTRANS(consTransVarbound)
 {  /*lint --e{715}*/
@@ -4407,7 +4915,7 @@ SCIP_DECL_CONSTRANS(consTransVarbound)
    SCIP_CALL( SCIPcreateCons(scip, targetcons, SCIPconsGetName(sourcecons), conshdlr, targetdata,
          SCIPconsIsInitial(sourcecons), SCIPconsIsSeparated(sourcecons), SCIPconsIsEnforced(sourcecons),
          SCIPconsIsChecked(sourcecons), SCIPconsIsPropagated(sourcecons),
-         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons), 
+         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons),
          SCIPconsIsDynamic(sourcecons), SCIPconsIsRemovable(sourcecons), SCIPconsIsStickingAtNode(sourcecons)) );
 
    /* catch events for variables */
@@ -4699,8 +5207,9 @@ SCIP_DECL_CONSPRESOL(consPresolVarbound)
 
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* get constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -4768,7 +5277,7 @@ SCIP_DECL_CONSPRESOL(consPresolVarbound)
          localoldnchgbds = *nchgbds;
 
          /* if lhs is finite, we have a variable lower bound: lhs <= x + c*y  =>  x >= -c*y + lhs */
-         if( !SCIPisInfinity(scip, -consdata->lhs) )
+         if( !SCIPisInfinity(scip, -consdata->lhs) && !SCIPisInfinity(scip, REALABS(consdata->vbdcoef)) )
          {
             SCIPdebugMsg(scip, "adding variable lower bound <%s> >= %g<%s> + %g (and potentially also <%s> %s %g<%s> + %g)\n",
                SCIPvarGetName(consdata->var), -consdata->vbdcoef, SCIPvarGetName(consdata->vbdvar), consdata->lhs,
@@ -4783,7 +5292,7 @@ SCIP_DECL_CONSPRESOL(consPresolVarbound)
          }
 
          /* if rhs is finite, we have a variable upper bound: x + c*y <= rhs  =>  x <= -c*y + rhs */
-         if( !SCIPisInfinity(scip, consdata->rhs) )
+         if( !SCIPisInfinity(scip, consdata->rhs) && !SCIPisInfinity(scip, REALABS(consdata->vbdcoef)) )
          {
             SCIPdebugMsg(scip, "adding variable upper bound <%s> <= %g<%s> + %g (and potentially also <%s> %s %g<%s> + %g)\n",
                SCIPvarGetName(consdata->var), -consdata->vbdcoef, SCIPvarGetName(consdata->vbdvar), consdata->rhs,
@@ -4818,8 +5327,8 @@ SCIP_DECL_CONSPRESOL(consPresolVarbound)
 
       if( !cutoff && conshdlrdata->presolpairwise && (presoltiming & SCIP_PRESOLTIMING_MEDIUM) != 0 )
       {
-	 /* preprocess pairs of variable bound constraints */
-	 SCIP_CALL( preprocessConstraintPairs(scip, conss, nconss, &cutoff, nchgbds, ndelconss, nchgcoefs, nchgsides) );
+         /* preprocess pairs of variable bound constraints */
+         SCIP_CALL( preprocessConstraintPairs(scip, conss, nconss, &cutoff, nchgbds, ndelconss, nchgcoefs, nchgsides) );
       }
    }
 
@@ -4897,7 +5406,6 @@ SCIP_DECL_CONSLOCK(consLockVarbound)
 static
 SCIP_DECL_CONSACTIVE(consActiveVarbound)
 {  /*lint --e{715}*/
-
    if( SCIPgetStage(scip) == SCIP_STAGE_SOLVING && SCIPisNLPConstructed(scip) )
    {
       SCIP_CALL( addNlrow(scip, cons) );
@@ -4947,15 +5455,10 @@ SCIP_DECL_CONSPRINT(consPrintVarbound)
       && !SCIPisEQ(scip, consdata->lhs, consdata->rhs) )
       SCIPinfoMessage(scip, file, "%.15g <= ", consdata->lhs);
 
-   /* print coefficients and variables */
-   SCIPinfoMessage(scip, file, "<%s>[%c] %+.15g<%s>[%c]", SCIPvarGetName(consdata->var), 
-      SCIPvarGetType(consdata->var) == SCIP_VARTYPE_BINARY ? SCIP_VARTYPE_BINARY_CHAR :
-      SCIPvarGetType(consdata->var) == SCIP_VARTYPE_INTEGER ? SCIP_VARTYPE_INTEGER_CHAR :
-      SCIPvarGetType(consdata->var) == SCIP_VARTYPE_IMPLINT ? SCIP_VARTYPE_IMPLINT_CHAR : SCIP_VARTYPE_CONTINUOUS_CHAR,
-      consdata->vbdcoef, SCIPvarGetName(consdata->vbdvar),
-      SCIPvarGetType(consdata->vbdvar) == SCIP_VARTYPE_BINARY ? SCIP_VARTYPE_BINARY_CHAR :
-      SCIPvarGetType(consdata->vbdvar) == SCIP_VARTYPE_INTEGER ? SCIP_VARTYPE_INTEGER_CHAR :
-      SCIPvarGetType(consdata->vbdvar) == SCIP_VARTYPE_IMPLINT ? SCIP_VARTYPE_IMPLINT_CHAR : SCIP_VARTYPE_CONTINUOUS_CHAR);
+   /* print variables and coefficient */
+   SCIP_CALL( SCIPwriteVarName(scip, file, consdata->var, TRUE) );
+   SCIPinfoMessage(scip, file, " %+.15g", consdata->vbdcoef);
+   SCIP_CALL( SCIPwriteVarName(scip, file, consdata->vbdvar, TRUE) );
 
    /* print right hand side */
    if( SCIPisEQ(scip, consdata->lhs, consdata->rhs) )
@@ -4974,31 +5477,77 @@ SCIP_DECL_CONSPRINT(consPrintVarbound)
 static
 SCIP_DECL_CONSCOPY(consCopyVarbound)
 {  /*lint --e{715}*/
-   SCIP_VAR** vars;
-   SCIP_Real* coefs;
+   SCIP_CONSHDLRDATA* conshdlrdata;
    const char* consname;
 
-   SCIP_CALL( SCIPallocBufferArray(scip, &vars, 2) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &coefs, 2) );
+   assert(scip != NULL);
+   assert(sourcescip != NULL);
+   assert(sourcecons != NULL);
+   assert(valid != NULL);
 
-   vars[0] = SCIPgetVarVarbound(sourcescip, sourcecons);
-   vars[1] = SCIPgetVbdvarVarbound(sourcescip, sourcecons);
+   conshdlrdata = SCIPconshdlrGetData(sourceconshdlr);
+   assert(conshdlrdata != NULL);
 
-   coefs[0] = 1.0;
-   coefs[1] = SCIPgetVbdcoefVarbound(sourcescip, sourcecons);
+   if( conshdlrdata->copytypedcons )
+   {
+      SCIP_VAR* sourcevar;
+      SCIP_VAR* sourcevbdvar;
+      SCIP_VAR* targetvar;
+      SCIP_VAR* targetvbdvar = NULL;
 
-   if( name != NULL )
-      consname = name;
+      *valid = TRUE;
+
+      /* get source variables */
+      sourcevar = SCIPgetVarVarbound(sourcescip, sourcecons);
+      sourcevbdvar = SCIPgetVbdvarVarbound(sourcescip, sourcecons);
+
+      /* map source variables to target variables */
+      SCIP_CALL( SCIPgetVarCopy(sourcescip, scip, sourcevar, &targetvar, varmap, consmap, global, valid) );
+      assert(!(*valid) || targetvar != NULL);
+
+      if( *valid )
+      {
+         SCIP_CALL( SCIPgetVarCopy(sourcescip, scip, sourcevbdvar, &targetvbdvar, varmap, consmap, global, valid) );
+         assert(!(*valid) || targetvbdvar != NULL);
+      }
+
+      /* only create the target constraint if both variables were successfully copied */
+      if( *valid )
+      {
+         if( name != NULL )
+            consname = name;
+         else
+            consname = SCIPconsGetName(sourcecons);
+
+         SCIP_CALL( SCIPcreateConsVarbound(scip, cons, consname, targetvar, targetvbdvar,
+               SCIPgetVbdcoefVarbound(sourcescip, sourcecons),
+               SCIPgetLhsVarbound(sourcescip, sourcecons),
+               SCIPgetRhsVarbound(sourcescip, sourcecons),
+               initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
+      }
+   }
    else
-      consname = SCIPconsGetName(sourcecons);
+   {
+      SCIP_VAR* vars[2];
+      SCIP_Real coefs[2];
 
-   /* copy the varbound using the linear constraint copy method */
-   SCIP_CALL( SCIPcopyConsLinear(scip, cons, sourcescip, consname, 2, vars, coefs,
-         SCIPgetLhsVarbound(sourcescip, sourcecons), SCIPgetRhsVarbound(sourcescip, sourcecons), varmap, consmap, 
-         initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode, global, valid) );
+      vars[0] = SCIPgetVarVarbound(sourcescip, sourcecons);
+      vars[1] = SCIPgetVbdvarVarbound(sourcescip, sourcecons);
 
-   SCIPfreeBufferArray(scip, &coefs);
-   SCIPfreeBufferArray(scip, &vars);
+      coefs[0] = 1.0;
+      coefs[1] = SCIPgetVbdcoefVarbound(sourcescip, sourcecons);
+
+      if( name != NULL )
+         consname = name;
+      else
+         consname = SCIPconsGetName(sourcecons);
+
+      /* copy the varbound using the linear constraint copy method */
+      SCIP_CALL( SCIPcopyConsLinear(scip, cons, sourcescip, consname, 2, vars, coefs,
+            SCIPgetLhsVarbound(sourcescip, sourcecons), SCIPgetRhsVarbound(sourcescip, sourcecons), varmap, consmap,
+            initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode, global, valid) );
+
+   }
 
    return SCIP_OKAY;
 }
@@ -5032,20 +5581,18 @@ SCIP_DECL_CONSPARSE(consParseVarbound)
       return SCIP_OKAY;
 
    /* ignore whitespace */
-   while( isspace(*str) )
-      ++str;
+   SCIP_CALL( SCIPskipSpace((char**)&str) );
 
-   if( isdigit(str[0]) || ((str[0] == '-' || str[0] == '+') && isdigit(str[1])) )
+   if( isdigit((unsigned char)str[0]) || ((str[0] == '-' || str[0] == '+') && isdigit((unsigned char)str[1])) )
    {
-      if( !SCIPstrToRealValue(str, &lhs, &endstr) )
+      if( !SCIPparseReal(scip, str, &lhs, &endstr) )
       {
          SCIPerrorMessage("error parsing left hand side\n");
          return SCIP_OKAY;
       }
 
       /* ignore whitespace */
-      while( isspace(*endstr) )
-         ++endstr;
+      SCIP_CALL( SCIPskipSpace(&endstr) );
 
       if( endstr[0] != '<' || endstr[1] != '=' )
       {
@@ -5068,7 +5615,6 @@ SCIP_DECL_CONSPARSE(consParseVarbound)
 
    if( requiredsize == 2 && *success )
    {
-      SCIP_Bool foundvalue;
       SCIP_Real value;
 
       assert(nvars == 2);
@@ -5077,14 +5623,11 @@ SCIP_DECL_CONSPARSE(consParseVarbound)
       SCIPdebugMsg(scip, "found linear sum <%s> + %g <%s>\n", SCIPvarGetName(vars[0]), coefs[1], SCIPvarGetName(vars[1]));
 
       /* ignore whitespace */
-      while( isspace(*endstr) )
-         ++endstr;
+      SCIP_CALL( SCIPskipSpace(&endstr) );
 
       str = endstr;
 
-      foundvalue = SCIPstrToRealValue(str+2, &value, &endstr);
-
-      if( foundvalue )
+      if( *str != '\0' && *(str+1) != '\0' && SCIPparseReal(scip, str+2, &value, &endstr) )
       {
          /* search for end of linear sum: either '<=', '>=', '==', or '[free]' */
          switch( *str )
@@ -5157,6 +5700,24 @@ SCIP_DECL_CONSGETNVARS(consGetNVarsVarbound)
 {  /*lint --e{715}*/
    (*nvars) = 2;
    (*success) = TRUE;
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETPERMSYMGRAPH(consGetPermsymGraphVarbound)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_PERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the signed permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(consGetSignedPermsymGraphVarbound)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_SIGNPERM, cons, graph, success) );
 
    return SCIP_OKAY;
 }
@@ -5242,6 +5803,8 @@ SCIP_RETCODE SCIPincludeConshdlrVarbound(
          CONSHDLR_SEPAPRIORITY, CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransVarbound) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxVarbound) );
+   SCIP_CALL( SCIPsetConshdlrGetPermsymGraph(scip, conshdlr, consGetPermsymGraphVarbound) );
+   SCIP_CALL( SCIPsetConshdlrGetSignedPermsymGraph(scip, conshdlr, consGetSignedPermsymGraphVarbound) );
 
    if( SCIPfindConshdlr(scip,"linear") != NULL )
    {
@@ -5261,6 +5824,10 @@ SCIP_RETCODE SCIPincludeConshdlrVarbound(
    SCIP_CALL( SCIPaddBoolParam(scip,
          "constraints/" CONSHDLR_NAME "/usebdwidening", "should bound widening be used in conflict analysis?",
          &conshdlrdata->usebdwidening, FALSE, DEFAULT_USEBDWIDENING, NULL, NULL) );
+   SCIP_CALL( SCIPaddBoolParam(scip,
+         "constraints/" CONSHDLR_NAME "/copytypedcons",
+         "should varbound constraints be copied as varbound instead of as linear constraints?",
+         &conshdlrdata->copytypedcons, TRUE, DEFAULT_COPYTYPEDCONS, NULL, NULL) );
 
    return SCIP_OKAY;
 }
@@ -5306,6 +5873,11 @@ SCIP_RETCODE SCIPcreateConsVarbound(
    SCIP_CONSHDLR* conshdlr;
    SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_CONSDATA* consdata;
+
+   /* check that the given parameters are sensible, i.e., not nan or inf */
+   assert( SCIPisFinite(vbdcoef) );
+   assert( SCIPisFinite(lhs) );
+   assert( SCIPisFinite(rhs) );
 
    /* find the variable bound constraint handler */
    conshdlr = SCIPfindConshdlr(scip, CONSHDLR_NAME);
@@ -5366,12 +5938,7 @@ SCIP_Real SCIPgetLhsVarbound(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a variable bound constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5389,12 +5956,7 @@ SCIP_Real SCIPgetRhsVarbound(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a variable bound constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5412,12 +5974,7 @@ SCIP_VAR* SCIPgetVarVarbound(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a variable bound constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5435,12 +5992,7 @@ SCIP_VAR* SCIPgetVbdvarVarbound(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a variable bound constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5458,12 +6010,7 @@ SCIP_Real SCIPgetVbdcoefVarbound(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a variable bound constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5481,12 +6028,7 @@ SCIP_Real SCIPgetDualsolVarbound(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a variable bound constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5507,12 +6049,7 @@ SCIP_Real SCIPgetDualfarkasVarbound(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a variable bound constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5535,17 +6072,36 @@ SCIP_ROW* SCIPgetRowVarbound(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a variable bound constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
 
    return consdata->row;
+}
+
+/** creates and returns the row of the given varbound constraint */
+SCIP_RETCODE SCIPcreateRowVarbound(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS*            cons                /**< constraint data */
+   )
+{
+   SCIP_CONSDATA* consdata;
+
+   assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_ERROR );
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+   assert(consdata->row == NULL);
+
+   SCIP_CALL( SCIPcreateEmptyRowCons(scip, &consdata->row, cons, SCIPconsGetName(cons), consdata->lhs, consdata->rhs,
+         SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons), SCIPconsIsRemovable(cons)) );
+   SCIP_CALL( SCIPaddVarToRow(scip, consdata->row, consdata->var, 1.0) );
+   SCIP_CALL( SCIPaddVarToRow(scip, consdata->row, consdata->vbdvar, consdata->vbdcoef) );
+
+   return SCIP_OKAY;
 }
 
 /** cleans up (multi-)aggregations and fixings from varbound constraints */
@@ -5584,7 +6140,7 @@ SCIP_RETCODE SCIPcleanupConssVarbound(
    conss = onlychecked ? SCIPconshdlrGetCheckConss(conshdlr) : SCIPconshdlrGetConss(conshdlr);
 
    /* loop backwards since then deleted constraints do not interfere with the loop */
-   for( i = nconss - 1; i > 0; --i )
+   for( i = nconss - 1; i >= 0; --i )
    {
       SCIP_CALL( applyFixings(scip, conss[i], eventhdlr, infeasible, nchgbds, ndelconss, naddconss) );
 

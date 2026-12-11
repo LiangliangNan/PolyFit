@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -52,7 +52,7 @@ extern "C" {
 #define SCIP_THREADSAFE_MESSAGEHDLRS
 
 /** define to get the filename of __FILE__ */
-#if defined(_WIN32) || defined(_WIN64)
+#ifdef _WIN32
 /*lint -e613*/
 #define __FILENAME__ (strrchr("\\" __FILE__, '\\') + 1)
 #else
@@ -61,7 +61,7 @@ extern "C" {
 #endif
 
 /** prints an error message */
-#define SCIPerrorMessage                SCIPmessagePrintErrorHeader(__FILENAME__, __LINE__); \
+#define SCIPerrorMessage                SCIPmessagePrintErrorHeader(__FILENAME__, __LINE__), \
                                         SCIPmessagePrintError
 
 /** define used in blockmemshell/memory.c */

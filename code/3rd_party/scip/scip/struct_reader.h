@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -53,6 +53,7 @@ struct SCIP_Reader
    SCIP_DECL_READERWRITE ((*readerwrite));   /**< write method */
    SCIP_READERDATA*      readerdata;         /**< reader data */
    SCIP_CLOCK*           readingtime;        /**< time used for reading of this reader */
+   SCIP_Bool             exact;              /**< can reader be used in exact solving mode? */
 };
 
 #ifdef __cplusplus

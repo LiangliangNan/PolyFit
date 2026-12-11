@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -30,15 +30,11 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <stdio.h>
-#include <string.h>
-#include <assert.h>
-#if defined(_WIN32) || defined(_WIN64)
-#else
+#ifndef _WIN32
 #include <strings.h> /*lint --e{766}*/
 #endif
 
-#include "scip/def.h"
+#include "scip/debug.h"
 #include "blockmemshell/memory.h"
 #include "scip/set.h"
 #include "scip/lp.h"
@@ -46,10 +42,10 @@
 #include "scip/prob.h"
 #include "scip/tree.h"
 #include "scip/scip.h"
-#include "scip/debug.h"
 #include "scip/pub_message.h"
 #include "scip/pub_misc.h"
 #include "scip/struct_scip.h"
+
 
 #ifdef WITH_DEBUG_SOLUTION
 
@@ -69,7 +65,6 @@ struct SCIP_DebugSolData
    SCIP_Bool             solisachieved;      /**< means if current best solution is better than the given debug solution */
    SCIP_Real             debugsolval;        /**< objective value for debug solution */
    SCIP_Bool             debugsoldisabled;   /**< flag indicating if debugging of solution was disabled or not */
-   SCIP_Bool             warningprinted;     /**< flag indicating if a warning was already printed */
 };
 
 
@@ -94,7 +89,6 @@ SCIP_RETCODE SCIPdebugSolDataCreate(
    (*debugsoldata)->solisachieved = FALSE;
    (*debugsoldata)->debugsolval = 0.0;
    (*debugsoldata)->debugsoldisabled = TRUE;
-   (*debugsoldata)->warningprinted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -114,35 +108,29 @@ SCIP_Bool debugSolutionAvailable(
    SCIP_SET*             set                 /**< global SCIP settings */
    )
 {
-   SCIP_DEBUGSOLDATA* debugsoldata;
-
    assert(set != NULL);
 
-   debugsoldata = SCIPsetGetDebugSolData(set);
-
    /* check whether a debug solution is specified */
-    if( strcmp(set->misc_debugsol, "-") == 0 )
-    {
-       if( !debugsoldata->warningprinted )
-       {
-          SCIPmessagePrintWarning(SCIPgetMessagehdlr(set->scip), "SCIP is compiled with 'DEBUGSOL=true' but no debug solution is given:\n ");
-          SCIPmessagePrintWarning(SCIPgetMessagehdlr(set->scip), "*** Please set the parameter 'misc/debugsol' and reload the problem again to use the debugging-mechanism ***\n\n");
-          debugsoldata->warningprinted = TRUE;
-       }
-       return FALSE;
-    }
-    else
-    {
-       debugsoldata->warningprinted = FALSE;
-       return TRUE;
-    }
+   if( strcmp(set->misc_debugsol, "-") == 0 )
+   {
+      if( SCIPdebugSolIsEnabled(set->scip) )
+      {
+         SCIPdebugSolDisable(set->scip);
+         SCIPmessagePrintWarning(SCIPgetMessagehdlr(set->scip),
+               "SCIP is compiled with 'DEBUGSOL=true' but no debug solution is given:\n");
+         SCIPmessagePrintWarning(SCIPgetMessagehdlr(set->scip),
+               "*** Please set the parameter 'misc/debugsol' and reload the problem again to use the debugging-mechanism ***\n\n");
+      }
+      return FALSE;
+   }
+   return TRUE;
 }
 
 /** reads solution from given file into given arrays */
 static
 SCIP_RETCODE readSolfile(
    SCIP_SET*             set,                /**< global SCIP settings */
-   const char*           solfilename,        /**< solution filename to read */
+   const char*           filename,           /**< solution filename to read */
    SCIP_SOL**            debugsolptr,
    SCIP_Real*            debugsolvalptr,
    SCIP_STAGE*           debugsolstageptr,
@@ -152,18 +140,17 @@ SCIP_RETCODE readSolfile(
    int*                  valssize            /**< pointer to store the length of the variable names and solution values arrays */
    )
 {
+   SCIP_FILE* file;
    SCIP_VAR** vars;
    SCIP_Real* solvalues;
-   SCIP_FILE* file;
    SCIP_SOL* debugsol;
    SCIP_Real debugsolval;
-   int nonvalues;
-   int nfound;
-   int i;
    SCIP_Bool unknownvariablemessage;
+   int lineno;
+   int i;
 
    assert(set != NULL);
-   assert(solfilename != NULL);
+   assert(filename != NULL);
    assert(names != NULL);
    assert(*names == NULL);
    assert(vals != NULL);
@@ -171,112 +158,157 @@ SCIP_RETCODE readSolfile(
    assert(nvals != NULL);
    assert(valssize != NULL);
 
-   printf("***** debug: reading solution file <%s>\n", solfilename);
+   printf("***** debug: reading solution file <%s>\n", filename);
 
    /* open solution file */
-   file = SCIPfopen(solfilename, "r");
+   file = SCIPfopen(filename, "r");
    if( file == NULL )
    {
-      SCIPerrorMessage("cannot open solution file <%s> specified in scip/debug.h\n", solfilename);
-      SCIPprintSysError(solfilename);
+      SCIPerrorMessage("cannot open solution file <%s> specified in scip/debug.h\n", filename);
+      SCIPprintSysError(filename);
       return SCIP_NOFILE;
    }
 
    /* read data */
-   nonvalues = 0;
    *valssize = 0;
    unknownvariablemessage = FALSE;
+   lineno = 0;
 
    while( !SCIPfeof(file) )
    {
-      char buf[SCIP_MAXSTRLEN];
-      char name[SCIP_MAXSTRLEN];
-      char objstring[SCIP_MAXSTRLEN];
-      char valuestring[SCIP_MAXSTRLEN];
+      /**@todo unlimit buffer size */
+      char buffer[SCIP_MAXSTRLEN];
+      const char* varname;
+      const char* valuestring;
+      char* endptr;
       SCIP_VAR* var;
-      SCIP_Real val;
-      int nread;
 
-      if( SCIPfgets(buf, SCIP_MAXSTRLEN, file) == NULL )
+      /* get next line */
+      if( SCIPfgets(buffer, (int)sizeof(buffer), file) == NULL )
       {
          if( SCIPfeof(file) )
             break;
          else
+         {
+            SCIPfclose(file);
             return SCIP_READERROR;
+         }
       }
+      ++lineno;
 
-      /* there are some lines which may preceed the solution information */
-      if( strncasecmp(buf, "solution status:", 16) == 0 || strncasecmp(buf, "objective value:", 16) == 0 ||
-         strncasecmp(buf, "Log started", 11) == 0 || strncasecmp(buf, "Variable Name", 13) == 0 ||
-         strncasecmp(buf, "All other variables", 19) == 0 || strncasecmp(buf, "\n", 1) == 0 ||
-         strncasecmp(buf, "NAME", 4) == 0 || strncasecmp(buf, "ENDATA", 6) == 0 )    /* allow parsing of SOL-format on the MIPLIB 2003 pages */
-      {
-         ++nonvalues;
+      /* there are some lines which may precede the solution information */
+      if( SCIPstrncasecmp(buffer, "solution status:", 16) == 0 || SCIPstrncasecmp(buffer, "objective value:", 16) == 0
+         || buffer[strspn(buffer, " \t\n\v\f\r")] == '\0' || SCIPstrncasecmp(buffer, "Log started", 11) == 0
+         || SCIPstrncasecmp(buffer, "Variable Name", 13) == 0 || SCIPstrncasecmp(buffer, "All other variables", 19) == 0
+         || SCIPstrncasecmp(buffer, "NAME", 4) == 0 || SCIPstrncasecmp(buffer, "ENDATA", 6) == 0 /* allow parsing of SOL-format on the MIPLIB 2003 pages */
+         || SCIPstrncasecmp(buffer, "=obj=", 5) == 0 ) /* avoid "unknown variable" warning when reading MIPLIB SOL files */
          continue;
-      }
 
-      /* cppcheck-suppress invalidscanf */
-      nread = sscanf(buf, "%s %s %s\n", name, valuestring, objstring);
-      if( nread < 2 )
+      /* tokenize the line */
+      varname = SCIPstrtok(buffer, " \t\v", &endptr);
+      valuestring = SCIPstrtok(NULL, " \t\n\v\f\r", &endptr);
+      if( valuestring == NULL )
       {
-         printf("invalid input line %d in solution file <%s>: <%s>\n", *nvals + nonvalues, solfilename, name);
+         SCIPerrorMessage("Invalid input line %d in solution file <%s>: <%s>.\n", lineno, filename, buffer);
          SCIPfclose(file);
          return SCIP_READERROR;
       }
 
       /* find the variable */
-      var = SCIPfindVar(set->scip, name);
+      var = SCIPfindVar(set->scip, varname);
       if( var == NULL )
       {
          if( !unknownvariablemessage )
          {
             SCIPverbMessage(set->scip, SCIP_VERBLEVEL_NORMAL, NULL, "unknown variable <%s> in line %d of solution file <%s>\n",
-               name, *nvals + nonvalues, solfilename);
+               varname, lineno, filename);
             SCIPverbMessage(set->scip, SCIP_VERBLEVEL_NORMAL, NULL, "  (further unknown variables are ignored)\n");
             unknownvariablemessage = TRUE;
          }
          continue;
       }
 
-      /* cast the value, check first for inv(alid) or inf(inite) ones that need special treatment */
-      if( strncasecmp(valuestring, "inv", 3) == 0 )
+      /* ignore invalid value */
+      if( SCIPstrncasecmp(valuestring, "inv", 3) == 0 )
+      {
+         SCIPdebugMsg(set->scip, "ignored invalid assignment for variable <%s>\n", varname);
          continue;
-      else if( strncasecmp(valuestring, "+inf", 4) == 0 || strncasecmp(valuestring, "inf", 3) == 0 )
-         val = SCIPsetInfinity(set);
-      else if( strncasecmp(valuestring, "-inf", 4) == 0 )
-         val = -SCIPsetInfinity(set);
-      else
+      }
+
+      /**@todo store exact debugsol */
       {
-         /* cppcheck-suppress invalidscanf */
-         nread = sscanf(valuestring, "%lf", &val);
-         if( nread != 1 )
+         SCIP_Real value;
+
+         if( SCIPstrncasecmp(valuestring, "+inf", 4) == 0 || SCIPstrncasecmp(valuestring, "inf", 3) == 0 )
+            value = SCIPsetInfinity(set);
+         else if( SCIPstrncasecmp(valuestring, "-inf", 4) == 0 )
+            value = -SCIPsetInfinity(set);
+         else if( !SCIPstrToRealValue(valuestring, &value, &endptr) || *endptr != '\0' )
          {
-            SCIPerrorMessage("Invalid solution value <%s> for variable <%s> in line %d of solution file <%s>.\n",
-                             valuestring, name, *nvals + nonvalues, solfilename);
-            SCIPfclose(file);
-            return SCIP_READERROR;
+#ifdef SCIP_WITH_EXACTSOLVE
+            /* convert exact value */
+            if( SCIPrationalIsString(valuestring) )
+            {
+               SCIP_RATIONAL* valueexact;
+
+               SCIP_CALL( SCIPrationalCreateString(SCIPblkmem(set->scip), &valueexact, valuestring) );
+
+               value = SCIPrationalGetReal(valueexact);
+
+               SCIPrationalFreeBlock(SCIPblkmem(set->scip), &valueexact);
+            }
+            else
+#endif
+            {
+               SCIPerrorMessage("Invalid solution value <%s> for variable <%s> in line %d of solution file <%s>.\n",
+                     valuestring, varname, lineno, filename);
+               SCIPfclose(file);
+               return SCIP_READERROR;
+            }
          }
-      }
 
-      /* allocate memory */
-      if( *nvals >= *valssize )
-      {
-         *valssize = MAX(2 * *valssize, (*nvals)+1);
-         SCIP_ALLOC( BMSreallocMemoryArray(names, *valssize) );
-         SCIP_ALLOC( BMSreallocMemoryArray(vals, *valssize) );
-      }
-      assert(*nvals < *valssize);
+         /* skip zero entry */
+         if( value == 0.0 ) /*lint !e777*/
+            continue;
 
-      /* store solution value in sorted list */
-      for( i = *nvals; i > 0 && strcmp(name, (*names)[i-1]) < 0; --i )
-      {
-         (*names)[i] = (*names)[i-1];
-         (*vals)[i] = (*vals)[i-1];
+         /* search insertion index in sorted list */
+         i = *nvals - 1;
+         while( i >= 0 && strcmp(varname, (*names)[i]) < 0 )
+            --i;
+
+         /* overwrite real solution */
+         if( i >= 0 && strcmp(varname, (*names)[i]) == 0 )
+         {
+            SCIPwarningMessage(set->scip, "Overwriting %lf with %lf for <%s> in line %d of solution file <%s>.\n",
+                  (*vals)[i], value, varname, lineno, filename);
+            (*vals)[i] = value;
+         }
+         /* add real solution */
+         else
+         {
+            int j;
+
+            if( *nvals >= *valssize )
+            {
+               *valssize = MAX(2 * (*valssize), (*nvals) + 1);
+               SCIP_ALLOC( BMSreallocMemoryArray(names, *valssize) );
+               SCIP_ALLOC( BMSreallocMemoryArray(vals, *valssize) );
+            }
+            assert(*nvals < *valssize);
+
+            ++i;
+            for( j = *nvals; j > i; --j )
+            {
+               (*names)[j] = (*names)[j - 1];
+               (*vals)[j] = (*vals)[j - 1];
+            }
+            SCIP_ALLOC( BMSduplicateMemoryArray(&(*names)[i], varname, strlen(varname)+1) );
+            (*vals)[i] = value;
+            ++(*nvals);
+         }
+
+         SCIPdebugMsg(set->scip, "found variable <%s>: value <%g>\n", varname, value);
       }
-      SCIP_ALLOC( BMSduplicateMemoryArray(&(*names)[i], name, strlen(name)+1) );
-      SCIPdebugMsg(set->scip, "found variable <%s>: value <%g>\n", (*names)[i], val);
-      (*vals)[i] = val;
-      (*nvals)++;
    }
 
    /* get memory for SCIP solution */
@@ -284,27 +316,22 @@ SCIP_RETCODE readSolfile(
    SCIP_ALLOC( BMSallocMemoryArray(&solvalues, *valssize) );
 
    debugsolval = 0.0;
-   nfound = 0;
 
    /* get solution value */
    for( i = 0; i < *nvals; ++i)
    {
-      SCIP_VAR* var;
-      var = SCIPfindVar(set->scip, (*names)[i]);
-      if( var != NULL )
-      {
-         vars[nfound] = var;
-         solvalues[nfound] = (*vals)[i];
-         ++nfound;
-         debugsolval += (*vals)[i] * SCIPvarGetObj(var);
-      }
+      SCIP_VAR* var = SCIPfindVar(set->scip, (*names)[i]);
+      assert(var != NULL);
+      vars[i] = var;
+      solvalues[i] = (*vals)[i];
+      debugsolval += solvalues[i] * SCIPvarGetObj(var);
    }
    SCIPdebugMsg(set->scip, "Debug Solution value is %g.\n", debugsolval);
 
 #ifdef SCIP_MORE_DEBUG
-   SCIPsortPtrReal((void**)vars, solvalues, sortVarsAfterNames, nfound);
+   SCIPsortPtrReal((void**)vars, solvalues, sortVarsAfterNames, *nvals);
 
-   for( i = 0; i < nfound - 1; ++i)
+   for( i = 0; i < *nvals - 1; ++i)
    {
       assert(strcmp(SCIPvarGetName(vars[i]), SCIPvarGetName(vars[i + 1])) != 0);
    }
@@ -317,7 +344,7 @@ SCIP_RETCODE readSolfile(
       *debugsolstageptr = SCIPgetStage(set->scip);
 
       /* set SCIP solution values */
-      SCIP_CALL( SCIPsetSolVals(set->scip, debugsol, nfound, vars, solvalues ) );
+      SCIP_CALL( SCIPsetSolVals(set->scip, debugsol, *nvals, vars, solvalues ) );
    }
 
    BMSfreeMemoryArray(&vars);
@@ -332,7 +359,7 @@ SCIP_RETCODE readSolfile(
    /* close file */
    SCIPfclose(file);
 
-   printf("***** debug: read %d non-zero entries (%d variables found)\n", *nvals, nfound);
+   printf("***** debug: found %d non-zero entries\n", *nvals);
 
    return SCIP_OKAY;
 }
@@ -347,13 +374,15 @@ SCIP_RETCODE readSolution(
 
    assert(set != NULL);
 
-   debugsoldata = SCIPsetGetDebugSolData(set);
-
    /* check whether a debug solution is available */
    if( !debugSolutionAvailable(set) )
       return SCIP_OKAY;
 
-   if( debugsoldata == NULL || debugsoldata->nsolvals > 0 )
+   debugsoldata = SCIPsetGetDebugSolData(set);
+   assert(debugsoldata != NULL);
+
+   /* check whether no debug solution is read */
+   if( debugsoldata->debugsol != NULL )
       return SCIP_OKAY;
 
    SCIP_CALL( readSolfile(set, set->misc_debugsol, &debugsoldata->debugsol, &debugsoldata->debugsolval,
@@ -668,6 +697,27 @@ SCIP_RETCODE isSolutionInNode(
             }
          }
       }
+      if( *solcontained && SCIPnodeGetNAddedConss(node) > 0 )
+      {
+         int i;
+         int naddedcons = 0;
+         SCIP_CONS** addedcons;
+
+         SCIPsetAllocBufferArray(set, &addedcons, SCIPnodeGetNAddedConss(node));
+
+         SCIPnodeGetAddedConss(node, addedcons, &naddedcons, SCIPnodeGetNAddedConss(node));
+
+         for( i = 0; i < naddedcons && *solcontained; ++i )
+         {
+            SCIP_RESULT result = SCIP_FEASIBLE;
+            SCIP_CALL( SCIPcheckCons(set->scip, addedcons[i], debugsoldata->debugsol , TRUE, TRUE, FALSE, &result) );
+
+            if( result != SCIP_FEASIBLE )
+               *solcontained = FALSE;
+         }
+
+         SCIPsetFreeBufferArray(set, &addedcons);
+      }
    }
 
    /* remember the status of the current node */
@@ -691,6 +741,35 @@ SCIP_RETCODE SCIPdebugFreeSol(
    {
       SCIP_CALL( SCIPfreeSol(set->scip, &debugsoldata->debugsol) );
    }
+
+   return SCIP_OKAY;
+}
+
+/** clears the debug solution */
+SCIP_RETCODE SCIPdebugClearSol(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_DEBUGSOLDATA* debugsoldata;
+   int s;
+
+   assert(scip != NULL);
+
+   debugsoldata = SCIPsetGetDebugSolData(scip->set);
+   assert(debugsoldata != NULL);
+
+   if( debugsoldata->debugsol != NULL )
+   {
+      SCIP_CALL( SCIPfreeSol(scip, &debugsoldata->debugsol) );
+   }
+   SCIP_CALL( SCIPcreateOrigSol(scip, &debugsoldata->debugsol, NULL) );
+
+   for( s = debugsoldata->nsolvals - 1; s >= 0; --s )
+      BMSfreeMemoryArrayNull(&(debugsoldata->solnames[s]));
+
+   debugsoldata->nsolvals = 0;
+   debugsoldata->debugsolval= 0.0;
+   debugsoldata->solisachieved = FALSE;
 
    return SCIP_OKAY;
 }
@@ -767,8 +846,8 @@ SCIP_RETCODE SCIPdebugFree(
    return SCIP_OKAY;
 }
 
-/** checks for validity of the debugging solution in given constraints */
-SCIP_RETCODE SCIPdebugCheckConss(
+/** checks for validity of the debugging solution in given active constraints */
+SCIP_RETCODE SCIPdebugCheckActiveConss(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_CONS**           conss,              /**< constraints to check for validity */
    int                   nconss              /**< number of given constraints */
@@ -820,6 +899,59 @@ SCIP_RETCODE SCIPdebugCheckConss(
          if( !solcontained )
             return SCIP_OKAY;
       }
+
+      SCIP_CALL( SCIPcheckCons(scip, conss[c], debugsoldata->debugsol, TRUE, TRUE, TRUE, &result) );
+
+      SCIPdebugMsg(scip, " -> checking of constraint %s returned result <%d>\n", SCIPconsGetName(conss[c]), result);
+
+      if( result != SCIP_FEASIBLE )
+      {
+         SCIPerrorMessage("constraint %s violates the debugging solution\n", SCIPconsGetName(conss[c]));
+         SCIPABORT();
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+/** checks for validity of the debugging solution for any globally valid constraints. */
+SCIP_RETCODE SCIPdebugCheckConss(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS**           conss,              /**< constraints to check for validity */
+   int                   nconss              /**< number of given constraints */
+   )
+{
+   SCIP_RESULT result;
+   int c;
+
+   SCIP_DEBUGSOLDATA* debugsoldata;
+   assert(scip->set != NULL);
+
+   /* check if we are in the original problem and not in a sub MIP */
+   if( !SCIPdebugSolIsEnabled(scip) )
+      return SCIP_OKAY;
+
+   /* check whether a debug solution is available */
+   if( !debugSolutionAvailable(scip->set) )
+      return SCIP_OKAY;
+
+   debugsoldata = SCIPsetGetDebugSolData(scip->set);
+
+   assert(conss != NULL || nconss == 0);
+   assert(debugsoldata->debugsol != NULL);
+
+   /* check if the incumbent solution is at least as good as the debug solution, so we can stop to check the debug
+    * solution
+    */
+   if( debugSolIsAchieved(scip->set) )
+      return SCIP_OKAY;
+
+   result = SCIP_FEASIBLE;
+
+   /* checking each given constraint against the debugging solution */
+   for( c = nconss - 1; c >= 0; --c )
+   {
+      assert(conss[c] != NULL);
 
       SCIP_CALL( SCIPcheckCons(scip, conss[c], debugsoldata->debugsol, TRUE, TRUE, TRUE, &result) );
 
@@ -1406,7 +1538,7 @@ SCIP_RETCODE SCIPdebugCheckAggregation(
    assert(var != NULL);
    assert(aggrvars != NULL);
    assert(scalars != NULL);
-   assert(naggrvars >= 1);
+   assert(naggrvars >= 0);
 
    /* when debugging was disabled the solution is not defined to be not valid in the current subtree */
    if( !SCIPdebugSolIsEnabled(set->scip) )
@@ -2181,8 +2313,8 @@ SCIP_RETCODE SCIPdebugCheckBInvRow(
 
 #endif
 
-/** checks, if SCIP is in one of the feasible stages */
-#ifndef NDEBUG
+/** checks if SCIP is in one of the feasible stages */
+#ifdef SCIP_CHECK_STAGE
 SCIP_RETCODE SCIPcheckStage(
    SCIP*                 scip,               /**< SCIP data structure */
    const char*           method,             /**< method that was called */

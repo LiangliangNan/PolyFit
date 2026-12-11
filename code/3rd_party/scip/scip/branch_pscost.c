@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -27,6 +27,7 @@
  * @brief  pseudo costs branching rule
  * @author Tobias Achterberg
  * @author Stefan Vigerske
+ * @author Krunal Patel
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
@@ -48,7 +49,7 @@
 #include "scip/scip_sol.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define BRANCHRULE_NAME          "pscost"
 #define BRANCHRULE_DESC          "branching on pseudo cost values"
@@ -66,6 +67,7 @@
 #define BRANCHRULE_NARYMINWIDTH_DEFAULT 0.001 /**< default minimal domain width in children when doing n-ary branching */
 #define BRANCHRULE_NARYWIDTHFAC_DEFAULT   2.0 /**< default factor of domain width in n-ary branching */
 #define BRANCHRULE_RANDSEED_DEFAULT        47 /**< initial random seed */
+#define BRANCHRULE_DISCOUNTFACTOR        0.2 /**< default discount factor for discounted pseudo costs */
 
 
 #define WEIGHTEDSCORING(data, min, max, sum) \
@@ -87,6 +89,7 @@ struct SCIP_BranchruleData
    int                   narymaxdepth;       /**< maximal depth where to do n-ary branching, -1 to turn off */
    SCIP_Real             naryminwidth;       /**< minimal domain width in children when doing n-ary branching, relative to global bounds */
    SCIP_Real             narywidthfactor;    /**< factor of domain width in n-ary branching */
+   SCIP_Real             discountfactor;     /**< discount factor for discounted pseudo costs.*/
 };
 
 /*
@@ -118,6 +121,9 @@ SCIP_RETCODE updateBestCandidate(
 
    SCIP_Real pscostdown;
    SCIP_Real pscostup;
+
+   SCIP_VARTYPE besttype;
+   SCIP_VARTYPE candtype;
 
    char strategy;
 
@@ -262,12 +268,12 @@ SCIP_RETCODE updateBestCandidate(
    /* we cannot branch on a huge value for a discrete variable, because we simply cannot enumerate such huge integer values in floating point
     * arithmetics
     */
-   if( SCIPvarGetType(cand) != SCIP_VARTYPE_CONTINUOUS && (SCIPisHugeValue(scip, candbrpoint) || SCIPisHugeValue(scip, -candbrpoint)) )
+   if( SCIPvarIsIntegral(cand) && (SCIPisHugeValue(scip, candbrpoint) || SCIPisHugeValue(scip, -candbrpoint)) )
       return SCIP_OKAY;
 
-   assert(SCIPvarGetType(cand) == SCIP_VARTYPE_CONTINUOUS || !SCIPisIntegral(scip, candbrpoint));
+   assert(!SCIPvarIsIntegral(cand) || !SCIPisIntegral(scip, candbrpoint));
 
-   if( SCIPvarGetType(cand) == SCIP_VARTYPE_CONTINUOUS )
+   if( !SCIPvarIsIntegral(cand) )
       strategy = (branchruledata->strategy == 'u' ? branchruledata->updatestrategy : branchruledata->strategy);
    else
       strategy = (branchruledata->strategy == 'u' ? 'l' : branchruledata->strategy);
@@ -398,7 +404,11 @@ SCIP_RETCODE updateBestCandidate(
       /* both are equally good */
    }
 
-   if( SCIPvarGetType(*bestvar) == SCIPvarGetType(cand) )
+   /* @TODO: handle implied integrality like in relpscost */
+   besttype = SCIPvarIsImpliedIntegral(*bestvar) ? SCIP_DEPRECATED_VARTYPE_IMPLINT : SCIPvarGetType(*bestvar);
+   candtype = SCIPvarIsImpliedIntegral(cand) ? SCIP_DEPRECATED_VARTYPE_IMPLINT : SCIPvarGetType(cand);
+
+   if( besttype == candtype )
    {
       /* if both have the same type, take the one with larger relative diameter */
       if( SCIPrelDiff(SCIPvarGetUbLocal(*bestvar), SCIPvarGetLbLocal(*bestvar)) < SCIPrelDiff(SCIPvarGetUbLocal(cand), SCIPvarGetLbLocal(cand)) )
@@ -419,7 +429,7 @@ SCIP_RETCODE updateBestCandidate(
    }
 
    /* take the one with better type ("more discrete") */
-   if( SCIPvarGetType(*bestvar) > SCIPvarGetType(cand) )
+   if( besttype > candtype )
    {
       /* cand is more discrete than bestvar */
       (*bestscore)    = branchscore;
@@ -428,7 +438,7 @@ SCIP_RETCODE updateBestCandidate(
       (*bestbrpoint)  = candbrpoint;
       return SCIP_OKAY;
    }
-   if( SCIPvarGetType(*bestvar) < SCIPvarGetType(cand) )
+   if( besttype < candtype )
    {
       /* bestvar is more discrete than cand */
       return SCIP_OKAY;
@@ -458,7 +468,7 @@ SCIP_RETCODE selectBranchVar(
    SCIP_VAR**            brvar,              /**< pointer to store the selected branching candidate or NULL if none */
    SCIP_Real*            brpoint             /**< pointer to store branching point of selected branching variable */
    )
-{ /*lint --e{850}*/ 
+{ /*lint --e{850}*/
    SCIP_BRANCHRULEDATA* branchruledata;
 
    SCIP_VAR* cand;
@@ -562,7 +572,8 @@ SCIP_DECL_BRANCHCOPY(branchCopyPscost)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of branchrule */
    SCIP_CALL( SCIPincludeBranchrulePscost(scip) );
@@ -609,6 +620,7 @@ SCIP_DECL_BRANCHINIT(branchInitPscost)
 static
 SCIP_DECL_BRANCHEXECLP(branchExeclpPscost)
 {  /*lint --e{715}*/
+   SCIP_BRANCHRULEDATA* branchruledata;
    SCIP_VAR** lpcands;
    SCIP_Real* lpcandssol;
    SCIP_Real bestscore;
@@ -618,9 +630,13 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpPscost)
    int c;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
+
+   branchruledata = SCIPbranchruleGetData(branchrule);
+   assert(branchruledata != NULL);
 
    SCIPdebugMsg(scip, "Execlp method of pscost branching\n");
 
@@ -637,7 +653,7 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpPscost)
       SCIP_Real rootsolval;
       SCIP_Real rootdiff;
 
-      score = SCIPgetVarPseudocostScore(scip, lpcands[c], lpcandssol[c]);
+      score = SCIPgetVarDPseudocostScore(scip, lpcands[c], lpcandssol[c], branchruledata->discountfactor);
       rootsolval = SCIPvarGetRootSol(lpcands[c]);
       rootdiff = REALABS(lpcandssol[c] - rootsolval);
       if( SCIPisSumGT(scip, score, bestscore) || (SCIPisSumEQ(scip, score, bestscore) && rootdiff > bestrootdiff) )
@@ -663,7 +679,10 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpPscost)
 }
 
 
-/** branching execution method for external candidates */
+/** branching execution method for external candidates
+ *
+ * @todo extend discounted pseudocosts for non-linear problems
+ */
 static
 SCIP_DECL_BRANCHEXECEXT(branchExecextPscost)
 {  /*lint --e{715}*/
@@ -677,9 +696,10 @@ SCIP_DECL_BRANCHEXECEXT(branchExecextPscost)
    int nchildren;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    branchruledata = SCIPbranchruleGetData(branchrule);
    assert(branchruledata != NULL);
@@ -805,6 +825,10 @@ SCIP_RETCODE SCIPincludeBranchrulePscost(
    SCIP_CALL( SCIPaddRealParam(scip, "branching/" BRANCHRULE_NAME "/narywidthfactor",
          "factor of domain width in n-ary branching when creating nodes with increasing distance from branching value",
          &branchruledata->narywidthfactor, FALSE, BRANCHRULE_NARYWIDTHFAC_DEFAULT, 1.0, SCIP_REAL_MAX, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddRealParam(scip, "branching/" BRANCHRULE_NAME "/discountfactor",
+         "discount factor for ancestral pseudo costs (0.0: disable discounted pseudo costs)",
+         &branchruledata->discountfactor, FALSE, BRANCHRULE_DISCOUNTFACTOR, 0.0, 1.0, NULL, NULL) );
 
    return SCIP_OKAY;
 }

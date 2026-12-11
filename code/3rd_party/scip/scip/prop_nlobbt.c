@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -56,7 +56,7 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define PROP_NAME              "nlobbt"
 #define PROP_DESC              "propagator template"
@@ -577,7 +577,7 @@ SCIP_RETCODE applyNlobbt(
       assert(var != NULL);
 
       /* skip binary or almost fixed variables */
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY
+      if( ( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(var) )
          || SCIPisFeasEQ(scip, SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var)) )
       {
          ++(propdata->currpos);
@@ -615,6 +615,21 @@ SCIP_RETCODE applyNlobbt(
 /*
  * Callback methods of propagator
  */
+
+/** copy method for propagating plugins (called when SCIP copies plugins) */
+static
+SCIP_DECL_PROPCOPY(propCopyNlobbt)
+{  /*lint --e{715}*/
+   assert(scip != NULL);
+   assert(prop != NULL);
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
+
+   /* call inclusion method of propagator */
+   SCIP_CALL( SCIPincludePropNlobbt(scip) );
+
+   return SCIP_OKAY;
+}
 
 /** destructor of propagator to free user data (called when SCIP is exiting) */
 static
@@ -738,6 +753,8 @@ SCIP_RETCODE SCIPincludePropNlobbt(
          propExecNlobbt, propdata) );
    assert(prop != NULL);
 
+   /* set non fundamental callbacks via setter functions */
+   SCIP_CALL( SCIPsetPropCopy(scip, prop, propCopyNlobbt) );
    SCIP_CALL( SCIPsetPropFree(scip, prop, propFreeNlobbt) );
    SCIP_CALL( SCIPsetPropInitsol(scip, prop, propInitsolNlobbt) );
    SCIP_CALL( SCIPsetPropExitsol(scip, prop, propExitsolNlobbt) );

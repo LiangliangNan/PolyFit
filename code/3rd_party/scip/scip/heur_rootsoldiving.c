@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -36,6 +36,7 @@
 #include "scip/pub_message.h"
 #include "scip/pub_var.h"
 #include "scip/scip_branch.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
@@ -47,7 +48,7 @@
 #include "scip/scip_sol.h"
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
-#include <string.h>
+
 
 #define HEUR_NAME         "rootsoldiving"
 #define HEUR_DESC         "LP diving heuristic that changes variable's objective values using root LP solution as guide"
@@ -105,7 +106,8 @@ SCIP_DECL_HEURCOPY(heurCopyRootsoldiving)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurRootsoldiving(scip) );
@@ -120,8 +122,9 @@ SCIP_DECL_HEURFREE(heurFreeRootsoldiving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -140,7 +143,8 @@ SCIP_DECL_HEURINIT(heurInitRootsoldiving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -164,7 +168,8 @@ SCIP_DECL_HEUREXIT(heurExitRootsoldiving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -187,10 +192,6 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
    SCIP_Real* objchgvals;
    int* softroundings;
    int* intvalrounds;
-   int nvars;
-   int nbinvars;
-   int nintvars;
-   int nlpcands;
    SCIP_LPSOLSTAT lpsolstat;
    SCIP_Real absstartobjval;
    SCIP_Real objstep;
@@ -203,6 +204,9 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
    SCIP_Longint ncalls;
    SCIP_Longint nlpiterations;
    SCIP_Longint maxnlpiterations;
+   int nvars;
+   int nenfovars;
+   int nlpcands;
    int depth;
    int maxdepth;
    int maxdivedepth;
@@ -212,10 +216,11 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
    int i;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
    assert(SCIPhasCurrentNodeLP(scip));
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DELAYED;
 
@@ -260,7 +265,7 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
    nlpiterations = SCIPgetNNodeLPIterations(scip);
    ncalls = SCIPheurGetNCalls(heur);
    nsolsfound = 10*SCIPheurGetNBestSolsFound(heur) + heurdata->nsuccess;
-   maxnlpiterations = (SCIP_Longint)((1.0 + 10.0*(nsolsfound+1.0)/(ncalls+1.0)) * heurdata->maxlpiterquot * nlpiterations);
+   maxnlpiterations = (SCIP_Longint)(((nsolsfound+1.0)/(ncalls+1.0)) * heurdata->maxlpiterquot * nlpiterations);
    maxnlpiterations += heurdata->maxlpiterofs;
 
    /* don't try to dive, if we took too many LP iterations during diving */
@@ -277,22 +282,24 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
    if( nlpcands == 0 )
       return SCIP_OKAY;
 
+   /* get all variables of LP */
+   vars = SCIPgetVars(scip);
+   nvars = SCIPgetNVars(scip);
+   nenfovars = nvars - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+   assert(nenfovars >= 0);
+
    /* calculate the maximal diving depth */
-   nvars = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip);
    if( SCIPgetNSolsFound(scip) == 0 )
-      maxdivedepth = (int)(heurdata->depthfacnosol * nvars);
+      maxdivedepth = (int)(heurdata->depthfacnosol * nenfovars);
    else
-      maxdivedepth = (int)(heurdata->depthfac * nvars);
+      maxdivedepth = (int)(heurdata->depthfac * nenfovars);
    maxdivedepth = MAX(maxdivedepth, 10);
 
    *result = SCIP_DIDNOTFIND;
 
-   /* get all variables of LP */
-   SCIP_CALL( SCIPgetVarsData(scip, &vars, &nvars, &nbinvars, &nintvars, NULL, NULL) );
-
    /* get root solution value of all binary and integer variables */
-   SCIP_CALL( SCIPallocBufferArray(scip, &rootsol, nbinvars + nintvars) );
-   for( i = 0; i < nbinvars + nintvars; i++ )
+   SCIP_CALL( SCIPallocBufferArray(scip, &rootsol, nenfovars) );
+   for( i = 0; i < nenfovars; i++ )
       rootsol[i] = SCIPvarGetRootSol(vars[i]);
 
    /* get current LP objective value, and calculate length of a single step in an objective coefficient */
@@ -302,13 +309,13 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
    objstep = absstartobjval / 10.0;
 
    /* initialize array storing the preferred soft rounding directions and counting the integral value rounds */
-   SCIP_CALL( SCIPallocBufferArray(scip, &softroundings, nbinvars + nintvars) );
-   BMSclearMemoryArray(softroundings, nbinvars + nintvars);
-   SCIP_CALL( SCIPallocBufferArray(scip, &intvalrounds, nbinvars + nintvars) );
-   BMSclearMemoryArray(intvalrounds, nbinvars + nintvars);
+   SCIP_CALL( SCIPallocBufferArray(scip, &softroundings, nenfovars) );
+   BMSclearMemoryArray(softroundings, nenfovars);
+   SCIP_CALL( SCIPallocBufferArray(scip, &intvalrounds, nenfovars) );
+   BMSclearMemoryArray(intvalrounds, nenfovars);
 
    /* allocate temporary memory for buffering objective changes */
-   SCIP_CALL( SCIPallocBufferArray(scip, &objchgvals, nbinvars + nintvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &objchgvals, nenfovars) );
 
    /* start diving */
    SCIP_CALL( SCIPstartDive(scip) );
@@ -343,7 +350,7 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
       SCIP_CALL( SCIPlinkLPSol(scip, heurdata->sol) );
       SCIP_CALL( SCIProundSol(scip, heurdata->sol, &success) );
 
-      if( success )
+      if( success && !SCIPisExact(scip) )
       {
          SCIPdebugMsg(scip, "rootsoldiving found roundable primal solution: obj=%g\n", SCIPgetSolOrigObj(scip, heurdata->sol));
 
@@ -375,7 +382,7 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
        *   - if x*_j is integral, or j is a continuous variable, set obj'_j = alpha * obj_j
        *   - otherwise, set obj'_j = alpha * obj_j + sign(x*_j - x~_j)
        */
-      for( i = 0; i < nbinvars + nintvars; i++ )
+      for( i = 0; i < nenfovars; i++ )
       {
          SCIP_VAR* var;
          SCIP_Real solval;
@@ -456,7 +463,7 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
       if( !boundschanged )
       {
          /* apply cached changes on integer variables */
-         for( i = 0; i < nbinvars + nintvars; ++i )
+         for( i = 0; i < nenfovars; ++i )
          {
             SCIP_VAR* var;
 
@@ -468,7 +475,7 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
          }
 
          /* fade out the objective values of the continuous variables */
-         for( i = nbinvars + nintvars; i < nvars; i++ )
+         for( i = nenfovars; i < nvars; i++ )
          {
             SCIP_VAR* var;
 
@@ -558,6 +565,13 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
       SCIP_CALL( SCIPlinkLPSol(scip, heurdata->sol) );
       SCIPdebugMsg(scip, "rootsoldiving found primal solution: obj=%g\n", SCIPgetSolOrigObj(scip, heurdata->sol));
 
+      /* in exact mode we have to end diving prior to trying the solution */
+      if( SCIPisExact(scip) )
+      {
+         SCIP_CALL( SCIPunlinkSol(scip, heurdata->sol) );
+         SCIP_CALL( SCIPendDive(scip) );
+      }
+
       /* try to add solution to SCIP */
       SCIP_CALL( SCIPtrySol(scip, heurdata->sol, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
 
@@ -570,7 +584,10 @@ SCIP_DECL_HEUREXEC(heurExecRootsoldiving) /*lint --e{715}*/
    }
 
    /* end diving */
-   SCIP_CALL( SCIPendDive(scip) );
+   if( SCIPinDive(scip) )
+   {
+      SCIP_CALL( SCIPendDive(scip) );
+   }
 
    if( *result == SCIP_FOUNDSOL )
       heurdata->nsuccess++;
@@ -608,6 +625,9 @@ SCIP_RETCODE SCIPincludeHeurRootsoldiving(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecRootsoldiving, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyRootsoldiving) );

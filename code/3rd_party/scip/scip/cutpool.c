@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -669,6 +669,9 @@ SCIP_RETCODE SCIPcutpoolAddRow(
    if( row->len == 0 )
       return SCIP_OKAY;
 
+   /* ensure validity of minidx and maxidx for hash key comparison */
+   (void)SCIProwGetMaxidx(row, set);
+
    othercut = (SCIP_CUT*)SCIPhashtableRetrieve(cutpool->hashtable, (void*)row);
    /* check in hash table, if cut already exists in the pool */
    if( othercut == NULL )
@@ -750,11 +753,10 @@ SCIP_RETCODE SCIPcutpoolAddNewRow(
       return SCIP_INVALIDDATA;
    }
 
-   assert(! row->inglobalcutpool);
+   assert(!row->inglobalcutpool);
 
-   /* only called to ensure that minidx and maxidx are up-to-date */
-   (void) SCIProwGetMaxidx(row, set);
-   assert(row->validminmaxidx);
+   /* ensure validity of minidx and maxidx for hash key comparison */
+   (void)SCIProwGetMaxidx(row, set);
 
    /* create the cut */
    SCIP_CALL( cutCreate(&cut, blkmem, row) );
@@ -1144,8 +1146,8 @@ SCIP_Longint SCIPcutpoolGetNCutsAdded(
 /** adds the maximum number of cuts that were stored in the pool;
  *  this is primarily used to keep statistics when SCIP performs a restart */
 void SCIPcutpoolAddMaxNCuts(
-   SCIP_CUTPOOL*         cutpool,             /**< cut pool */
-   SCIP_Longint          ncuts                /**< number of cuts to add */
+   SCIP_CUTPOOL*         cutpool,            /**< cut pool */
+   SCIP_Longint          ncuts               /**< number of cuts to add */
    )
 {
    assert(cutpool != NULL);
@@ -1156,8 +1158,8 @@ void SCIPcutpoolAddMaxNCuts(
 /** sets time in seconds used for separating cuts from the pool;
  *  this is primarily used to keep statistics when SCIP performs a restart */
 void SCIPcutpoolSetTime(
-   SCIP_CUTPOOL*         cutpool,             /**< cut pool */
-   SCIP_Real             time                 /**< poolclock time */
+   SCIP_CUTPOOL*         cutpool,            /**< cut pool */
+   SCIP_Real             time                /**< poolclock time */
    )
 {
    assert(cutpool != NULL);
@@ -1168,8 +1170,8 @@ void SCIPcutpoolSetTime(
 /** adds the number of times the cut pool was separated;
  *  this is primarily used to keep statistics when SCIP performs a restart */
 void SCIPcutpoolAddNCalls(
-   SCIP_CUTPOOL*         cutpool,             /**< cut pool */
-   SCIP_Longint          ncalls               /**< ncalls */
+   SCIP_CUTPOOL*         cutpool,            /**< cut pool */
+   SCIP_Longint          ncalls              /**< ncalls */
    )
 {
    assert(cutpool != NULL);
@@ -1180,8 +1182,8 @@ void SCIPcutpoolAddNCalls(
 /** adds the number of times the cut pool was separated at the root;
  *  this is primarily used to keep statistics when SCIP performs a restart */
 void SCIPcutpoolAddNRootCalls(
-   SCIP_CUTPOOL*         cutpool,             /**< cut pool */
-   SCIP_Longint          nrootcalls           /**< nrootcalls */
+   SCIP_CUTPOOL*         cutpool,            /**< cut pool */
+   SCIP_Longint          nrootcalls          /**< nrootcalls */
    )
 {
    assert(cutpool != NULL);
@@ -1192,8 +1194,8 @@ void SCIPcutpoolAddNRootCalls(
 /** adds the total number of cuts that were added to the pool;
  *  this is primarily used to keep statistics when SCIP performs a restart */
 void SCIPcutpoolAddNCutsFound(
-   SCIP_CUTPOOL*         cutpool,             /**< cut pool */
-   SCIP_Longint          ncutsfound           /**< total number of cuts added to cut pool */
+   SCIP_CUTPOOL*         cutpool,            /**< cut pool */
+   SCIP_Longint          ncutsfound          /**< total number of cuts added to cut pool */
    )
 {
    assert(cutpool != NULL);
@@ -1204,9 +1206,9 @@ void SCIPcutpoolAddNCutsFound(
 /** adds the total number of cuts that were separated from the pool;
  *  this is primarily used to keep statistics when SCIP performs a restart */
 void SCIPcutpoolAddNCutsAdded(
-   SCIP_CUTPOOL*         cutpool,             /**< cut pool */
-   SCIP_Longint          ncutsadded           /**< total number of cuts added from cut pool to sepastore */
-)
+   SCIP_CUTPOOL*         cutpool,            /**< cut pool */
+   SCIP_Longint          ncutsadded          /**< total number of cuts added from cut pool to sepastore */
+   )
 {
    assert(cutpool != NULL);
 

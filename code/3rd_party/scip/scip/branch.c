@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -159,6 +159,7 @@ SCIP_RETCODE SCIPbranchcandCreate(
    (*branchcand)->nimpllpfracs = 0;
    (*branchcand)->npriolpcands = 0;
    (*branchcand)->npriolpbins = 0;
+   (*branchcand)->nenfoimpllpfracs = 0;
    (*branchcand)->lpmaxpriority = INT_MIN;
    (*branchcand)->externcandssize = 0;
    (*branchcand)->nexterncands = 0;
@@ -236,6 +237,7 @@ SCIP_RETCODE branchcandCalcLPCands(
       SCIP_Real primsol;
       SCIP_Real frac;
       SCIP_VARTYPE vartype;
+      SCIP_IMPLINTTYPE impltype;
       int branchpriority;
       int ncols;
       int c;
@@ -254,6 +256,7 @@ SCIP_RETCODE branchcandCalcLPCands(
       branchcand->nimpllpfracs = 0;
       branchcand->npriolpcands = 0;
       branchcand->npriolpbins = 0;
+      branchcand->nenfoimpllpfracs = 0;
       for( c = 0; c < ncols; ++c )
       {
          col = cols[c];
@@ -262,7 +265,7 @@ SCIP_RETCODE branchcandCalcLPCands(
          assert(col->lpipos >= 0);
 
          primsol = SCIPcolGetPrimsol(col);
-         assert(primsol < SCIP_INVALID);
+         assert(primsol != SCIP_INVALID);  /*lint !e777*/
          assert(SCIPsetIsInfinity(set, -col->lb) || SCIPsetIsFeasGE(set, primsol, col->lb));
          assert(SCIPsetIsInfinity(set, col->ub) || SCIPsetIsFeasLE(set, primsol, col->ub));
 
@@ -279,7 +282,8 @@ SCIP_RETCODE branchcandCalcLPCands(
           * of the candidates array for some rounding heuristics
           */
          vartype = SCIPvarGetType(var);
-         if( vartype == SCIP_VARTYPE_CONTINUOUS )
+         impltype = SCIPvarGetImplType(var);
+         if( vartype == SCIP_VARTYPE_CONTINUOUS && impltype == SCIP_IMPLINTTYPE_NONE )
             continue;
 
          /* ignore fixed variables (due to numerics, it is possible, that the LP solution of a fixed integer variable
@@ -306,20 +310,28 @@ SCIP_RETCODE branchcandCalcLPCands(
          insertpos = branchcand->nlpcands + branchcand->nimpllpfracs;
          assert(insertpos < branchcand->lpcandssize);
 
-         if( vartype == SCIP_VARTYPE_IMPLINT )
+         if( impltype != SCIP_IMPLINTTYPE_NONE )
             branchpriority = INT_MIN;
 
-         assert(vartype == SCIP_VARTYPE_IMPLINT || branchpriority >= INT_MIN/2);
-         /* ensure that implicit variables are stored at the end of the array */
-         if( vartype != SCIP_VARTYPE_IMPLINT && branchcand->nimpllpfracs > 0 )
-         {
-            assert(branchcand->lpcands[branchcand->nlpcands] != NULL
-                  && SCIPvarGetType(branchcand->lpcands[branchcand->nlpcands]) == SCIP_VARTYPE_IMPLINT );
+         assert(impltype != SCIP_IMPLINTTYPE_NONE || branchpriority >= INT_MIN/2);
 
+         /* ensure that unenforced implied integral variables are stored at the end of the array */
+         if( branchcand->nimpllpfracs > branchcand->nenfoimpllpfracs && vartype != SCIP_VARTYPE_CONTINUOUS )
+         {
+            branchcand->lpcands[insertpos] = branchcand->lpcands[branchcand->nlpcands + branchcand->nenfoimpllpfracs];
+            branchcand->lpcandssol[insertpos] = branchcand->lpcandssol[branchcand->nlpcands + branchcand->nenfoimpllpfracs];
+            branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[branchcand->nlpcands + branchcand->nenfoimpllpfracs];
+            assert(SCIPvarIsImpliedIntegral(branchcand->lpcands[insertpos]));
+            insertpos = branchcand->nlpcands + branchcand->nenfoimpllpfracs;
+         }
+
+         /* ensure that enforced implied integral variables are stored before the end of the array */
+         if( branchcand->nenfoimpllpfracs > 0 && impltype == SCIP_IMPLINTTYPE_NONE )
+         {
             branchcand->lpcands[insertpos] = branchcand->lpcands[branchcand->nlpcands];
             branchcand->lpcandssol[insertpos] = branchcand->lpcandssol[branchcand->nlpcands];
             branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[branchcand->nlpcands];
-
+            assert(SCIPvarIsImpliedIntegral(branchcand->lpcands[insertpos]));
             insertpos = branchcand->nlpcands;
          }
 
@@ -336,6 +348,7 @@ SCIP_RETCODE branchcandCalcLPCands(
                insertpos = 0;
             }
             branchcand->npriolpcands = 1;
+            assert(!SCIPvarIsImpliedIntegral(var));
             branchcand->npriolpbins = (vartype == SCIP_VARTYPE_BINARY ? 1 : 0);
             branchcand->lpmaxpriority = branchpriority;
          }
@@ -352,7 +365,9 @@ SCIP_RETCODE branchcandCalcLPCands(
                branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[branchcand->npriolpcands];
                insertpos = branchcand->npriolpcands;
             }
-            branchcand->npriolpcands++;
+            ++branchcand->npriolpcands;
+
+            assert(!SCIPvarIsImpliedIntegral(var));
             if( vartype == SCIP_VARTYPE_BINARY )
             {
                if( insertpos != branchcand->npriolpbins )
@@ -362,7 +377,7 @@ SCIP_RETCODE branchcandCalcLPCands(
                   branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[branchcand->npriolpbins];
                   insertpos = branchcand->npriolpbins;
                }
-               branchcand->npriolpbins++;
+               ++branchcand->npriolpbins;
             }
          }
          /* insert variable at the correct position of the candidates storage */
@@ -371,10 +386,15 @@ SCIP_RETCODE branchcandCalcLPCands(
          branchcand->lpcandsfrac[insertpos] = frac;
 
          /* increase the counter depending on the variable type */
-         if( vartype != SCIP_VARTYPE_IMPLINT )
-            branchcand->nlpcands++;
+         if( impltype == SCIP_IMPLINTTYPE_NONE )
+            ++branchcand->nlpcands;
          else
-            branchcand->nimpllpfracs++;
+         {
+            ++branchcand->nimpllpfracs;
+
+            if( vartype != SCIP_VARTYPE_CONTINUOUS )
+               ++branchcand->nenfoimpllpfracs;
+         }
 
          SCIPsetDebugMsg(set, " -> candidate %d: var=<%s>, sol=%g, frac=%g, prio=%d (max: %d) -> pos %d\n",
             branchcand->nlpcands, SCIPvarGetName(var), primsol, frac, branchpriority, branchcand->lpmaxpriority,
@@ -387,8 +407,8 @@ SCIP_RETCODE branchcandCalcLPCands(
        */
       for( c = 0; c < branchcand->nlpcands + branchcand->nimpllpfracs; ++c )
       {
-         assert(c >= branchcand->nlpcands || SCIPvarGetType(branchcand->lpcands[c]) != SCIP_VARTYPE_IMPLINT);
-         assert(c < branchcand->nlpcands || SCIPvarGetType(branchcand->lpcands[c]) == SCIP_VARTYPE_IMPLINT);
+         assert(SCIPvarIsImpliedIntegral(branchcand->lpcands[c]) == (c >= branchcand->nlpcands));
+         assert((SCIPvarGetType(branchcand->lpcands[c]) == SCIP_VARTYPE_CONTINUOUS) == (c >= branchcand->nlpcands + branchcand->nenfoimpllpfracs));
       }
 #endif
 
@@ -412,7 +432,7 @@ SCIP_RETCODE SCIPbranchcandGetLPCands(
    SCIP_Real**           lpcandsfrac,        /**< pointer to store the array of LP candidate fractionalities, or NULL */
    int*                  nlpcands,           /**< pointer to store the number of LP branching candidates, or NULL */
    int*                  npriolpcands,       /**< pointer to store the number of candidates with maximal priority, or NULL */
-   int*                  nfracimplvars       /**< pointer to store the number of implicit fractional variables, or NULL */
+   int*                  nfracimplvars       /**< pointer to store the number of fractional continuous implied integral variables, or NULL */
    )
 {
    /* calculate branching candidates */
@@ -426,12 +446,12 @@ SCIP_RETCODE SCIPbranchcandGetLPCands(
    if( lpcandsfrac != NULL )
       *lpcandsfrac = branchcand->lpcandsfrac;
    if( nlpcands != NULL )
-      *nlpcands = branchcand->nlpcands;
+      *nlpcands = branchcand->nlpcands + branchcand->nenfoimpllpfracs;
    if( npriolpcands != NULL )
       *npriolpcands = (set->branch_preferbinary && branchcand->npriolpbins > 0 ? branchcand->npriolpbins
          : branchcand->npriolpcands);
    if( nfracimplvars != NULL )
-      *nfracimplvars = branchcand->nimpllpfracs;
+      *nfracimplvars = branchcand->nimpllpfracs - branchcand->nenfoimpllpfracs;
 
    return SCIP_OKAY;
 }
@@ -446,7 +466,7 @@ SCIP_RETCODE SCIPbranchcandGetExternCands(
    int*                  nprioexterncands,   /**< pointer to store the number of candidates with maximal priority, or NULL */
    int*                  nprioexternbins,    /**< pointer to store the number of binary candidates with maximal priority, or NULL */
    int*                  nprioexternints,    /**< pointer to store the number of integer candidates with maximal priority, or NULL */
-   int*                  nprioexternimpls    /**< pointer to store the number of implicit integer candidates with maximal priority, 
+   int*                  nprioexternimpls    /**< pointer to store the number of implicit integer candidates with maximal priority,
                                               *   or NULL */
    )
 {
@@ -574,20 +594,18 @@ SCIP_RETCODE SCIPbranchcandAddExternCand(
    SCIP_Real             solval              /**< value of the variable in the current solution */
    )
 {
-   SCIP_VARTYPE vartype;
-   int branchpriority;
+   SCIP_VARTYPE vartype = SCIPvarGetType(var);
+   SCIP_IMPLINTTYPE impltype = SCIPvarGetImplType(var);
+   int branchpriority = SCIPvarGetBranchPriority(var);
    int insertpos;
 
    assert(branchcand != NULL);
-   assert(var != NULL);
    assert(!SCIPsetIsEQ(set, SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var))); /* the variable should not be fixed yet */
-   assert(SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS || !SCIPsetIsEQ(set, SCIPsetCeil(set, SCIPvarGetLbLocal(var)), SCIPsetFloor(set, SCIPvarGetUbLocal(var)))); /* a discrete variable should also not be fixed, even after rounding bounds to integral values */
+   assert((vartype == SCIP_VARTYPE_CONTINUOUS && impltype == SCIP_IMPLINTTYPE_NONE) || !SCIPsetIsEQ(set, SCIPsetCeil(set, SCIPvarGetLbLocal(var)), SCIPsetFloor(set, SCIPvarGetUbLocal(var)))); /* a discrete variable should also not be fixed, even after rounding bounds to integral values */
    assert(SCIPvarGetStatus(var) != SCIP_VARSTATUS_MULTAGGR || !SCIPsetIsEQ(set, SCIPvarGetMultaggrLbLocal(var, set), SCIPvarGetMultaggrUbLocal(var, set))); /* also the current bounds of a multi-aggregated variable should not be fixed yet */
    assert(branchcand->nprioexterncands <= branchcand->nexterncands);
    assert(branchcand->nexterncands <= branchcand->externcandssize);
 
-   vartype = SCIPvarGetType(var);
-   branchpriority = SCIPvarGetBranchPriority(var);
    insertpos = branchcand->nexterncands;
 
    SCIP_CALL( ensureExterncandsSize(branchcand, set, branchcand->nexterncands+1) );
@@ -610,16 +628,22 @@ SCIP_RETCODE SCIPbranchcandAddExternCand(
       insertpos = 0;
 
       branchcand->nprioexterncands = 1;
-      branchcand->nprioexternbins = (vartype == SCIP_VARTYPE_BINARY ? 1 : 0);
-      branchcand->nprioexternints = (vartype == SCIP_VARTYPE_INTEGER ? 1 : 0);
-      branchcand->nprioexternimpls = (vartype == SCIP_VARTYPE_IMPLINT ? 1 : 0);
+      branchcand->nprioexternbins = 0;
+      branchcand->nprioexternints = 0;
+      branchcand->nprioexternimpls = 0;
+      if( impltype != SCIP_IMPLINTTYPE_NONE )
+         branchcand->nprioexternimpls = 1;
+      else if( vartype == SCIP_VARTYPE_BINARY )
+         branchcand->nprioexternbins = 1;
+      else if( vartype == SCIP_VARTYPE_INTEGER )
+         branchcand->nprioexternints = 1;
       branchcand->externmaxpriority = branchpriority;
    }
    else if( branchpriority == branchcand->externmaxpriority )
    {
       /* candidate has equal priority as the current maximum:
        * move away the first non-maximal priority candidate, move the current candidate to the correct
-       * slot (binaries first, integers next, implicit integers next, continuous last) and increase the number 
+       * slot (binaries first, integers next, implicit integers next, continuous last) and increase the number
        * of maximal priority candidates
        */
       if( insertpos != branchcand->nprioexterncands )
@@ -631,7 +655,7 @@ SCIP_RETCODE SCIPbranchcandAddExternCand(
          insertpos = branchcand->nprioexterncands;
       }
       branchcand->nprioexterncands++;
-      if( vartype == SCIP_VARTYPE_BINARY || vartype == SCIP_VARTYPE_INTEGER || vartype == SCIP_VARTYPE_IMPLINT )
+      if( vartype != SCIP_VARTYPE_CONTINUOUS || impltype != SCIP_IMPLINTTYPE_NONE )
       {
          if( insertpos != branchcand->nprioexternbins + branchcand->nprioexternints + branchcand->nprioexternimpls )
          {
@@ -646,15 +670,16 @@ SCIP_RETCODE SCIPbranchcandAddExternCand(
          }
          branchcand->nprioexternimpls++;
 
-         if( vartype == SCIP_VARTYPE_BINARY || vartype == SCIP_VARTYPE_INTEGER )
+         if( impltype == SCIP_IMPLINTTYPE_NONE )
          {
+            assert(vartype != SCIP_VARTYPE_CONTINUOUS);
             if( insertpos != branchcand->nprioexternbins + branchcand->nprioexternints )
             {
-               branchcand->externcands[insertpos] = 
+               branchcand->externcands[insertpos] =
                   branchcand->externcands[branchcand->nprioexternbins + branchcand->nprioexternints];
-               branchcand->externcandsscore[insertpos] = 
+               branchcand->externcandsscore[insertpos] =
                   branchcand->externcandsscore[branchcand->nprioexternbins + branchcand->nprioexternints];
-               branchcand->externcandssol[insertpos] = 
+               branchcand->externcandssol[insertpos] =
                   branchcand->externcandssol[branchcand->nprioexternbins + branchcand->nprioexternints];
 
                insertpos = branchcand->nprioexternbins + branchcand->nprioexternints;
@@ -742,6 +767,14 @@ SCIP_Bool SCIPbranchcandContainsExternCand(
       /* variable has equal priority as the current maximum:
        * look for it in the correct slot (binaries first, integers next, implicit integers next, continuous last)
        */
+      if( SCIPvarIsImpliedIntegral(var) )
+      {
+         /* the variable is implicit integer, look at the slots containing implicit integers */
+         for( i = 0; i < branchcand->nprioexternimpls; i++ )
+            if( branchcand->externcands[branchcand->nprioexternbins + branchcand->nprioexternints + i] == var )
+               return TRUE;
+         return FALSE;
+      }
       if( vartype == SCIP_VARTYPE_BINARY )
       {
          /* the variable is binary, look at the first branchcand->nprioexternbins slots */
@@ -758,17 +791,9 @@ SCIP_Bool SCIPbranchcandContainsExternCand(
                return TRUE;
          return FALSE;
       }
-      if( vartype == SCIP_VARTYPE_IMPLINT )
-      {
-         /* the variable is implicit integer, look at the slots containing implicit integers */
-         for( i = 0; i < branchcand->nprioexternimpls; i++ )
-            if( branchcand->externcands[branchcand->nprioexternbins + branchcand->nprioexternints + i] == var )
-               return TRUE;
-         return FALSE;
-      }
       /* the variable is continuous, look at the slots containing continuous variables */
       assert(vartype == SCIP_VARTYPE_CONTINUOUS);
-      for( i = branchcand->nprioexternbins + branchcand->nprioexternints + branchcand->nprioexternimpls; 
+      for( i = branchcand->nprioexternbins + branchcand->nprioexternints + branchcand->nprioexternimpls;
            i < branchcand->nprioexterncands; i++ )
          if( branchcand->externcands[i] == var )
             return TRUE;
@@ -807,14 +832,12 @@ SCIP_RETCODE SCIPbranchcandGetPseudoCands(
 
       /* pseudo branching candidates are non-fixed binary, integer, and implicit integer variables */
       npcs = 0;
-      for( v = 0; v < prob->nbinvars + prob->nintvars + prob->nimplvars; ++v )
+      for( v = 0; v < SCIPprobGetNBinVars(prob) + SCIPprobGetNIntVars(prob) + SCIPprobGetNImplVars(prob); ++v )
       {
-         var = prob->vars[v];
+         var = SCIPprobGetVars(prob)[v];
          assert(var != NULL);
          assert(SCIPvarGetStatus(var) == SCIP_VARSTATUS_LOOSE || SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN);
-         assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY
-            || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER
-            || SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT);
+         assert(SCIPvarIsIntegral(var));
          assert(SCIPsetIsFeasIntegral(set, SCIPvarGetLbLocal(var)));
          assert(SCIPsetIsFeasIntegral(set, SCIPvarGetUbLocal(var)));
          assert(SCIPsetIsLE(set, SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var)));
@@ -909,6 +932,7 @@ void branchcandInsertPseudoCand(
    )
 {
    SCIP_VARTYPE vartype;
+   SCIP_IMPLINTTYPE impltype;
    int branchpriority;
 
    assert(branchcand != NULL);
@@ -917,6 +941,7 @@ void branchcandInsertPseudoCand(
    assert(branchcand->npseudocands <= branchcand->pseudocandssize);
 
    vartype = SCIPvarGetType(var);
+   impltype = SCIPvarGetImplType(var);
    branchpriority = SCIPvarGetBranchPriority(var);
 
    SCIPdebugMessage("inserting pseudo candidate <%s> of type %d and priority %d into candidate set at position %d (maxprio: %d)\n",
@@ -937,8 +962,16 @@ void branchcandInsertPseudoCand(
          insertpos = 0;
       }
       branchcand->npriopseudocands = 1;
-      branchcand->npriopseudobins = (vartype == SCIP_VARTYPE_BINARY ? 1 : 0);
-      branchcand->npriopseudoints = (vartype == SCIP_VARTYPE_INTEGER ? 1 : 0);
+      if( impltype != SCIP_IMPLINTTYPE_NONE )
+      {
+         branchcand->npriopseudobins = 0;
+         branchcand->npriopseudoints = 0;
+      }
+      else
+      {
+         branchcand->npriopseudobins = (vartype == SCIP_VARTYPE_BINARY ? 1 : 0);
+         branchcand->npriopseudoints = (vartype == SCIP_VARTYPE_INTEGER ? 1 : 0);
+      }
       branchcand->pseudomaxpriority = branchpriority;
    }
    else if( branchpriority == branchcand->pseudomaxpriority )
@@ -954,7 +987,7 @@ void branchcandInsertPseudoCand(
          insertpos = branchcand->npriopseudocands;
       }
       branchcand->npriopseudocands++;
-      if( vartype == SCIP_VARTYPE_BINARY || vartype == SCIP_VARTYPE_INTEGER )
+      if( vartype != SCIP_VARTYPE_CONTINUOUS && impltype == SCIP_IMPLINTTYPE_NONE )
       {
          if( insertpos != branchcand->npriopseudobins + branchcand->npriopseudoints )
          {
@@ -1061,7 +1094,7 @@ void branchcandRemovePseudoCand(
    if( freepos < branchcand->npriopseudobins )
    {
       /* a binary candidate of maximal priority was removed */
-      assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY);
+      assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(var));
       if( freepos != branchcand->npriopseudobins - 1 )
       {
          branchcand->pseudocands[freepos] = branchcand->pseudocands[branchcand->npriopseudobins - 1];
@@ -1075,7 +1108,7 @@ void branchcandRemovePseudoCand(
    if( freepos < branchcand->npriopseudobins + branchcand->npriopseudoints )
    {
       /* a binary or integer candidate of maximal priority was removed */
-      assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER);
+      assert(SCIPvarIsNonimpliedIntegral(var));
       if( freepos != branchcand->npriopseudobins + branchcand->npriopseudoints - 1 )
       {
          branchcand->pseudocands[freepos] =
@@ -1143,7 +1176,7 @@ SCIP_RETCODE SCIPbranchcandUpdateVar(
    assert(var != NULL);
 
    if( (SCIPvarGetStatus(var) == SCIP_VARSTATUS_LOOSE || SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN)
-      && SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS
+      && SCIPvarIsIntegral(var)
       && SCIPsetIsLT(set, SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var)) )
    {
       /* variable is neither continuous nor fixed and has non-empty domain: make sure it is member of the pseudo branching candidate list */
@@ -1162,7 +1195,7 @@ SCIP_RETCODE SCIPbranchcandUpdateVar(
          || SCIPvarGetStatus(var) == SCIP_VARSTATUS_AGGREGATED
          || SCIPvarGetStatus(var) == SCIP_VARSTATUS_MULTAGGR
          || SCIPvarGetStatus(var) == SCIP_VARSTATUS_NEGATED
-         || SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS
+         || !SCIPvarIsIntegral(var)
          || SCIPsetIsGE(set, SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var)));
 
       /* variable is continuous or fixed or has empty domain: make sure it is not member of the pseudo branching candidate list */
@@ -1324,6 +1357,7 @@ SCIP_RETCODE doBranchruleCreate(
    (*branchrule)->ndomredsfound = 0;
    (*branchrule)->nchildren = 0;
    (*branchrule)->initialized = FALSE;
+   (*branchrule)->exact = FALSE;
 
    /* add parameters */
    (void) SCIPsnprintf(paramname, SCIP_MAXSTRLEN, "branching/%s/priority", name);
@@ -1551,7 +1585,8 @@ SCIP_RETCODE SCIPbranchruleExecLPSol(
 
    *result = SCIP_DIDNOTRUN;
    if( branchrule->branchexeclp != NULL
-      && (branchrule->maxdepth == -1 || branchrule->maxdepth >= SCIPtreeGetCurrentDepth(tree)) )
+      && (branchrule->maxdepth == -1 || branchrule->maxdepth >= SCIPtreeGetCurrentDepth(tree))
+      && (!set->exact_enable || branchrule->exact) )
    {
       SCIP_Real loclowerbound;
       SCIP_Real glblowerbound;
@@ -1658,7 +1693,8 @@ SCIP_RETCODE SCIPbranchruleExecExternSol(
 
    *result = SCIP_DIDNOTRUN;
    if( branchrule->branchexecext != NULL
-      && (branchrule->maxdepth == -1 || branchrule->maxdepth >= SCIPtreeGetCurrentDepth(tree)) )
+      && (branchrule->maxdepth == -1 || branchrule->maxdepth >= SCIPtreeGetCurrentDepth(tree))
+      && (!set->exact_enable || branchrule->exact) )
    {
       SCIP_Real loclowerbound;
       SCIP_Real glblowerbound;
@@ -1763,7 +1799,8 @@ SCIP_RETCODE SCIPbranchruleExecPseudoSol(
 
    *result = SCIP_DIDNOTRUN;
    if( branchrule->branchexecps != NULL
-      && (branchrule->maxdepth == -1 || branchrule->maxdepth >= SCIPtreeGetCurrentDepth(tree)) )
+      && (branchrule->maxdepth == -1 || branchrule->maxdepth >= SCIPtreeGetCurrentDepth(tree))
+      && (!set->exact_enable || branchrule->exact) )
    {
       SCIP_Real loclowerbound;
       SCIP_Real glblowerbound;
@@ -1864,6 +1901,16 @@ void SCIPbranchruleSetData(
    assert(branchrule != NULL);
 
    branchrule->branchruledata = branchruledata;
+}
+
+/** marks this branching rule as safe to use in exact solving mode */
+void SCIPbranchruleMarkExact(
+   SCIP_BRANCHRULE*      branchrule          /**< branching rule */
+   )
+{
+   assert(branchrule != NULL);
+
+   branchrule->exact = TRUE;
 }
 
 /** sets copy method of branching rule */
@@ -2181,7 +2228,6 @@ SCIP_Bool SCIPbranchruleIsInitialized(
 
 
 
-
 /*
  * branching methods
  */
@@ -2280,7 +2326,7 @@ SCIP_Real SCIPbranchGetScoreMultiple(
 /** computes a branching point for a (not necessarily discrete) variable
  * a suggested branching point is first projected onto the box
  * if no point is suggested, then the value in the current LP or pseudo solution is used
- * if this value is at infinity, then 0.0 projected onto the bounds and then moved inside the interval is used 
+ * if this value is at infinity, then 0.0 projected onto the bounds and then moved inside the interval is used
  * for a discrete variable, it is ensured that the returned value is fractional
  * for a continuous variable, the parameter branching/clamp defines how far a branching point need to be from the bounds of a variable
  * the latter is only applied if no point has been suggested, or the suggested point is not inside the variable's interval
@@ -2312,27 +2358,37 @@ SCIP_Real SCIPbranchGetBranchingPoint(
       /* first, project it onto the current domain */
       branchpoint = MAX(lb, MIN(suggestion, ub));
 
-      if( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS )
+      if( SCIPvarIsIntegral(var) )
       {
-         /* if it is a discrete variable, then round it down and up and accept this choice */
+         /* if it is a discrete variable, then try to round it down and up and accept this choice */
          if( SCIPsetIsEQ(set, branchpoint, ub) )
          {
-            /* in the right branch, variable is fixed to its current upper bound */
-            return SCIPsetFloor(set, branchpoint) - 0.5;
+            /* if branchpoint is at ub, then create branches [lb,ub-1] and [ub,ub], that is branch on ub-0.5
+             * however, if ub is too large, then ub-0.5 = ub (in double precision)
+             * in that case, fall back to the code below, which branches closer to the middle of [lb,ub]
+             */
+            branchpoint = SCIPsetFloor(set, branchpoint) - 0.5;
+            if( branchpoint < ub )
+               return branchpoint;
          }
          else
          {
-            /* in the  left branch, variable is fixed to its current lower bound */
-            return SCIPsetFloor(set, branchpoint) + 0.5;
+            /* create branches [lb,branchpoint] and [branchpoint+1,ub]
+             * however, if |branchpoint| is too large, then branchpoint+0.5 = branchpoint (in double precision)
+             * in that case, fall back to the code below, which branches closer to the middle of [lb,ub]
+             */
+            branchpoint = SCIPsetFloor(set, branchpoint) + 0.5;
+            if( branchpoint > lb )
+               return branchpoint;
          }
       }
       else if( (SCIPsetIsInfinity(set, -lb) || SCIPsetIsRelGT(set, branchpoint, lb)) &&
                 (SCIPsetIsInfinity(set,  ub) || SCIPsetIsRelLT(set, branchpoint, ub)) )
       {
-         /* if it is continuous and inside the box, then accept it */ 
+         /* if it is continuous and inside the box, then accept it */
          return branchpoint;
       }
-      /* if it is continuous and suggestion is on of the bounds, continue below */
+      /* if it is continuous and suggestion is one of the bounds, continue below */
    }
    else
    {
@@ -2389,7 +2445,7 @@ SCIP_Real SCIPbranchGetBranchingPoint(
          branchpoint = 0.0;
    }
    else if( SCIPsetIsInfinity(set, -branchpoint) )
-   { 
+   {
       /* if value is at -infty, then the lower bound should be at -infinity */
       assert(SCIPsetIsInfinity(set, -lb));
 
@@ -2403,7 +2459,7 @@ SCIP_Real SCIPbranchGetBranchingPoint(
    assert(SCIPsetIsInfinity(set,  ub) || SCIPsetIsLE(set, branchpoint, ub));
    assert(SCIPsetIsInfinity(set, -lb) || SCIPsetIsGE(set, branchpoint, lb));
 
-   if( SCIPvarGetType(var) >= SCIP_VARTYPE_IMPLINT )
+   if( !SCIPvarIsNonimpliedIntegral(var) )
    {
       if( !SCIPsetIsInfinity(set, -lb) || !SCIPsetIsInfinity(set, ub) )
       {
@@ -2464,7 +2520,7 @@ SCIP_Real SCIPbranchGetBranchingPoint(
       }
 
       /* ensure fractional branching point for implicit integer variables */
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT && SCIPsetIsIntegral(set, branchpoint) )
+      if( SCIPvarIsImpliedIntegral(var) && SCIPsetIsIntegral(set, branchpoint) )
       {
          /* if branchpoint is integral but not on bounds, then it should be one of the value {lb+1, ..., ub-1} */
          assert(SCIPsetIsGE(set, SCIPsetRound(set, branchpoint), lb + 1.0));
@@ -2482,13 +2538,25 @@ SCIP_Real SCIPbranchGetBranchingPoint(
       /* discrete variables */
       if( branchpoint <= lb + 0.5 )
       {
-         /* if branchpoint is on lower bound, create one branch with x = lb and one with x >= lb+1 */
-         return lb + 0.5;
+         /* if branchpoint is on lower bound, create one branch with x = lb and one with x >= lb+1
+          * however, if |lb| is huge, then lb + 0.5 == lb
+          * in that case, branch at middle of [lb,ub]
+          */
+         branchpoint = lb + 0.5;
+         if( branchpoint == lb )  /*lint !e777*/
+            branchpoint = 0.5 * (lb+ub);
+         return branchpoint;
       }
       else if( branchpoint >= ub - 0.5 )
       {
-         /* if branchpoint is on upper bound, create one branch with x = ub and one with x <= ub-1 */
-         return ub - 0.5;
+         /* if branchpoint is on upper bound, create one branch with x = ub and one with x <= ub-1
+          * however, if |ub| is huge, then ub - 0.5 == ub
+          * in that case, branch at middle of [lb,ub]
+          */
+         branchpoint = ub - 0.5;
+         if( branchpoint == ub )  /*lint !e777*/
+            branchpoint = 0.5 * (lb+ub);
+         return branchpoint;
       }
       else if( SCIPsetIsIntegral(set, branchpoint) )
       {
@@ -2523,13 +2591,14 @@ SCIP_RETCODE SCIPbranchExecLP(
    SCIP_SEPASTORE*       sepastore,          /**< separation storage */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_Real             cutoffbound,        /**< global upper cutoff bound */
    SCIP_Bool             allowaddcons,       /**< should adding constraints be allowed to avoid a branching? */
    SCIP_RESULT*          result              /**< pointer to store the result of the branching (s. branch.h) */
    )
 {
    int i;
-   int nalllpcands;  /* sum of binary, integer, and implicit branching candidates */
+   int nalllpcands;  /* sum of binary and integer branching candidates */
 
    assert(branchcand != NULL);
    assert(result != NULL);
@@ -2542,9 +2611,9 @@ SCIP_RETCODE SCIPbranchExecLP(
    assert((branchcand->npriolpcands == 0) == (branchcand->nlpcands == 0));
 
    SCIPsetDebugMsg(set, "branching on LP solution with %d (+%d) fractional (+implicit fractional) variables (%d of maximal priority)\n",
-      branchcand->nlpcands, branchcand->nimpllpfracs, branchcand->npriolpcands);
+      branchcand->nlpcands, branchcand->nenfoimpllpfracs, branchcand->npriolpcands);
 
-   nalllpcands = branchcand->nlpcands + branchcand->nimpllpfracs;
+   nalllpcands = branchcand->nlpcands + branchcand->nenfoimpllpfracs;
    /* do nothing, if no fractional variables exist */
    if( nalllpcands == 0 )
       return SCIP_OKAY;
@@ -2554,8 +2623,8 @@ SCIP_RETCODE SCIPbranchExecLP(
     */
    if( branchcand->pseudomaxpriority > branchcand->lpmaxpriority )
    {
-      SCIP_CALL( SCIPbranchExecPseudo(blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand, eventqueue, cutoffbound,
-            allowaddcons, result) );
+      SCIP_CALL( SCIPbranchExecPseudo(blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand, eventqueue, eventfilter,
+            cutoffbound, allowaddcons, result) );
       assert(*result != SCIP_DIDNOTRUN && *result != SCIP_DIDNOTFIND);
       return SCIP_OKAY;
    }
@@ -2598,16 +2667,326 @@ SCIP_RETCODE SCIPbranchExecLP(
       assert(0 <= bestcand && bestcand < nalllpcands);
 
       var = branchcand->lpcands[bestcand];
-      assert(SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS);
-      assert(branchcand->nlpcands == 0 || SCIPvarGetType(var) != SCIP_VARTYPE_IMPLINT);
+      assert(SCIPvarIsIntegral(var));
+      assert(branchcand->nlpcands == 0 || !SCIPvarIsImpliedIntegral(var));
 
       assert(!SCIPsetIsEQ(set, SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var)));
 
-      SCIP_CALL( SCIPtreeBranchVar(tree, reopt, blkmem, set, stat, transprob, origprob, lp, branchcand, eventqueue, var, SCIP_INVALID,
+      SCIP_CALL( SCIPtreeBranchVar(tree, reopt, blkmem, set, stat, transprob, origprob, lp, branchcand, eventqueue, eventfilter, var, SCIP_INVALID,
             NULL, NULL, NULL) );
 
       *result = SCIP_BRANCHED;
    }
+
+   return SCIP_OKAY;
+}
+
+/** calculates branching candidates for LP solution branching (fractional variables) */
+static
+SCIP_RETCODE branchcandCalcLPCandsExact(
+   SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics */
+   SCIP_LP*              lp                  /**< current LP data */
+   )
+{
+   SCIP_COL** cols;
+   SCIP_VAR* var;
+   SCIP_COL* col;
+   SCIP_RATIONAL* tmp;
+   SCIP_Real primsol;
+   SCIP_Real frac;
+   SCIP_VARTYPE vartype;
+   SCIP_IMPLINTTYPE impltype;
+   int branchpriority;
+   int ncols;
+   int c;
+   int insertpos;
+
+   assert(branchcand != NULL);
+   assert(stat != NULL);
+   assert(branchcand->validlpcandslp <= stat->lpcount);
+   assert(lp != NULL);
+   assert(lp->solved);
+   assert(SCIPlpGetSolstat(lp) == SCIP_LPSOLSTAT_OPTIMAL || SCIPlpGetSolstat(lp) == SCIP_LPSOLSTAT_UNBOUNDEDRAY);
+   /* this should only be called when fp-methods did not find any candidates */
+   assert(branchcand->nlpcands == 0);
+   assert(branchcand->validlpcandslp == stat->lpcount);
+
+   SCIPsetDebugMsg(set, "calculating LP branching candidates exactly: validlp=%" SCIP_LONGINT_FORMAT ", lpcount=%" SCIP_LONGINT_FORMAT "\n",
+      branchcand->validlpcandslp, stat->lpcount);
+
+   if( SCIPlpGetSolstat(lp) == SCIP_LPSOLSTAT_UNBOUNDEDRAY )
+   {
+      branchcand->lpmaxpriority = INT_MIN / 2;
+      branchcand->nlpcands = 0;
+      branchcand->npriolpcands = 0;
+      branchcand->npriolpbins = 0;
+      branchcand->nimpllpfracs = 0;
+      branchcand->nenfoimpllpfracs = 0;
+      branchcand->validlpcandslp = stat->lpcount;
+
+      SCIPsetDebugMsg(set, " LP is unbounded -> no branching candidates\n");
+      return SCIP_OKAY;
+   }
+
+   /* always recalculate */
+   SCIPsetDebugMsg(set, " -> recalculating LP branching candidates exactly\n");
+
+   cols = SCIPlpGetCols(lp);
+   ncols = SCIPlpGetNCols(lp);
+
+   /* construct the LP branching candidate set, moving the candidates with maximal priority to the front */
+   SCIP_CALL( ensureLpcandsSize(branchcand, set, ncols) );
+
+   branchcand->lpmaxpriority = INT_MIN / 2;
+   branchcand->nlpcands = 0;
+   branchcand->nimpllpfracs = 0;
+   branchcand->npriolpcands = 0;
+   branchcand->npriolpbins = 0;
+   branchcand->nenfoimpllpfracs = 0;
+
+   SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &tmp) );
+
+   for( c = 0; c < ncols; ++c )
+   {
+      col = cols[c];
+      assert(col != NULL);
+      assert(col->lppos == c);
+      assert(col->lpipos >= 0);
+
+      primsol = SCIPcolGetPrimsol(col);
+      assert(primsol < SCIP_INVALID);
+      assert(SCIPsetIsInfinity(set, -col->lb) || SCIPsetIsFeasGE(set, primsol, col->lb));
+      assert(SCIPsetIsInfinity(set, col->ub) || SCIPsetIsFeasLE(set, primsol, col->ub));
+
+      var = col->var;
+      assert(var != NULL);
+      assert(SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN);
+      assert(SCIPvarGetCol(var) == col);
+
+      /* LP branching candidates are fractional binary and integer variables; implicit variables are kept at the end
+      * of the candidates array for some rounding heuristics
+      */
+      vartype = SCIPvarGetType(var);
+      impltype = SCIPvarGetImplType(var);
+      if( vartype == SCIP_VARTYPE_CONTINUOUS && impltype == SCIP_IMPLINTTYPE_NONE )
+         continue;
+
+      /* ignore fixed variables (due to numerics, it is possible, that the LP solution of a fixed integer variable
+      * (with large fixed value) is fractional in terms of absolute feasibility measure)
+      */
+      if( SCIPvarGetLbLocal(var) >= SCIPvarGetUbLocal(var) - 0.5 )
+         continue;
+
+      SCIPrationalSetReal(tmp, primsol);
+
+      /* check, if the LP solution value is fractional */
+      if( SCIPrationalIsIntegral(tmp) )
+         continue;
+
+      SCIPrationalGetFrac(tmp, tmp);
+      frac = SCIPrationalGetReal(tmp);
+
+      /* insert candidate in candidate list */
+      branchpriority = SCIPvarGetBranchPriority(var);
+      insertpos = branchcand->nlpcands + branchcand->nimpllpfracs;
+      assert(insertpos < branchcand->lpcandssize);
+
+      if( impltype != SCIP_IMPLINTTYPE_NONE )
+         branchpriority = INT_MIN;
+
+      assert(impltype != SCIP_IMPLINTTYPE_NONE || branchpriority >= INT_MIN/2);
+
+      /* ensure that unenforced implied integral variables are stored at the end of the array */
+      if( branchcand->nimpllpfracs > branchcand->nenfoimpllpfracs && vartype != SCIP_VARTYPE_CONTINUOUS )
+      {
+         branchcand->lpcands[insertpos] = branchcand->lpcands[branchcand->nlpcands + branchcand->nenfoimpllpfracs];
+         branchcand->lpcandssol[insertpos] = branchcand->lpcandssol[branchcand->nlpcands + branchcand->nenfoimpllpfracs];
+         branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[branchcand->nlpcands + branchcand->nenfoimpllpfracs];
+         assert(SCIPvarIsImpliedIntegral(branchcand->lpcands[insertpos]));
+         insertpos = branchcand->nlpcands + branchcand->nenfoimpllpfracs;
+      }
+
+      /* ensure that enforced implied integral variables are stored before the end of the array */
+      if( branchcand->nenfoimpllpfracs > 0 && impltype == SCIP_IMPLINTTYPE_NONE )
+      {
+         branchcand->lpcands[insertpos] = branchcand->lpcands[branchcand->nlpcands];
+         branchcand->lpcandssol[insertpos] = branchcand->lpcandssol[branchcand->nlpcands];
+         branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[branchcand->nlpcands];
+         assert(SCIPvarIsImpliedIntegral(branchcand->lpcands[insertpos]));
+         insertpos = branchcand->nlpcands;
+      }
+
+      if( branchpriority > branchcand->lpmaxpriority )
+      {
+         /* candidate has higher priority than the current maximum:
+         * move it to the front and declare it to be the single best candidate
+         */
+         if( insertpos != 0 )
+         {
+            branchcand->lpcands[insertpos] = branchcand->lpcands[0];
+            branchcand->lpcandssol[insertpos] = branchcand->lpcandssol[0];
+            branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[0];
+            insertpos = 0;
+         }
+         branchcand->npriolpcands = 1;
+         assert(!SCIPvarIsImpliedIntegral(var));
+         branchcand->npriolpbins = (vartype == SCIP_VARTYPE_BINARY ? 1 : 0);
+         branchcand->lpmaxpriority = branchpriority;
+      }
+      else if( branchpriority == branchcand->lpmaxpriority )
+      {
+         /* candidate has equal priority as the current maximum:
+         * move away the first non-maximal priority candidate, move the current candidate to the correct
+         * slot (binaries first) and increase the number of maximal priority candidates
+         */
+         if( insertpos != branchcand->npriolpcands )
+         {
+            branchcand->lpcands[insertpos] = branchcand->lpcands[branchcand->npriolpcands];
+            branchcand->lpcandssol[insertpos] = branchcand->lpcandssol[branchcand->npriolpcands];
+            branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[branchcand->npriolpcands];
+            insertpos = branchcand->npriolpcands;
+         }
+         ++branchcand->npriolpcands;
+
+         assert(!SCIPvarIsImpliedIntegral(var));
+         if( vartype == SCIP_VARTYPE_BINARY )
+         {
+            if( insertpos != branchcand->npriolpbins )
+            {
+               branchcand->lpcands[insertpos] = branchcand->lpcands[branchcand->npriolpbins];
+               branchcand->lpcandssol[insertpos] = branchcand->lpcandssol[branchcand->npriolpbins];
+               branchcand->lpcandsfrac[insertpos] = branchcand->lpcandsfrac[branchcand->npriolpbins];
+               insertpos = branchcand->npriolpbins;
+            }
+            ++branchcand->npriolpbins;
+         }
+      }
+      /* insert variable at the correct position of the candidates storage */
+      branchcand->lpcands[insertpos] = var;
+      branchcand->lpcandssol[insertpos] = primsol;
+      branchcand->lpcandsfrac[insertpos] = frac;
+
+      /* increase the counter depending on the variable type */
+      if( impltype == SCIP_IMPLINTTYPE_NONE )
+         ++branchcand->nlpcands;
+      else
+      {
+         ++branchcand->nimpllpfracs;
+
+         if( vartype != SCIP_VARTYPE_CONTINUOUS )
+            ++branchcand->nenfoimpllpfracs;
+      }
+
+      SCIPsetDebugMsg(set, " -> candidate %d: var=<%s>, sol=%g, frac=%g, prio=%d (max: %d) -> pos %d\n",
+         branchcand->nlpcands, SCIPvarGetName(var), primsol, frac, branchpriority, branchcand->lpmaxpriority,
+         insertpos);
+   }
+
+#ifndef NDEBUG
+   /* in debug mode we assert that the variables are positioned correctly (binaries and integers first,
+   * implicit integers last)
+   */
+   for( c = 0; c < branchcand->nlpcands + branchcand->nimpllpfracs; ++c )
+   {
+      assert(SCIPvarIsImpliedIntegral(branchcand->lpcands[c]) == (c >= branchcand->nlpcands));
+      assert((SCIPvarGetType(branchcand->lpcands[c]) == SCIP_VARTYPE_CONTINUOUS) == (c >= branchcand->nlpcands + branchcand->nenfoimpllpfracs));
+   }
+#endif
+
+   branchcand->validlpcandslp = stat->lpcount;
+
+   assert(0 <= branchcand->npriolpcands && branchcand->npriolpcands <= branchcand->nlpcands);
+
+   SCIPsetDebugMsg(set, " -> %d fractional variables (%d of maximal priority)\n", branchcand->nlpcands, branchcand->npriolpcands);
+
+   SCIPrationalFreeBuffer(set->buffer, &tmp);
+
+   return SCIP_OKAY;
+}
+
+/** calls branching rules to branch on an LP solution; if no fractional variables exist, the result is SCIP_DIDNOTRUN;
+ *  if the branch priority of an unfixed variable is larger than the maximal branch priority of the fractional
+ *  variables, pseudo solution branching is applied on the unfixed variables with maximal branch priority
+ */
+SCIP_RETCODE SCIPbranchExecLPExact(
+   BMS_BLKMEM*           blkmem,             /**< block memory for parameter settings */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics */
+   SCIP_PROB*            transprob,          /**< transformed problem after presolve */
+   SCIP_PROB*            origprob,           /**< original problem */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LP*              lp,                 /**< current LP data */
+   SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
+   SCIP_Real             cutoffbound,        /**< global upper cutoff bound */
+   SCIP_Bool             allowaddcons,       /**< should adding constraints be allowed to avoid a branching? */
+   SCIP_RESULT*          result              /**< pointer to store the result of the branching (s. branch.h) */
+   )
+{
+   int i;
+   int nalllpcands;  /* sum of binary and integer branching candidates */
+
+   assert(branchcand != NULL);
+   assert(result != NULL);
+
+   *result = SCIP_DIDNOTRUN;
+
+   /* calculate branching candidates */
+   SCIP_CALL( branchcandCalcLPCandsExact(branchcand, set, stat, lp) );
+   assert(0 <= branchcand->npriolpcands && branchcand->npriolpcands <= branchcand->nlpcands);
+   assert((branchcand->npriolpcands == 0) == (branchcand->nlpcands == 0));
+
+   SCIPsetDebugMsg(set, "branching on LP solution with %d (+%d) fractional (+implicit fractional) variables (%d of maximal priority)\n",
+      branchcand->nlpcands, branchcand->nenfoimpllpfracs, branchcand->npriolpcands);
+
+   nalllpcands = branchcand->nlpcands + branchcand->nenfoimpllpfracs;
+   /* do nothing, if no fractional variables exist */
+   if( nalllpcands == 0 )
+      return SCIP_OKAY;
+
+   /* if there is a non-fixed variable with higher priority than the maximal priority of the fractional candidates,
+    * use pseudo solution branching instead
+    */
+   if( branchcand->pseudomaxpriority > branchcand->lpmaxpriority )
+   {
+      SCIP_CALL( SCIPbranchExecPseudo(blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand, eventqueue,
+            eventfilter, cutoffbound, allowaddcons, result) );
+      assert(*result != SCIP_DIDNOTRUN && *result != SCIP_DIDNOTFIND);
+      return SCIP_OKAY;
+   }
+
+   /* it does not make sense to call the normal branching rules, due to assumed very small fractionalities,
+    * SCIP is not designed to branch on such values. So we simply branch on the first possible variable
+    */
+   for( i = 0; i < branchcand->nlpcands && *result != SCIP_BRANCHED; i++ )
+   {
+      SCIP_VAR* branchvar;
+
+      branchvar = branchcand->lpcands[i];
+
+#ifndef NDEBUG
+      {
+         SCIP_RATIONAL* tmp;
+         SCIP_Real branchval;
+
+         SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &tmp) );
+         branchval = branchcand->lpcandssol[i];
+         SCIPrationalSetReal(tmp, branchval);
+         assert(!SCIPrationalIsIntegral(tmp));
+         SCIPrationalFreeBuffer(set->buffer, &tmp);
+      }
+#endif
+
+      SCIP_CALL( SCIPtreeBranchVarExact(tree, reopt, blkmem, set, stat, transprob, origprob, lp,
+            branchcand, eventqueue, eventfilter, branchvar, NULL, NULL) );
+      *result = SCIP_BRANCHED;
+   }
+   /* reset the validlpcandslp to recalculate the branchcands for normal branching */
+   branchcand->validlpcandslp = -1;
 
    return SCIP_OKAY;
 }
@@ -2625,6 +3004,7 @@ SCIP_RETCODE SCIPbranchExecExtern(
    SCIP_SEPASTORE*       sepastore,          /**< separation storage */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_Real             cutoffbound,        /**< global upper cutoff bound */
    SCIP_Bool             allowaddcons,       /**< should adding constraints be allowed to avoid a branching? */
    SCIP_RESULT*          result              /**< pointer to store the result of the branching (s. branch.h) */
@@ -2654,8 +3034,8 @@ SCIP_RETCODE SCIPbranchExecExtern(
       /* @todo: adjust this, that also LP branching might be called, if lpmaxpriority != externmaxpriority.
        * Therefor, it has to be clear which of both has the higher priority
        */
-      SCIP_CALL( SCIPbranchExecPseudo(blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand, eventqueue, cutoffbound,
-            allowaddcons, result) );
+      SCIP_CALL( SCIPbranchExecPseudo(blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand, eventqueue, eventfilter,
+            cutoffbound, allowaddcons, result) );
       assert(*result != SCIP_DIDNOTRUN && *result != SCIP_DIDNOTFIND);
       return SCIP_OKAY;
    }
@@ -2727,7 +3107,7 @@ SCIP_RETCODE SCIPbranchExecExtern(
       SCIPsetDebugMsg(set, "no branching method succeeded; fallback selected to branch on variable <%s> with bounds [%g, %g] on value %g\n",
          SCIPvarGetName(var), SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var), val);
 
-      SCIP_CALL( SCIPtreeBranchVar(tree, reopt, blkmem, set, stat, transprob, origprob, lp, branchcand, eventqueue, var, val,
+      SCIP_CALL( SCIPtreeBranchVar(tree, reopt, blkmem, set, stat, transprob, origprob, lp, branchcand, eventqueue, eventfilter, var, val,
             NULL, NULL, NULL) );
 
       if( tree->nchildren >= 1 )
@@ -2755,6 +3135,7 @@ SCIP_RETCODE SCIPbranchExecPseudo(
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_Real             cutoffbound,        /**< global upper cutoff bound */
    SCIP_Bool             allowaddcons,       /**< should adding constraints be allowed to avoid a branching? */
    SCIP_RESULT*          result              /**< pointer to store the result of the branching (s. branch.h) */
@@ -2811,10 +3192,10 @@ SCIP_RETCODE SCIPbranchExecPseudo(
       assert(0 <= bestcand && bestcand < branchcand->npseudocands);
 
       var = branchcand->pseudocands[bestcand];
-      assert(SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS);
+      assert(SCIPvarIsIntegral(var));
       assert(!SCIPsetIsEQ(set, SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var)));
 
-      SCIP_CALL( SCIPtreeBranchVar(tree, reopt, blkmem, set, stat, transprob, origprob, lp, branchcand, eventqueue, var, SCIP_INVALID,
+      SCIP_CALL( SCIPtreeBranchVar(tree, reopt, blkmem, set, stat, transprob, origprob, lp, branchcand, eventqueue, eventfilter, var, SCIP_INVALID,
             NULL, NULL, NULL) );
 
       *result = SCIP_BRANCHED;

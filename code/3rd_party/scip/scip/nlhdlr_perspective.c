@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -27,8 +27,6 @@
  * @brief  perspective nonlinear handler
  * @author Ksenia Bestuzheva
  */
-
-#include <string.h>
 
 #include "scip/nlhdlr_perspective.h"
 #include "scip/cons_nonlinear.h"
@@ -258,7 +256,7 @@ SCIP_RETCODE addSCVarIndicator(
    /* move entries if needed */
    for( i = scvdata->nbnds; i > pos; --i )
    {
-      /* coverity[forward_null] */
+      /* coverity[var_deref_op] */
       scvdata->bvars[i] = scvdata->bvars[i-1];
       scvdata->vals0[i] = scvdata->vals0[i-1];
       scvdata->lbs1[i] = scvdata->lbs1[i-1];
@@ -372,7 +370,7 @@ SCIP_RETCODE varIsSemicontinuous(
     */
    for( c = 0; c < nvlbs; ++c )
    {
-      if( SCIPvarGetType(vlbvars[c]) != SCIP_VARTYPE_BINARY )
+      if( SCIPvarGetType(vlbvars[c]) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(vlbvars[c]) )
          continue;
 
       SCIPdebugMsg(scip, "var <%s>[%f, %f] lower bound: %f <%s> %+f", SCIPvarGetName(var), glb, gub, vlbcoefs[c], SCIPvarGetName(vlbvars[c]), vlbconstants[c]);
@@ -419,8 +417,8 @@ SCIP_RETCODE varIsSemicontinuous(
    assert(vubvars != NULL || nvubs == 0);
    for( c = 0; c < nvubs; ++c )
    {
-      /* coverity[forward_null] */
-      if( SCIPvarGetType(vubvars[c]) != SCIP_VARTYPE_BINARY )  /*lint !e613*/
+      /* coverity[var_deref_op] */
+      if( SCIPvarGetType(vubvars[c]) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(vubvars[c]) )  /*lint !e613*/
          continue;
 
       bvar = vubvars[c];  /*lint !e613*/
@@ -1213,7 +1211,8 @@ SCIP_DECL_NLHDLRCOPYHDLR(nlhdlrCopyhdlrPerspective)
 { /*lint --e{715}*/
    assert(targetscip != NULL);
    assert(sourcenlhdlr != NULL);
-   assert(strcmp(SCIPnlhdlrGetName(sourcenlhdlr), NLHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPnlhdlrGetName(sourcenlhdlr), NLHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( SCIPincludeNlhdlrPerspective(targetscip) );
 
@@ -1240,15 +1239,6 @@ SCIP_DECL_NLHDLRFREEEXPRDATA(nlhdlrFreeExprDataPerspective)
 
    return SCIP_OKAY;
 }
-
-/** callback to be called in initialization */
-#if 0
-static
-SCIP_DECL_NLHDLRINIT(nlhdlrInitPerspective)
-{  /*lint --e{715}*/
-   return SCIP_OKAY;
-}
-#endif
 
 /** callback to be called in deinitialization */
 static
@@ -1495,19 +1485,6 @@ SCIP_DECL_NLHDLRINITSEPA(nlhdlrInitSepaPerspective)
    return SCIP_OKAY;
 }
 
-
-#if 0
-/** separation deinitialization method of a nonlinear handler (called during CONSEXITSOL) */
-static
-SCIP_DECL_NLHDLREXITSEPA(nlhdlrExitSepaPerspective)
-{ /*lint --e{715}*/
-   SCIPerrorMessage("method of perspective nonlinear handler not implemented yet\n");
-   SCIPABORT(); /*lint --e{527}*/
-
-   return SCIP_OKAY;
-}
-#endif
-
 /** nonlinear handler enforcement callback
  *
  * "Perspectivies" cuts produced by other nonlinear handlers.
@@ -1564,6 +1541,13 @@ SCIP_DECL_NLHDLRENFO(nlhdlrEnfoPerspective)
    if( nlhdlrexprdata->nindicators == 0 )
    {
       /* we might have removed all indicators in initsepa */
+      *result = SCIP_DIDNOTRUN;
+      return SCIP_OKAY;
+   }
+
+   if( branchcandonly )
+   {
+      /* let the regular calls to the nlhdlrs after perspective register branching candidates */
       *result = SCIP_DIDNOTRUN;
       return SCIP_OKAY;
    }
@@ -1693,18 +1677,19 @@ SCIP_DECL_NLHDLRENFO(nlhdlrEnfoPerspective)
          assert(!doprobingind);
          continue;
       }
+
       if( SCIPvarGetUbLocal(indicator) <= 0.5 )
-      { /* this case is stronger as it implies that everything is fixed;
-         * therefore we are now happy
-         */
+      { /* this case is stronger as it implies that everything is fixed; therefore we are now happy */
          assert(!doprobingind);
+         SCIPfreeBufferArrayNull(scip, &probingvars);
+         SCIPfreeBufferArrayNull(scip, &probingdoms);
          goto TERMINATE;
       }
 
       if( doprobingind )
       {
          SCIP_Bool propagate;
-         SCIP_Bool cutoff_probing;
+         SCIP_Bool cutoff_probing = FALSE;
          SCIP_Bool cutoff;
          SCIP_Bool fixed;
 
@@ -1730,14 +1715,15 @@ SCIP_DECL_NLHDLRENFO(nlhdlrEnfoPerspective)
          SCIPfreeBufferArray(scip, &solvals);
 #endif
 
+         SCIPfreeBufferArrayNull(scip, &probingvars);
+         SCIPfreeBufferArrayNull(scip, &probingdoms);
+
          if( propagate )
          { /* we are in the root node and startProbing did propagation */
             /* probing propagation might have detected infeasibility */
             if( cutoff_probing )
             {
                /* indicator == 1 is infeasible -> set indicator to 0 */
-               SCIPfreeBufferArrayNull(scip, &probingvars);
-               SCIPfreeBufferArrayNull(scip, &probingdoms);
 
                SCIP_CALL( SCIPendProbing(scip) );
 
@@ -1816,14 +1802,14 @@ SCIP_DECL_NLHDLRENFO(nlhdlrEnfoPerspective)
             SCIP_CALL( SCIPnlhdlrEstimate(scip, conshdlr, nlhdlr2, expr,
                   nlhdlr2exprdata, soladj,
                   nlhdlr2auxvalue, overestimate, SCIPgetSolVal(scip, solcopy, auxvar),
-                  addbranchscores, rowpreps2, &success2, &addedbranchscores2j) );
+                  FALSE, rowpreps2, &success2, &addedbranchscores2j) );
          }
          else
          {
             SCIP_CALL( SCIPnlhdlrEstimate(scip, conshdlr, nlhdlr2, expr,
                   nlhdlr2exprdata, solcopy,
                   nlhdlr2auxvalue, overestimate, SCIPgetSolVal(scip, solcopy, auxvar),
-                  addbranchscores, rowpreps2, &success2, &addedbranchscores2j) );
+                  FALSE, rowpreps2, &success2, &addedbranchscores2j) );
          }
 
          minidx = SCIPgetPtrarrayMinIdx(scip, rowpreps2);
@@ -1884,7 +1870,7 @@ SCIP_DECL_NLHDLRENFO(nlhdlrEnfoPerspective)
             {
                /* update the rowprep by adding cst0 - cst0*z */
                SCIProwprepAddConstant(rowprep, cst0);
-               SCIP_CALL(SCIPaddRowprepTerm(scip, rowprep, indicator, -cst0));
+               SCIP_CALL( SCIPaddRowprepTerm(scip, rowprep, indicator, -cst0) );
             }
             else
             {
@@ -1892,7 +1878,7 @@ SCIP_DECL_NLHDLRENFO(nlhdlrEnfoPerspective)
                continue;
             }
 
-            SCIP_CALL(SCIPaddRowprepTerm(scip, rowprep, auxvar, -1.0));
+            SCIP_CALL( SCIPaddRowprepTerm(scip, rowprep, auxvar, -1.0) );
 
             SCIPdebugMsg(scip, "rowprep after perspectivy is: \n");
 #ifdef SCIP_DEBUG
@@ -1932,7 +1918,7 @@ SCIP_DECL_NLHDLRENFO(nlhdlrEnfoPerspective)
          (void) strcat(SCIProwprepGetName(rowprep), SCIPvarGetName(indicator));
 
          SCIP_CALL( SCIPprocessRowprepNonlinear(scip, nlhdlr, cons, expr, rowprep, overestimate, auxvar, auxvalue,
-               allowweakcuts, SCIPgetBoolarrayVal(scip, addedbranchscores2, r), addbranchscores, solcopy, &resultr) );
+               allowweakcuts, SCIPgetBoolarrayVal(scip, addedbranchscores2, r), FALSE, solcopy, &resultr) );
 
          if( resultr == SCIP_SEPARATED )
             *result = SCIP_SEPARATED;
@@ -1960,8 +1946,6 @@ SCIP_DECL_NLHDLRENFO(nlhdlrEnfoPerspective)
          SCIPfreeRowprep(scip, &rowprep);
       }
 
-      SCIPfreeBufferArrayNull(scip, &probingvars);
-      SCIPfreeBufferArrayNull(scip, &probingdoms);
       SCIP_CALL( SCIPclearPtrarray(scip, rowpreps) );
    }
 

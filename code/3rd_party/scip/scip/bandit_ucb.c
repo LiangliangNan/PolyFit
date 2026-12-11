@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -177,7 +177,6 @@ SCIP_DECL_BANDITSELECT(SCIPbanditSelectUcb)
       assert(meanscores != NULL);
 
       /* compute the confidence width factor that is common for all actions */
-      /* cppcheck-suppress unpreciseMathCall */
       widthfactor = banditdata->alpha * LOG1P((SCIP_Real)banditdata->nselections);
       widthfactor = sqrt(widthfactor);
       maxucb = -1.0;
@@ -283,7 +282,6 @@ SCIP_Real SCIPgetConfidenceBoundUcb(
    assert(banditdata->counter[action] > 0);
    uppercb = banditdata->meanscores[action];
 
-   /* cppcheck-suppress unpreciseMathCall */
    uppercb += sqrt(banditdata->alpha * LOG1P((SCIP_Real)banditdata->nselections) / (SCIP_Real)banditdata->counter[action]);
 
    return uppercb;

@@ -41,11 +41,13 @@ freely, subject to the following restrictions:
 #ifndef NULL
   #define NULL (void*)0
 #endif
+#if defined(_TTHREAD_WIN32_)
 #ifndef TRUE
   #define TRUE 1
 #endif
 #ifndef FALSE
   #define FALSE 0
+#endif
 #endif
 
 #ifdef __cplusplus
@@ -53,7 +55,7 @@ extern "C" {
 #endif
 
 
-int mtx_init(mtx_t *mtx, int type)
+int TNY_mtx_init(TNY_mtx_t *mtx, int type)
 {
 #if defined(_TTHREAD_WIN32_)
   mtx->mAlreadyLocked = FALSE;
@@ -75,18 +77,18 @@ int mtx_init(mtx_t *mtx, int type)
 #else
   int ret;
   pthread_mutexattr_t attr;
-  pthread_mutexattr_init(&attr);
+  (void) pthread_mutexattr_init(&attr);
   if (type & mtx_recursive)
   {
-    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+     (void) pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
   }
   ret = pthread_mutex_init(mtx, &attr);
-  pthread_mutexattr_destroy(&attr);
+  (void) pthread_mutexattr_destroy(&attr);
   return ret == 0 ? thrd_success : thrd_error;
 #endif
 }
 
-void mtx_destroy(mtx_t *mtx)
+void TNY_mtx_destroy(TNY_mtx_t *mtx)
 {
 #if defined(_TTHREAD_WIN32_)
   if (!mtx->mTimed)
@@ -98,11 +100,11 @@ void mtx_destroy(mtx_t *mtx)
     CloseHandle(mtx->mHandle.mut);
   }
 #else
-  pthread_mutex_destroy(mtx);
+  (void) pthread_mutex_destroy(mtx);
 #endif
 }
 
-int mtx_lock(mtx_t *mtx)
+int TNY_mtx_lock(TNY_mtx_t *mtx)
 {
 #if defined(_TTHREAD_WIN32_)
   if (!mtx->mTimed)
@@ -128,11 +130,11 @@ int mtx_lock(mtx_t *mtx)
   }
   return thrd_success;
 #else
-  return pthread_mutex_lock(mtx) == 0 ? thrd_success : thrd_error;
+  return pthread_mutex_lock(mtx) == 0 ? thrd_success : thrd_error; /*lint !e454*/
 #endif
 }
 
-int mtx_timedlock(mtx_t *mtx, const struct timespec *ts)
+int TNY_mtx_timedlock(TNY_mtx_t *mtx, const struct timespec *ts)
 {
 #if defined(_TTHREAD_WIN32_)
   struct timespec current_ts;
@@ -227,7 +229,7 @@ int mtx_timedlock(mtx_t *mtx, const struct timespec *ts)
 #endif
 }
 
-int mtx_trylock(mtx_t *mtx)
+int TNY_mtx_trylock(TNY_mtx_t *mtx)
 {
 #if defined(_TTHREAD_WIN32_)
   int ret;
@@ -259,7 +261,7 @@ int mtx_trylock(mtx_t *mtx)
 #endif
 }
 
-int mtx_unlock(mtx_t *mtx)
+int TNY_mtx_unlock(TNY_mtx_t *mtx)
 {
 #if defined(_TTHREAD_WIN32_)
   mtx->mAlreadyLocked = FALSE;
@@ -276,7 +278,7 @@ int mtx_unlock(mtx_t *mtx)
   }
   return thrd_success;
 #else
-  return pthread_mutex_unlock(mtx) == 0 ? thrd_success : thrd_error;;
+  return pthread_mutex_unlock(mtx) == 0 ? thrd_success : thrd_error; /*lint !e455*/
 #endif
 }
 
@@ -327,7 +329,7 @@ void cnd_destroy(cnd_t *cond)
   }
   DeleteCriticalSection(&cond->mWaitersCountLock);
 #else
-  pthread_cond_destroy(cond);
+  (void) pthread_cond_destroy(cond);
 #endif
 }
 
@@ -382,7 +384,7 @@ int cnd_broadcast(cnd_t *cond)
 }
 
 #if defined(_TTHREAD_WIN32_)
-static int _cnd_timedwait_win32(cnd_t *cond, mtx_t *mtx, DWORD timeout)
+static int _cnd_timedwait_win32(cnd_t *cond, TNY_mtx_t *mtx, DWORD timeout)
 {
   DWORD result;
   int lastWaiter;
@@ -394,7 +396,7 @@ static int _cnd_timedwait_win32(cnd_t *cond, mtx_t *mtx, DWORD timeout)
 
   /* Release the mutex while waiting for the condition (will decrease
      the number of waiters when done)... */
-  mtx_unlock(mtx);
+  TNY_mtx_unlock(mtx);
 
   /* Wait for either event to become signaled due to cnd_signal() or
      cnd_broadcast() being called */
@@ -402,13 +404,13 @@ static int _cnd_timedwait_win32(cnd_t *cond, mtx_t *mtx, DWORD timeout)
   if (result == WAIT_TIMEOUT)
   {
     /* The mutex is locked again before the function returns, even if an error occurred */
-    mtx_lock(mtx);
+    TNY_mtx_lock(mtx);
     return thrd_timedout;
   }
   else if (result == WAIT_FAILED)
   {
     /* The mutex is locked again before the function returns, even if an error occurred */
-    mtx_lock(mtx);
+    TNY_mtx_lock(mtx);
     return thrd_error;
   }
 
@@ -425,19 +427,19 @@ static int _cnd_timedwait_win32(cnd_t *cond, mtx_t *mtx, DWORD timeout)
     if (ResetEvent(cond->mEvents[_CONDITION_EVENT_ALL]) == 0)
     {
       /* The mutex is locked again before the function returns, even if an error occurred */
-      mtx_lock(mtx);
+      TNY_mtx_lock(mtx);
       return thrd_error;
     }
   }
 
   /* Re-acquire the mutex */
-  mtx_lock(mtx);
+  TNY_mtx_lock(mtx);
 
   return thrd_success;
 }
 #endif
 
-int cnd_wait(cnd_t *cond, mtx_t *mtx)
+int cnd_wait(cnd_t *cond, TNY_mtx_t *mtx)
 {
 #if defined(_TTHREAD_WIN32_)
   return _cnd_timedwait_win32(cond, mtx, INFINITE);
@@ -446,7 +448,7 @@ int cnd_wait(cnd_t *cond, mtx_t *mtx)
 #endif
 }
 
-int cnd_timedwait(cnd_t *cond, mtx_t *mtx, const struct timespec *ts)
+int cnd_timedwait(cnd_t *cond, TNY_mtx_t *mtx, const struct timespec *ts)
 {
 #if defined(_TTHREAD_WIN32_)
   struct timespec now;
@@ -617,7 +619,7 @@ int thrd_create(thrd_t *thr, thrd_start_t func, void *arg)
     return thrd_error;
   }
 
-  return thrd_success;
+  return thrd_success; /*lint !e429*/ /* cppcheck-suppress memleak */
 }
 
 thrd_t thrd_current(void)
@@ -743,7 +745,7 @@ void thrd_yield(void)
 #if defined(_TTHREAD_WIN32_)
   Sleep(0);
 #else
-  sched_yield();
+  (void) sched_yield();
 #endif
 }
 
@@ -798,7 +800,7 @@ void tss_delete(tss_t key)
   _tinycthread_tss_dtors[key] = NULL;
   TlsFree(key);
 #else
-  pthread_key_delete(key);
+  (void) pthread_key_delete(key);
 #endif
 }
 
@@ -826,7 +828,7 @@ int tss_set(tss_t key, void *val)
     if (data == NULL)
     {
       return thrd_error;
-	}
+    }
 
     data->value = NULL;
     data->key = key;
@@ -849,7 +851,7 @@ int tss_set(tss_t key, void *val)
     if (!TlsSetValue(key, data))
     {
       free (data);
-	  return thrd_error;
+      return thrd_error;
     }
   }
   data->value = val;
@@ -893,7 +895,7 @@ int _tthread_timespec_get(struct timespec *ts, int base)
 #endif /* _TTHREAD_EMULATE_TIMESPEC_GET_ */
 
 #if defined(_TTHREAD_WIN32_)
-void call_once(once_flag *flag, void (*func)(void))
+void TNY_call_once(TNY_once_flag *flag, void (*func)(void))
 {
   /* The idea here is that we use a spin lock (via the
      InterlockedCompareExchange function) to restrict access to the

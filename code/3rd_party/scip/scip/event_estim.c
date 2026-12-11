@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -23,6 +23,7 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /**@file   event_estim.c
+ * @ingroup DEFPLUGINS_EVENT
  * @brief  event handler for tree size estimation and restarts
  *
  * This event handler plugin provides different methods for approximating the current fraction of the search
@@ -46,7 +47,6 @@
 
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <string.h>
 #include "blockmemshell/memory.h"
 #include "scip/event_estim.h"
 #include "scip/prop_symmetry.h"
@@ -1454,7 +1454,6 @@ SCIP_RETCODE subtreeSumGapUpdate(
    SCIP_Longint          nsolvednodes        /**< number of solved nodes so far, used as a time stamp */
    )
 {
-   SCIP_Bool updatescaling = FALSE;
    SCIP_Bool insertchildren = (ssg->nsubtrees > 1 && nchildren > 0);
 
    /* if the instance is solved or a node is cutoff at the initsolve stage or we are unbounded, the ssg is 0 */
@@ -1506,10 +1505,8 @@ SCIP_RETCODE subtreeSumGapUpdate(
 
       ssg->pblastsplit = SCIPgetPrimalbound(scip);
 
-      updatescaling = TRUE;
-
       /* compute the current SSG value from scratch */
-      SCIP_CALL( subtreeSumGapComputeFromScratchEfficiently(scip, ssg, updatescaling) );
+      SCIP_CALL( subtreeSumGapComputeFromScratchEfficiently(scip, ssg, TRUE) );
    }
    /* otherwise, if new children have been created, label them */
    else if( insertchildren )
@@ -1703,7 +1700,7 @@ void doubleExpSmoothUpdate(
       SCIP_Real newlevel;
       SCIP_Real newtrend;
 
-      newlevel = des->alpha * xnew + (1.0 - des->alpha) * (des->level + des->usetrendinlevel ? des->trend : 0.0);
+      newlevel = des->alpha * xnew + (1.0 - des->alpha) * (des->level + (des->usetrendinlevel ? des->trend : 0.0));
       newtrend = des->beta * (newlevel - des->level) + (1.0 - des->beta) * des->trend;
 
       des->level = newlevel;
@@ -1864,13 +1861,11 @@ SCIP_Real timeSeriesEstimate(
 
    trend = doubleExpSmoothGetTrend(&timeseries->des);
 
-   /* Get current value and trend. The linear trend estimation may point into the wrong direction
-    * In this case, we use the fallback mechanism that we will need twice as many nodes.
+   /* get current value and trend; the linear trend estimation may not point towards the target;
+    * in this case, return infinity
     */
-   if( (targetval > val && trend < tolerance) || (targetval < val && trend > -tolerance) )
-   {
-      return 2.0 * treedata->nvisited;
-   }
+   if( (targetval > val && trend <= tolerance) || (targetval < val && trend >= -tolerance) )
+      return -1.0;
 
    /* compute after how many additional steps the current trend reaches the target value; multiply by resolution */
    estimated = timeSeriesGetResolution(timeseries) * (timeseries->nvals + (targetval - val) / (SCIP_Real)trend);
@@ -2387,6 +2382,10 @@ SCIP_Bool isRestartApplicable(
 {
    SCIP_Longint nnodes;
 
+   /* if there are no root node integer fixings, restart is usually not helpful */
+   if( SCIPgetNRootIntFixingsRun(scip) == 0 )
+      return FALSE;
+
    /* check whether to apply restarts when there are active pricers available */
    if( SCIPgetNActivePricers(scip) > 0 && ! eventhdlrdata->restartactpricers )
       return FALSE;
@@ -2534,7 +2533,7 @@ SCIP_RETCODE updateTimeseries(
 
 /** print a treesize estimation report into the string buffer */
 static
-char* printReport(
+void printReport(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_EVENTHDLRDATA*   eventhdlrdata,      /**< event handler data */
    char*                 strbuf,             /**< string buffer */
@@ -2615,8 +2614,6 @@ char* printReport(
 
    if( reportnum > 0 )
       (void) SCIPsnprintf(ptr, SCIP_MAXSTRLEN, "End of Report %d\n", reportnum);
-
-   return strbuf;
 }
 
 
@@ -2736,7 +2733,6 @@ static
 SCIP_DECL_EVENTEXEC(eventExecEstim)
 {  /*lint --e{715}*/
    SCIP_EVENTHDLRDATA* eventhdlrdata;
-   SCIP_Bool isleaf;
    SCIP_EVENTTYPE eventtype;
    TREEDATA* treedata;
    char strbuf[SCIP_MAXSTRLEN];
@@ -2749,16 +2745,18 @@ SCIP_DECL_EVENTEXEC(eventExecEstim)
    eventtype = SCIPeventGetType(event);
    treedata = eventhdlrdata->treedata;
 
+   if( SCIPisExact(scip) )
+      return SCIP_OKAY;
+
    /* actual leaf nodes for our tree data are children/siblings/leaves or the focus node itself (deadend)
     * if it has not been branched on
     */
-   isleaf = (eventtype == SCIP_EVENTTYPE_NODEDELETE) &&
-      (SCIPnodeGetType(SCIPeventGetNode(event)) == SCIP_NODETYPE_CHILD ||
-         SCIPnodeGetType(SCIPeventGetNode(event)) == SCIP_NODETYPE_SIBLING ||
-         SCIPnodeGetType(SCIPeventGetNode(event)) == SCIP_NODETYPE_LEAF ||
-         (SCIPnodeGetType(SCIPeventGetNode(event)) == SCIP_NODETYPE_DEADEND && !SCIPwasNodeLastBranchParent(scip, SCIPeventGetNode(event))));
-
-   if( eventtype == SCIP_EVENTTYPE_NODEBRANCHED || isleaf )
+   if( eventtype == SCIP_EVENTTYPE_NODEBRANCHED || ( eventtype == SCIP_EVENTTYPE_NODEDELETE
+      && ( SCIPnodeGetType(SCIPeventGetNode(event)) == SCIP_NODETYPE_CHILD
+      || SCIPnodeGetType(SCIPeventGetNode(event)) == SCIP_NODETYPE_SIBLING
+      || SCIPnodeGetType(SCIPeventGetNode(event)) == SCIP_NODETYPE_LEAF
+      || ( SCIPnodeGetType(SCIPeventGetNode(event)) == SCIP_NODETYPE_DEADEND
+      && !SCIPwasNodeLastBranchParent(scip, SCIPeventGetNode(event)) ) ) ) )
    {
       SCIP_NODE* eventnode;
       int nchildren = 0;
@@ -2787,7 +2785,8 @@ SCIP_DECL_EVENTEXEC(eventExecEstim)
          (eventhdlrdata->reportfreq == 0
          || treedata->weight >= eventhdlrdata->weightlastreport + 1.0 / (SCIP_Real)eventhdlrdata->reportfreq) )
       {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "%s\n", printReport(scip, eventhdlrdata, strbuf, ++eventhdlrdata->nreports));
+         printReport(scip, eventhdlrdata, strbuf, ++eventhdlrdata->nreports);
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "%s\n", strbuf);
 
          if( eventhdlrdata->reportfreq > 0 )
             eventhdlrdata->weightlastreport = 1 / (SCIP_Real)eventhdlrdata->reportfreq * SCIPfloor(scip, ((SCIP_Real)treedata->weight * eventhdlrdata->reportfreq));
@@ -2797,11 +2796,11 @@ SCIP_DECL_EVENTEXEC(eventExecEstim)
    }
 
    /* if nodes have been pruned, things are progressing, don't restart right now */
-   if( isleaf )
+   if( eventtype == SCIP_EVENTTYPE_NODEDELETE )
       return SCIP_OKAY;
 
    /* check if all conditions are met such that the event handler should run */
-   if( ! isRestartApplicable(scip, eventhdlrdata) )
+   if( !isRestartApplicable(scip, eventhdlrdata) )
       return SCIP_OKAY;
 
    /* test if a restart should be applied */
@@ -2812,7 +2811,7 @@ SCIP_DECL_EVENTEXEC(eventExecEstim)
       if( eventhdlrdata->restarthitcounter >= eventhdlrdata->hitcounterlim )
       {
          /* safe that we triggered a restart at this run */
-         if( SCIPgetNRuns(scip) > eventhdlrdata->lastrestartrun )
+         if( !SCIPisExact(scip) && SCIPgetNRuns(scip) > eventhdlrdata->lastrestartrun )
          {
             eventhdlrdata->nrestartsperformed++;
 
@@ -2840,7 +2839,6 @@ SCIP_DECL_TABLEOUTPUT(tableOutputEstim)
 {  /*lint --e{715}*/
    SCIP_EVENTHDLR* eventhdlr;
    SCIP_EVENTHDLRDATA* eventhdlrdata;
-   char strbuf[SCIP_MAXSTRLEN];
 
    eventhdlr = SCIPfindEventhdlr(scip, EVENTHDLR_NAME);
    assert(eventhdlr != NULL);
@@ -2849,7 +2847,11 @@ SCIP_DECL_TABLEOUTPUT(tableOutputEstim)
    assert(eventhdlrdata != NULL);
 
    if( eventhdlrdata->showstats )
-      SCIPinfoMessage(scip, file, "%s", printReport(scip, eventhdlrdata, strbuf, 0));
+   {
+      char strbuf[SCIP_MAXSTRLEN];
+      printReport(scip, eventhdlrdata, strbuf, 0);
+      SCIPinfoMessage(scip, file, "%s", strbuf);
+   }
 
    return SCIP_OKAY;
 }
@@ -2864,8 +2866,9 @@ SCIP_DECL_DISPOUTPUT(dispOutputCompleted)
    SCIP_Real completed;
 
    assert(disp != NULL);
-   assert(strcmp(SCIPdispGetName(disp), DISP_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPdispGetName(disp), DISP_NAME, SCIP_INVALIDCALL );
 
    eventhdlr = SCIPfindEventhdlr(scip, EVENTHDLR_NAME);
    assert(eventhdlr != NULL);
@@ -2992,7 +2995,7 @@ SCIP_RETCODE SCIPincludeEventHdlrEstim(
 
    /* include statistics table */
    SCIP_CALL( SCIPincludeTable(scip, TABLE_NAME, TABLE_DESC, TRUE,
-         NULL, NULL, NULL, NULL, NULL, NULL, tableOutputEstim,
+         NULL, NULL, NULL, NULL, NULL, NULL, tableOutputEstim, NULL,
          NULL, TABLE_POSITION, TABLE_EARLIEST_STAGE) );
 
    /* include time series into event handler */
@@ -3003,7 +3006,6 @@ SCIP_RETCODE SCIPincludeEventHdlrEstim(
          NULL, NULL, NULL, NULL, NULL, NULL, dispOutputCompleted,
          NULL, DISP_WIDTH, DISP_PRIORITY, DISP_POSITION, DISP_STRIPLINE) );
 
-/* cppcheck-suppress unusedLabel */
 TERMINATE:
    if( retcode != SCIP_OKAY )
    {

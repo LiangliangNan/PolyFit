@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -31,16 +31,16 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#ifdef TPI_TNYC
+#ifdef TPI_TNY
 
 #ifndef _TPI_TINYCTHRD_H_
 #define _TPI_TINYCTHRD_H_
 
 /* lock */
-#define SCIPtpiInitLock(lock)                 ( mtx_init((lock), mtx_plain) == thrd_success ? SCIP_OKAY : SCIP_ERROR )
-#define SCIPtpiDestroyLock(lock)              ( mtx_destroy(lock) )
-#define SCIPtpiAcquireLock(lock)               ( mtx_lock(lock) == thrd_success ? SCIP_OKAY : SCIP_ERROR )
-#define SCIPtpiReleaseLock(lock)              ( mtx_unlock(lock) == thrd_success ? SCIP_OKAY : SCIP_ERROR )
+#define SCIPtpiInitLock(lock)                 ( TNY_mtx_init((lock), mtx_plain) == thrd_success ? SCIP_OKAY : SCIP_ERROR )
+#define SCIPtpiDestroyLock(lock)              ( TNY_mtx_destroy(lock) )
+#define SCIPtpiAcquireLock(lock)              ( TNY_mtx_lock(lock) == thrd_success ? SCIP_OKAY : SCIP_ERROR )
+#define SCIPtpiReleaseLock(lock)              ( TNY_mtx_unlock(lock) == thrd_success ? SCIP_OKAY : SCIP_ERROR )
 
 /* condition */
 #define SCIPtpiInitCondition(condition)       ( cnd_init(condition) == thrd_success ? SCIP_OKAY : SCIP_ERROR )

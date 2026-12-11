@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -38,7 +38,6 @@
 #include "scip/scip_message.h"
 #include "scip/scip_numerics.h"
 #include "scip/scip_var.h"
-#include <string.h>
 
 
 #define BRANCHRULE_NAME          "mostinf"
@@ -203,7 +202,7 @@ void updateBestCandidate(
    obj = SCIPvarGetObj(cand);
    obj = REALABS(obj);
    if( SCIPisInfinity(scip, candscore)
-      || (!SCIPisInfinity(scip, *bestscore) && 
+      || (!SCIPisInfinity(scip, *bestscore) &&
           (SCIPisGT(scip, candscore, *bestscore) || (SCIPisGE(scip, candscore, *bestscore) && obj > *bestobj))) )
    {
       *bestvar = cand;
@@ -223,7 +222,8 @@ SCIP_DECL_BRANCHCOPY(branchCopyMostinf)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of branchrule */
    SCIP_CALL( SCIPincludeBranchruleMostinf(scip) );
@@ -248,9 +248,10 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpMostinf)
    int i;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Execlp method of mostinf branching\n");
 
@@ -312,9 +313,10 @@ SCIP_DECL_BRANCHEXECEXT(branchExecextMostinf)
    SCIP_NODE* upchild;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Execext method of mostinf branching\n");
 

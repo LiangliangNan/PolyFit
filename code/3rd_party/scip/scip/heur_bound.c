@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -37,6 +37,8 @@
 #include "scip/pub_tree.h"
 #include "scip/pub_var.h"
 #include "scip/scip_branch.h"
+#include "scip/scip_certificate.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
@@ -50,8 +52,6 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
-#include <string.h>
-
 #ifdef SCIP_STATISTIC
 #include "scip/clock.h"
 #endif
@@ -97,24 +97,18 @@ SCIP_RETCODE applyBoundHeur(
    SCIP_RESULT*          result              /**< pointer to store the result */
    )
 {
-   SCIP_VAR** vars;
+   SCIP_VAR** vars = SCIPgetVars(scip);
    SCIP_VAR* var;
    SCIP_Bool infeasible = FALSE;
+   int nvars = SCIPgetNVars(scip) - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
    int maxproprounds;
-   int nbinvars;
-   int nintvars;
-   int nvars;
    int v;
 
-   /* get variable data of original problem */
-   SCIP_CALL( SCIPgetVarsData(scip, &vars, NULL, &nbinvars, &nintvars, NULL, NULL) );
+   assert(nvars >= 0);
 
    maxproprounds = heurdata->maxproprounds;
    if( maxproprounds == -2 )
       maxproprounds = 0;
-
-   /* only look at binary and integer variables */
-   nvars = nbinvars + nintvars;
 
    /* stop if we would have infinite fixings */
    if( lower )
@@ -140,8 +134,7 @@ SCIP_RETCODE applyBoundHeur(
    for( v = 0; v < nvars; ++v )
    {
       var = vars[v];
-
-      assert(SCIPvarGetType(var) < SCIP_VARTYPE_IMPLINT);
+      assert(SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS);
 
       /* skip variables which are already fixed */
       if( SCIPvarGetLbLocal(var) + 0.5 > SCIPvarGetUbLocal(var) )
@@ -168,24 +161,10 @@ SCIP_RETCODE applyBoundHeur(
          SCIP_CALL( SCIPpropagateProbing(scip, maxproprounds, &infeasible, NULL) );
       }
 
-      /* try to repair probing */
+      /* todo: try to backtrack */
+      /* stop if infeasible */
       if( infeasible )
-      {
-#if 0
-         SCIP_CALL( SCIPbacktrackProbing(scip, SCIPgetProbingDepth(scip) - 1) );
-
-         /* fix the last variable, which was fixed the reverse bound */
-         SCIP_CALL( SCIPfixVarProbing(scip, var, SCIPvarGetUbLocal(var)) );
-
-         /* propagate fixings */
-         SCIP_CALL( SCIPpropagateProbing(scip, maxproprounds, &infeasible, NULL) );
-
-         SCIPdebugMsg(scip, "backtracking ended with %sfeasible problem\n", (infeasible ? "in" : ""));
-
-         if( infeasible )
-#endif
-            break;
-      }
+         break;
    }
 
    SCIPdebugMsg(scip, "probing ended with %sfeasible problem\n", infeasible ? "in" : "");
@@ -302,7 +281,8 @@ SCIP_DECL_HEURCOPY(heurCopyBound)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of heuristic */
    SCIP_CALL( SCIPincludeHeurBound(scip) );
@@ -364,8 +344,11 @@ SCIP_DECL_HEUREXEC(heurExecBound)
 
       SCIP_CALL( SCIPconstructLP(scip, &cutoff) );
 
-      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a result) */
-      if( cutoff )
+      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a
+       * result); the cutoff result is safe to use in exact solving mode, but we don't have enough information to
+       * give a certificate for the cutoff
+       */
+      if( cutoff && !SCIPisCertified(scip) )
       {
          SCIP_CALL( SCIPcutoffNode(scip, SCIPgetCurrentNode(scip)) );
          return SCIP_OKAY;
@@ -376,11 +359,11 @@ SCIP_DECL_HEUREXEC(heurExecBound)
 
    if( heurdata->bound == 'l' || heurdata->bound == 'b' )
    {
-      SCIP_CALL(applyBoundHeur(scip, heur, heurdata, TRUE, result) );
+      SCIP_CALL( applyBoundHeur(scip, heur, heurdata, TRUE, result) );
    }
    if( heurdata->bound == 'u' || heurdata->bound == 'b' )
    {
-      SCIP_CALL(applyBoundHeur(scip, heur, heurdata, FALSE, result) );
+      SCIP_CALL( applyBoundHeur(scip, heur, heurdata, FALSE, result) );
    }
 
    return SCIP_OKAY;
@@ -407,6 +390,9 @@ SCIP_RETCODE SCIPincludeHeurBound(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecBound, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyBound) );

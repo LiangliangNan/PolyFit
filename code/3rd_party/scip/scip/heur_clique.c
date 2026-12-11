@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -53,8 +53,10 @@
 #include "scip/pub_misc_sort.h"
 #include "scip/pub_var.h"
 #include "scip/scip_branch.h"
+#include "scip/scip_certificate.h"
 #include "scip/scip_cons.h"
 #include "scip/scip_copy.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
@@ -70,7 +72,6 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
 
 
 #define HEUR_NAME             "clique"
@@ -309,6 +310,7 @@ SCIP_RETCODE applyCliqueFixings(
             /* variable is not the best one in the clique anymore, fix it to 0 */
             if( bestpos >= 0 )
             {
+               assert(bestpos < ncliquevars);
                if( cliquevals[bestpos] )
                {
                   SCIP_CALL( SCIPfixVarProbing(scip, cliquevars[bestpos], 0.0) );
@@ -347,6 +349,7 @@ SCIP_RETCODE applyCliqueFixings(
          /* fix (so far) best candidate to 0 */
          if( bestpos >= 0 )
          {
+            assert(bestpos < ncliquevars);
             if( cliquevals[bestpos] )
             {
                SCIP_CALL( SCIPfixVarProbing(scip, cliquevars[bestpos], 0.0) );
@@ -382,21 +385,20 @@ SCIP_RETCODE applyCliqueFixings(
       /* fix the best variable to 1 */
       else if( bestpos >= 0 )
       {
-         assert(bestpos <= ncliquevars);
-
+         assert(bestpos < ncliquevars);
+         onefixvars[*nonefixvars] = cliquevars[bestpos];
          probingdepthofonefix = SCIPgetProbingDepth(scip);
-         onefixvars[(*nonefixvars)] = cliquevars[bestpos];
 
          /* @todo should we even fix the best candidate to 1? */
          if( cliquevals[bestpos] )
          {
             SCIP_CALL( SCIPfixVarProbing(scip, cliquevars[bestpos], 1.0) );
-            onefixvals[(*nonefixvars)] = 1;
+            onefixvals[*nonefixvars] = 1;
          }
          else
          {
             SCIP_CALL( SCIPfixVarProbing(scip, cliquevars[bestpos], 0.0) );
-            onefixvals[(*nonefixvars)] = 0;
+            onefixvals[*nonefixvars] = 0;
          }
          SCIPdebugMsg(scip, "fixed <%s> to %g*\n", SCIPvarGetName(cliquevars[bestpos]), SCIPvarGetUbLocal(cliquevars[bestpos]));
          ++(*nonefixvars);
@@ -474,8 +476,8 @@ SCIP_RETCODE applyCliqueFixings(
                      /* create conflict constraint */
                      SCIP_CALL( SCIPcreateConsLogicor(scip, &conflictcons, consname, *nonefixvars, onefixvars,
                            FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, FALSE, TRUE, TRUE, FALSE) );
-                     SCIP_CALL( SCIPaddConflict(scip, SCIPgetFocusNode(scip), conflictcons, NULL, SCIP_CONFTYPE_PROPAGATION, FALSE) );
                      SCIPdebugPrintCons(scip, conflictcons, NULL);
+                     SCIP_CALL( SCIPaddConflict(scip, SCIPgetFocusNode(scip), &conflictcons, NULL, SCIP_CONFTYPE_PROPAGATION, FALSE) );
                   }
 #endif
                   break;
@@ -500,7 +502,7 @@ SCIP_RETCODE applyCliqueFixings(
    SCIPfreeBufferArray(scip, &permutation);
    SCIPfreeBufferArray(scip, &cliquesizes);
 
-   SCIPdebugMsg(scip, "fixed %d of %d variables in probing\n", v, SCIPgetNBinVars(scip));
+   SCIPdebugMsg(scip, "fixed %d of %d variables in probing\n", v, SCIPgetNVars(scip) - SCIPgetNContVars(scip));
    SCIPdebugMsg(scip, "applied %d of %d cliques in probing\n", c, ncliques);
    SCIPdebugMsg(scip, "probing was %sfeasible\n", (*cutoff) ? "in" : "");
 
@@ -517,7 +519,8 @@ SCIP_DECL_HEURCOPY(heurCopyClique)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurClique(scip) );
@@ -532,8 +535,9 @@ SCIP_DECL_HEURFREE(heurFreeClique)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -553,8 +557,9 @@ SCIP_DECL_HEURINIT(heurInitClique)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* reset heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -592,9 +597,10 @@ SCIP_DECL_HEUREXEC(heurExecClique)
    SCIP_Longint nstallnodes;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -650,8 +656,11 @@ SCIP_DECL_HEUREXEC(heurExecClique)
    {
       SCIP_CALL( SCIPconstructLP(scip, &cutoff) );
 
-      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a result) */
-      if( cutoff )
+      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a
+       * result); the cutoff result is safe to use in exact solving mode, but we don't have enough information to
+       * give a certificate for the cutoff
+       */
+      if( cutoff && !SCIPisCertified(scip) )
       {
          SCIP_CALL( SCIPcutoffNode(scip, SCIPgetCurrentNode(scip)) );
          goto TERMINATE;
@@ -660,8 +669,8 @@ SCIP_DECL_HEUREXEC(heurExecClique)
       SCIP_CALL( SCIPflushLP(scip) );
    }
 
-   /* refresh nbinvars in case constructLP suddenly added new ones */
-   nbinvars = SCIPgetNBinVars(scip);
+   /* get number of possible binary variables */
+   nbinvars = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
    assert(nbinvars >= 2);
 
    *result = SCIP_DIDNOTFIND;
@@ -674,8 +683,8 @@ SCIP_DECL_HEUREXEC(heurExecClique)
 #endif
 
    /* allocate memory for all variables which will be fixed to one during probing */
-   SCIP_CALL(SCIPallocBufferArray(scip, &onefixvars, nbinvars) );
-   SCIP_CALL(SCIPallocBufferArray(scip, &onefixvals, nbinvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &onefixvars, nbinvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &onefixvals, nbinvars) );
    nonefixvars = 0;
 
    /* apply fixings due to clique information */
@@ -847,8 +856,8 @@ SCIP_DECL_HEUREXEC(heurExecClique)
       /* create conflict constraint */
       SCIP_CALL( SCIPcreateConsLogicor(scip, &conflictcons, consname, nonefixvars, onefixvars,
             FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, FALSE, TRUE, TRUE, FALSE) );
-      SCIP_CALL( SCIPaddConflict(scip, SCIPgetFocusNode(scip), conflictcons, NULL, SCIP_CONFTYPE_INFEASLP, FALSE) );
       SCIPdebugPrintCons(scip, conflictcons, NULL);
+      SCIP_CALL( SCIPaddConflict(scip, SCIPgetFocusNode(scip), &conflictcons, NULL, SCIP_CONFTYPE_INFEASLP, FALSE) );
 #endif
       goto TERMINATE;
    }
@@ -1073,6 +1082,9 @@ SCIP_RETCODE SCIPincludeHeurClique(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecClique, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyClique) );

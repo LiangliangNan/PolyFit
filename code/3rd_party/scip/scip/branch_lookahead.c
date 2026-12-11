@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -67,6 +67,7 @@
 #include "scip/pub_var.h"
 #include "scip/scip_branch.h"
 #include "scip/scip_cons.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_lp.h"
 #include "scip/scip_mem.h"
@@ -79,7 +80,7 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define BRANCHRULE_NAME            "lookahead"
 #define BRANCHRULE_DESC            "full strong branching over multiple levels"
@@ -896,7 +897,8 @@ SCIP_RETCODE level2dataGetResult(
    /* we branched twice on the same variable; the result cannot be stored already */
    if( data->branchvar1 == data->branchvar2 )
    {
-      assert(SCIPvarGetType(SCIPgetVars(scip)[data->branchvar1]) != SCIP_VARTYPE_BINARY);
+      assert(SCIPvarGetType(SCIPgetVars(scip)[data->branchvar1]) != SCIP_VARTYPE_BINARY
+            || SCIPvarIsImpliedIntegral(SCIPgetVars(scip)[data->branchvar1]));
       return SCIP_OKAY;
    }
 
@@ -940,7 +942,8 @@ SCIP_RETCODE level2dataStoreResult(
    /* we branched twice on the same variable; the result cannot be re-used lated */
    if( data->branchvar1 == data->branchvar2 )
    {
-      assert(SCIPvarGetType(SCIPgetVars(scip)[data->branchvar1]) != SCIP_VARTYPE_BINARY);
+      assert(SCIPvarGetType(SCIPgetVars(scip)[data->branchvar1]) != SCIP_VARTYPE_BINARY
+            || SCIPvarIsImpliedIntegral(SCIPgetVars(scip)[data->branchvar1]));
       return SCIP_OKAY;
    }
 
@@ -976,7 +979,7 @@ SCIP_RETCODE level2dataStoreResult(
 typedef struct
 {
    BRANCHINGDECISION*    olddecision;        /**< The previous decision that gets used for the case that in the previous run
-                                              *   only non-violating implied binary constraints were added.*/
+                                              *   only non-violating implicit binary constraints were added.*/
    SCIP_Longint          oldnnodelpiterations; /**< node LP iterations when previous branching decision was stored */
    SCIP_Longint          oldnnodelps;        /**< node LPs when previous branching decision was stored */
    SCIP_Longint          oldntotalnodes;     /**< node at which previous branching decision was stored */
@@ -1013,7 +1016,7 @@ typedef struct
    SCIP_Bool             mergedomainreductions; /**< should domain reductions of feasible siblings should be merged? */
    SCIP_Bool             prefersimplebounds; /**<    should domain reductions only be applied if there are simple bound changes? */
    SCIP_Bool             onlyvioldomreds;    /**< Should only domain reductions that violate the LP solution be applied? */
-   SCIP_Bool             usebincons;         /**< indicates whether the data for the implied binary constraints should
+   SCIP_Bool             usebincons;         /**< indicates whether the data for the implicit binary constraints should
                                               *   be gathered and used */
    int                   addbinconsrow;      /**< should binary constraints be added as rows to the base LP?
                                               *   (0: no, 1: separate, 2: as initial rows) */
@@ -1136,7 +1139,7 @@ typedef struct
    int                   nsingleafterfilter; /**< number of times a single candidate remained after filtering */
    int                   noldcandidate;      /**< number of times the old candidate from last call with nonviolating
                                               *   reductions was branched on */
-   int                   nlperrorcalls;      /**< number of times an LP error occured and LAB branched without completely
+   int                   nlperrorcalls;      /**< number of times an LP error occurred and LAB branched without completely
                                               *   evaluating all candidates */
    int                   nlimitcalls;        /**< number of times a time limit was reached and LAB branched without
                                               *   completely evaluating all candidates */
@@ -1631,7 +1634,7 @@ SCIP_RETCODE candidateListGetAllFractionalCandidates(
       (*candidatelist)->candidates[i] = candidate;
 
       LABdebugMessage(scip, SCIP_VERBLEVEL_FULL, "created candidate <%s>...\n",
-         (candidate) != NULL ? SCIPvarGetName((candidate)->branchvar) : "none");
+         SCIPvarGetName(candidate->branchvar));
    }
 
    return SCIP_OKAY;
@@ -1859,7 +1862,7 @@ SCIP_RETCODE scoreContainerCreate(
    )
 {
    int ntotalvars;
-   int ncands = config->maxncands;
+   int maxncands;
    int i;
 
    assert(scip != NULL);
@@ -1868,17 +1871,17 @@ SCIP_RETCODE scoreContainerCreate(
 
    /* the container saves the score for all variables in the problem via the ProbIndex, see SCIPvarGetProbindex() */
    ntotalvars = SCIPgetNVars(scip);
-
-   if( SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip) < ncands )
-      ncands = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip);
+   maxncands = ntotalvars - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+   if( maxncands > config->maxncands )
+      maxncands = config->maxncands;
 
    SCIP_CALL( SCIPallocBuffer(scip, scorecontainer) );
    SCIP_CALL( SCIPallocBufferArray(scip, &(*scorecontainer)->scores, ntotalvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &(*scorecontainer)->downgains, ntotalvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &(*scorecontainer)->upgains, ntotalvars) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &(*scorecontainer)->bestsortedcands, ncands) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &(*scorecontainer)->bestsortedcands, maxncands) );
 
-   (*scorecontainer)->nbestsortedcands = ncands;
+   (*scorecontainer)->nbestsortedcands = maxncands;
    (*scorecontainer)->scoresum = 0.0;
    (*scorecontainer)->nsetscores = 0;
 
@@ -2581,17 +2584,17 @@ SCIP_RETCODE branchOnVar(
 
    /* update the lower bounds in the children; we must not do this if columns are missing in the LP
     * (e.g., because we are doing branch-and-price) or the problem should be solved exactly */
-   if( SCIPallColsInLP(scip) && !SCIPisExactSolve(scip) )
+   if( SCIPallColsInLP(scip) && !SCIPisExact(scip) )
    {
-      SCIP_Real bestdown = decision->downdb;
-      SCIP_Bool bestdownvalid = decision->downdbvalid;
-      SCIP_Real bestup = decision->updb;
-      SCIP_Bool bestupvalid = decision->updbvalid;
-      SCIP_Real provedbound = decision->proveddb;
-
       /* update the lower bound for the LPs for further children of both created nodes */
-      SCIP_CALL( SCIPupdateNodeLowerbound(scip, downchild, bestdownvalid ? MAX(bestdown, provedbound) : provedbound) );
-      SCIP_CALL( SCIPupdateNodeLowerbound(scip, upchild, bestupvalid ? MAX(bestup, provedbound) : provedbound) );
+      if( decision->downdbvalid )
+      {
+         SCIP_CALL( SCIPupdateNodeLowerbound(scip, downchild, decision->downdb) );
+      }
+      if( decision->updbvalid )
+      {
+         SCIP_CALL( SCIPupdateNodeLowerbound(scip, upchild, decision->updb) );
+      }
 
       if( decision->boundsvalid && config->applychildbounds )
       {
@@ -2972,7 +2975,7 @@ void createBinaryConstraintName(
 
 /**
  * Add the constraints found during the lookahead branching.
- * The implied binary bounds were found when two or more consecutive branchings of binary variables were cutoff. Then these
+ * The implicit binary bounds were found when two or more consecutive branchings of binary variables were cutoff. Then these
  * branching constraints can be combined into a single 'binary constraint'.
  */
 static
@@ -3187,7 +3190,7 @@ SCIP_Bool areBoundsChanged(
    assert(SCIPisFeasIntegral(scip, lowerbound));
    assert(SCIPisFeasIntegral(scip, upperbound));
    assert(!SCIPisEQ(scip, lowerbound, upperbound));
-   assert(SCIPvarGetType(var) < SCIP_VARTYPE_CONTINUOUS);
+   assert(SCIPvarIsIntegral(var));
 
    /* due to roundings the value might have changed slightly without an actual influence on the integral value */
    return SCIPvarGetLbLocal(var) > lowerbound + 0.5 || SCIPvarGetUbLocal(var) < upperbound - 0.5;
@@ -4779,9 +4782,9 @@ SCIP_RETCODE selectVarRecursive(
    decision->branchvar = candidatelist->candidates[0]->branchvar;
    decision->branchval = candidatelist->candidates[0]->branchval;
    decision->downdb = lpobjval;
-   decision->downdbvalid = TRUE;
+   decision->downdbvalid = FALSE;
    decision->updb = lpobjval;
-   decision->updbvalid = TRUE;
+   decision->updbvalid = FALSE;
    decision->proveddb = lpobjval;
    decision->score = 0.0;
 
@@ -5373,9 +5376,9 @@ SCIP_RETCODE selectVarStart(
       decision->branchvar = candidatelist->candidates[0]->branchvar;
       decision->branchval = candidatelist->candidates[0]->branchval;
       decision->downdb = lpobjval;
-      decision->downdbvalid = TRUE;
+      decision->downdbvalid = FALSE;
       decision->updb = lpobjval;
-      decision->updbvalid = TRUE;
+      decision->updbvalid = FALSE;
       decision->proveddb = lpobjval;
 
       LABdebugMessage(scip, SCIP_VERBLEVEL_HIGH, "Only one candidate (<%s>) is given. This one is chosen without "
@@ -5428,9 +5431,9 @@ SCIP_RETCODE selectVarStart(
       decision->branchvar = candidatelist->candidates[0]->branchvar;
       decision->branchval = candidatelist->candidates[0]->branchval;
       decision->downdb = lpobjval;
-      decision->downdbvalid = TRUE;
+      decision->downdbvalid = FALSE;
       decision->updb = lpobjval;
-      decision->updbvalid = TRUE;
+      decision->updbvalid = FALSE;
       decision->proveddb = lpobjval;
 
       LABdebugMessage(scip, SCIP_VERBLEVEL_HIGH, "Only one candidate (<%s>) is given. This one is chosen without "
@@ -5772,22 +5775,19 @@ SCIP_RETCODE initBranchruleData(
    assert(scip != NULL);
    assert(branchruledata != NULL);
 
+   /* with the SCIPvarGetProbindex() method we can access the index of a given variable in the SCIPgetVars() array and
+    * as such we can use it to access our arrays which should only contain binary and integer variables
+    */
+   nvars = SCIPgetNVars(scip) - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+
    /* the branching rule data is already initialized and no new variables have been added in the meantime */
-   if( branchruledata->isinitialized &&
-      (SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip) == branchruledata->persistent->nvars) )
+   if( branchruledata->isinitialized && nvars == branchruledata->persistent->nvars )
       return SCIP_OKAY;
 
    if( branchruledata->isinitialized )
    {
       SCIP_CALL( freePersistent(scip, branchruledata) );
    }
-
-   /* The variables given by the SCIPgetVars() array are sorted with the binaries at first and the integer variables
-    * directly afterwards. With the SCIPvarGetProbindex() method we can access the index of a given variable in the
-    * SCIPgetVars() array and as such we can use it to access our arrays which should only contain binary and integer
-    * variables.
-    */
-   nvars = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip);
 
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, &branchruledata->persistent->lastbranchid, nvars) );
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, &branchruledata->persistent->lastbranchnlps, nvars) );
@@ -5828,7 +5828,11 @@ SCIP_DECL_BRANCHCOPY(branchCopyLookahead)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
+
+   /* call inclusion method of branchrule */
+   SCIP_CALL( SCIPincludeBranchruleLookahead(scip) );
 
    return SCIP_OKAY;
 }
@@ -5877,8 +5881,9 @@ SCIP_DECL_BRANCHINIT(branchInitLookahead)
       LABdebugMessage(scip, SCIP_VERBLEVEL_HIGH, "Allocating space for the statistics struct.\n");
 
       recursiondepth = branchruledata->config->recursiondepth;
-      maxncands = branchruledata->config->maxncands;
-      maxncands = MIN(maxncands, SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip));
+      maxncands = SCIPgetNVars(scip) - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+      if( maxncands > branchruledata->config->maxncands )
+         maxncands = branchruledata->config->maxncands;
 
       SCIP_CALL( SCIPallocMemory(scip, &branchruledata->statistics) );
       /* RESULT enum is 1 based, so use MAXRESULT + 1 as array size with unused 0 element */
@@ -5974,9 +5979,10 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpLookahead)
    SCIP_Bool userusebincons;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    LABdebugMessage(scip, SCIP_VERBLEVEL_HIGH, "Entering branchExeclpLookahead at node %lld.\n", SCIPnodeGetNumber(SCIPgetCurrentNode(scip)));
 
@@ -6046,48 +6052,56 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpLookahead)
          branchruledata->statistics->ncutoffproofnodes += localstats->ncutoffproofnodes;
 #endif
       }
-      else if( status->addedbinconss )
+      else
       {
-         *result = SCIP_CONSADDED;
-      }
-      else if( status->domred )
-      {
-         *result = SCIP_REDUCEDDOM;
-      }
-      else if( status->lperror )
-      {
-#ifdef SCIP_STATISTIC
-         ++branchruledata->statistics->nlperrorcalls;
-#endif
-         if( !branchingDecisionIsValid(decision) )
+         if( status->addedbinconss )
          {
-            LABdebugMessage(scip, SCIP_VERBLEVEL_FULL, "LP error with no valid candidate: select first candidate variable\n");
+            *result = SCIP_CONSADDED;
+         }
+         else if( status->domred )
+         {
+            *result = SCIP_REDUCEDDOM;
+         }
+         else if( status->lperror )
+         {
+#ifdef SCIP_STATISTIC
+            ++branchruledata->statistics->nlperrorcalls;
+#endif
+            if( !branchingDecisionIsValid(decision) )
+            {
+               LABdebugMessage(scip, SCIP_VERBLEVEL_FULL, "LP error with no valid candidate: select first candidate variable\n");
 
-            assert(candidatelist->ncandidates > 0);
-            decision->branchvar = candidatelist->candidates[0]->branchvar;
-            decision->branchval = candidatelist->candidates[0]->branchval;
+               assert(candidatelist->ncandidates > 0);
+               decision->branchvar = candidatelist->candidates[0]->branchvar;
+               decision->branchval = candidatelist->candidates[0]->branchval;
+            }
+         }
+         else if( status->maxnconsreached )
+         {
+            /* this case may occure if the domain reductions that reached the limit were already applied via domain
+             * propagation
+             */
+            *result = SCIP_REDUCEDDOM;
+         }
+#ifdef SCIP_STATISTIC
+         else if( status->limitreached )
+         {
+            ++branchruledata->statistics->nlimitcalls;
+         }
+#endif
+         /* update lower bound of current node */
+         if( SCIPallColsInLP(scip) && !SCIPisExact(scip) )
+         {
+            SCIP_CALL( SCIPupdateLocalLowerbound(scip, decision->proveddb) );
          }
       }
-      else if( status->maxnconsreached )
-      {
-         /* this case may occure if the domain reductions that reached the limit were already applied via domain
-          * propagation
-          */
-         *result = SCIP_REDUCEDDOM;
-      }
-#ifdef SCIP_STATISTIC
-      else if( status->limitreached )
-      {
-         ++branchruledata->statistics->nlimitcalls;
-      }
-#endif
 
       LABdebugMessage(scip, SCIP_VERBLEVEL_FULL, "Result before branching is %s\n", getStatusString(*result));
 
       if( *result != SCIP_CUTOFF /* a variable could not be branched in any direction or any of the calculated domain
                                   * reductions was infeasible */
          && *result != SCIP_REDUCEDDOM /* the domain of a variable was reduced by evaluating the calculated cutoffs */
-         && *result != SCIP_CONSADDED /* implied binary constraints were already added */
+         && *result != SCIP_CONSADDED /* implicit binary constraints were already added */
          && !status->depthtoosmall /* branching depth wasn't high enough */
          && branchingDecisionIsValid(decision)
          /*&& (0 <= bestcand && bestcand < nlpcands)*/ /* no valid candidate index could be found */

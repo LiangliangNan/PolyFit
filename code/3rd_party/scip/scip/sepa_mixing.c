@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -93,7 +93,6 @@
 #include "scip/sepa_mixing.h"
 #include "scip/scip_tree.h"
 #include "scip/sepa_mixing.h"
-#include <string.h>
 
 
 #define SEPA_NAME              "mixing"
@@ -107,14 +106,14 @@
 #define SEPA_DELAY                FALSE /**< should separation method be delayed, if other separators found cuts? */
 
 #define DEFAULT_USELOCALBOUNDS    FALSE /**< should local bounds be used? */
-#define DEFAULT_ISCUTSONINTS      FALSE /**< should general/implied integer variables be used to generate cuts? */
+#define DEFAULT_ISCUTSONINTS      FALSE /**< should general/implicit integer variables be used to generate cuts? */
 #define DEFAULT_MAXNUNSUCCESSFUL     10 /**< maximal number of consecutive unsuccessful iterations */
 
 /** separator-specific data for the mixing separator */
 struct SCIP_SepaData
 {
    SCIP_Bool             uselocalbounds;     /**< should local bounds be used? */
-   SCIP_Bool             iscutsonints;       /**< should general/implied integer variables be used to generate cuts? */
+   SCIP_Bool             iscutsonints;       /**< should general/implicit integer variables be used to generate cuts? */
    int                   maxrounds;          /**< maximal number of mixing separation rounds per node (-1: unlimited) */
    int                   maxroundsroot;      /**< maximal number of mixing separation rounds in the root node (-1: unlimited) */
    int                   nunsuccessful;      /**< number of consecutive unsuccessful iterations */
@@ -270,7 +269,7 @@ SCIP_RETCODE separateCuts(
    else
    {
       /* only generate cuts based on continuous variables */
-      firstvar = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip) + SCIPgetNImplVars(scip);
+      firstvar = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip) + SCIPgetNBinImplVars(scip) + SCIPgetNIntImplVars(scip);
    }
    nvars = SCIPgetNVars(scip);
    if( firstvar == nvars )
@@ -317,7 +316,7 @@ SCIP_RETCODE separateCuts(
       int j;
 
       var = vars[i];
-      assert( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY );
+      assert( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(var) );
 
       if( SCIPvarGetProbindex(var) < 0 )
          continue;
@@ -722,7 +721,8 @@ SCIP_DECL_SEPACOPY(sepaCopyMixing)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of separator */
    SCIP_CALL( SCIPincludeSepaMixing(scip) );
@@ -738,7 +738,8 @@ SCIP_DECL_SEPAFREE(sepaFreeMixing)
 
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* get separation data and free it */
    sepadata = SCIPsepaGetData(sepa);

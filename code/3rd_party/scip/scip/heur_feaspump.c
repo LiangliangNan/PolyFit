@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -42,6 +42,7 @@
 #include "scip/scip_branch.h"
 #include "scip/scip_cons.h"
 #include "scip/scip_copy.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
@@ -59,7 +60,7 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "feaspump"
 #define HEUR_DESC             "objective feasibility pump 2.0"
@@ -71,7 +72,7 @@
 #define HEUR_TIMING           SCIP_HEURTIMING_AFTERLPPLUNGE
 #define HEUR_USESSUBSCIP      FALSE  /**< does the heuristic use a secondary SCIP instance? */
 
-#define DEFAULT_MAXLPITERQUOT    0.01   /**< maximal fraction of diving LP iterations compared to node LP iterations */
+#define DEFAULT_MAXLPITERQUOT    0.05   /**< maximal fraction of diving LP iterations compared to node LP iterations */
 #define DEFAULT_MAXLPITEROFS     1000   /**< additional number of allowed LP iterations */
 #define DEFAULT_MAXSOLS            10   /**< total number of feasible solutions found up to which heuristic is called
                                          *   (-1: no limit) */
@@ -157,6 +158,7 @@ SCIP_RETCODE setupProbingSCIP(
    /* copy SCIP instance */
    SCIP_CALL( SCIPcopyConsCompression(scip, *probingscip, *varmapfw, NULL, "feaspump", NULL, NULL, 0, FALSE, FALSE,
          FALSE, TRUE, success) );
+   assert(!SCIPisExact(*probingscip));
 
    if( copycuts )
    {
@@ -218,7 +220,12 @@ SCIP_RETCODE setupSCIPparamsStage3(
    SCIP*                 probingscip         /**< sub-SCIP data structure  */
    )
 {
+   /**@todo restore the copied settings that were changed in setupSCIPparamsFP2() without copying all parameters, since
+    *       this triggers an error message that exact solving cannot be enabled/disabled in or after problem creation stage
+    */
    SCIP_CALL( SCIPcopyParamSettings(scip, probingscip) );
+   assert(!SCIPisExact(probingscip));
+
    /* do not abort subproblem on CTRL-C */
    SCIP_CALL( SCIPsetBoolParam(probingscip, "misc/catchctrlc", FALSE) );
 
@@ -523,7 +530,7 @@ SCIP_RETCODE addLocalBranchingConstraint(
       if( consvars[nconsvars] == NULL )
          continue;
       SCIP_CALL( SCIPchgVarObj(probingscip, consvars[nconsvars], consvals[nconsvars]) );
-      assert( SCIPvarGetType(consvars[nconsvars]) == SCIP_VARTYPE_BINARY );
+      assert( SCIPvarGetType(consvars[nconsvars]) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(consvars[nconsvars]) );
       ++nconsvars;
    }
 
@@ -579,7 +586,8 @@ SCIP_DECL_HEURCOPY(heurCopyFeaspump)
 {
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurFeaspump(scip) );
@@ -594,8 +602,9 @@ SCIP_DECL_HEURFREE(heurFreeFeaspump)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -614,7 +623,8 @@ SCIP_DECL_HEURINIT(heurInitFeaspump)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -642,7 +652,8 @@ SCIP_DECL_HEUREXIT(heurExitFeaspump)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -743,8 +754,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
    SCIP_LPSOLSTAT lpsolstat;  /* status of the LP solution */
 
    int nvars;            /* number of variables  */
-   int nbinvars;         /* number of 0-1-variables */
-   int nintvars;         /* number of integer variables */
+   int nenfovars;        /* number of enforced integral variables */
    int nfracs;           /* number of fractional variables updated after each pumping round*/
    int nflipcands;       /* how many flipcands (most frac. var.) have been found */
    int npseudocands;
@@ -765,10 +775,11 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
    SCIP_RETCODE retcode;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
    assert(SCIPhasCurrentNodeLP(scip));
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DELAYED;
 
@@ -814,17 +825,20 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
       return SCIP_OKAY;
 
    /* get all variables of LP and number of fractional variables in LP solution that should be integral */
-   SCIP_CALL( SCIPgetVarsData(scip, &vars, &nvars, &nbinvars, &nintvars, NULL, NULL) );
+   vars = SCIPgetVars(scip);
+   nvars = SCIPgetNVars(scip);
+   nenfovars = nvars - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+   assert(nenfovars >= 0);
    nfracs = SCIPgetNLPBranchCands(scip);
-   assert(0 <= nfracs && nfracs <= nbinvars + nintvars);
+   assert(0 <= nfracs && nfracs <= nenfovars);
    if( nfracs == 0 )
       return SCIP_OKAY;
 
    /* calculate the maximal number of LP iterations until heuristic is aborted */
-   nlpiterations = SCIPgetNLPIterations(scip);
+   nlpiterations = SCIPgetNNodeLPIterations(scip);
    ncalls = SCIPheurGetNCalls(heur);
    nsolsfound = 10*SCIPheurGetNBestSolsFound(heur) + heurdata->nsuccess;
-   maxnlpiterations = (SCIP_Longint)((1.0 + 10.0*(nsolsfound+1.0)/(ncalls+1.0)) * heurdata->maxlpiterquot * nlpiterations);
+   maxnlpiterations = (SCIP_Longint)(((nsolsfound+1.0)/(ncalls+1.0)) * heurdata->maxlpiterquot * nlpiterations);
    maxnlpiterations += heurdata->maxlpiterofs;
 
    /* don't try to dive, if we took too many LP iterations during diving */
@@ -952,7 +966,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
    /* scale distance function and original objective to the same norm */
    objnorm = SCIPgetObjNorm(scip);
    objnorm = MAX(objnorm, 1.0);
-   scalingfactor = SQRT((SCIP_Real)(nbinvars + nintvars)) / objnorm;
+   scalingfactor = sqrt((SCIP_Real)nenfovars) / objnorm;
 
    /* data initialization */
    alpha = heurdata->alpha;
@@ -1001,7 +1015,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
          {
             frac = SCIPfeasFrac(scip, SCIPvarGetLPSol(pseudocands[i]));
             pseudocandsfrac[i] = MIN(frac, 1.0-frac); /* always a number between 0 and 0.5 */
-            if( SCIPvarGetType(pseudocands[i]) == SCIP_VARTYPE_BINARY )
+            if( SCIPvarGetType(pseudocands[i]) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(pseudocands[i]) )
                pseudocandsfrac[i] -= 10.0; /* binaries always come first */
          }
          SCIPsortRealPtr(pseudocandsfrac, (void**)pseudocands, npseudocands);
@@ -1085,7 +1099,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
       }
 
       /* change objective coefficients for continuous variables */
-      for( i = nbinvars+nintvars; i < nvars; i++ )
+      for( i = nenfovars; i < nvars; i++ )
       {
          SCIP_CALL( SCIPchgVarObjDive(scip, vars[i], alpha *  SCIPvarGetObj(vars[i])) );
       }
@@ -1098,7 +1112,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
          cycles[j] = (nloops > j+1) && (REALABS(lastalphas[j] - alpha) < heurdata->alphadiff);
 
       /* check for j-cycles */
-      for( i = 0; i < nbinvars+nintvars; i++ )
+      for( i = 0; i < nenfovars; i++ )
       {
          solval = SCIPgetSolVal(scip, heurdata->roundedsol, vars[i]);
 
@@ -1117,7 +1131,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
       if( nloops % heurdata->perturbfreq == 0 || (heurdata->pertsolfound && SCIPgetNBestSolsFound(scip) > nbestsolsfound) )
       {
          SCIPdebugMsg(scip, " -> random perturbation\n");
-         SCIP_CALL( handleCycle(scip, heurdata, vars, nintvars+nbinvars, alpha, scalingfactor) );
+         SCIP_CALL( handleCycle(scip, heurdata, vars, nenfovars, alpha, scalingfactor) );
          nbestsolsfound = SCIPgetNBestSolsFound(scip);
       }
       else
@@ -1138,7 +1152,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
                else
                {
                   SCIPdebugMsg(scip, " -> avoiding %d-cycle by random flip\n", j+1);
-                  SCIP_CALL( handleCycle(scip, heurdata, vars, nintvars+nbinvars, alpha, scalingfactor) );
+                  SCIP_CALL( handleCycle(scip, heurdata, vars, nenfovars, alpha, scalingfactor) );
                }
                break;
             }
@@ -1191,7 +1205,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
 
          /* calculate distance */
          distance = 0.0;
-         for( i = 0; i < nbinvars+nintvars; i++ )
+         for( i = 0; i < nenfovars; i++ )
          {
             SCIP_Real roundedval;
             SCIP_Real lpval;
@@ -1204,7 +1218,7 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
          /* copy solution and update minimum distance */
          if( SCIPisLT(scip, distance, mindistance) )
          {
-            for( i = 0; i < nbinvars+nintvars; i++ )
+            for( i = 0; i < nenfovars; i++ )
             {
                assert(SCIPisIntegral(scip,SCIPgetSolVal(scip, heurdata->roundedsol, vars[i])));
                SCIP_CALL( SCIPsetSolVal(scip, closestsol, vars[i], SCIPgetSolVal(scip, heurdata->roundedsol, vars[i])) );
@@ -1245,6 +1259,14 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
       success = FALSE;
 
       SCIP_CALL( SCIPlinkLPSol(scip, heurdata->sol) );
+
+      /* in exact mode we have to end diving prior to trying the solution */
+      if( SCIPisExact(scip) )
+      {
+         SCIP_CALL( SCIPunlinkSol(scip, heurdata->sol) );
+         SCIP_CALL( SCIPendDive(scip) );
+      }
+
       SCIPdebugMsg(scip, "feasibility pump found solution (%d fractional variables)\n", nfracs);
       SCIP_CALL( SCIPtrySol(scip, heurdata->sol, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
       if( success )
@@ -1252,7 +1274,10 @@ SCIP_DECL_HEUREXEC(heurExecFeaspump)
    }
 
    /* end diving */
-   SCIP_CALL( SCIPendDive(scip) );
+   if( SCIPinDive(scip) )
+   {
+      SCIP_CALL( SCIPendDive(scip) );
+   }
 
    /* end probing in order to be able to apply stage 3 */
    if( heurdata->usefp20 )
@@ -1384,6 +1409,9 @@ SCIP_RETCODE SCIPincludeHeurFeaspump(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecFeaspump, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyFeaspump) );

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -63,70 +63,82 @@ struct XML_NODE_struct
 };
 
 /** Parse file */
-XML_NODE* xmlProcess(
+SCIP_EXPORT
+XML_NODE* SCIPxmlProcess(
    const char*           filename            /**< XML file name */
    );
 
 /** create new node */
-XML_NODE* xmlNewNode(
+SCIP_EXPORT
+XML_NODE* SCIPxmlNewNode(
    const char*           name,
    int                   lineno
    );
 
 /** create new attribute */
-XML_ATTR* xmlNewAttr(
+SCIP_EXPORT
+XML_ATTR* SCIPxmlNewAttr(
    const char*           name,
    const char*           value
    );
 
 /** add attribute */
-void xmlAddAttr(
+SCIP_EXPORT
+void SCIPxmlAddAttr(
    XML_NODE*             n,
    XML_ATTR*             a
    );
 
 /** append child node */
-void xmlAppendChild(
+SCIP_EXPORT
+void SCIPxmlAppendChild(
    XML_NODE*             parent,
    XML_NODE*             child
    );
 
 /** free node */
-void xmlFreeNode(
+SCIP_EXPORT
+void SCIPxmlFreeNode(
    XML_NODE*             node
    );
 
 /** output node */
-void xmlShowNode(
+SCIP_EXPORT
+void SCIPxmlShowNode(
    const XML_NODE*       root
    );
 
 /** get attribute value */
-const char* xmlGetAttrval(
+SCIP_EXPORT
+const char* SCIPxmlGetAttrval(
    const XML_NODE*       node,
    const char*           name
    );
 
 /** return first node */
-const XML_NODE* xmlFirstNode(
+SCIP_EXPORT
+const XML_NODE* SCIPxmlFirstNode(
    const XML_NODE*       node,
    const char*           name
    );
 
 /** return next node */
-const XML_NODE* xmlNextNode(
+SCIP_EXPORT
+const XML_NODE* SCIPxmlNextNode(
    const XML_NODE*       node,
    const char*           name
    );
 
 /** find node */
-const XML_NODE* xmlFindNode(
+SCIP_EXPORT
+const XML_NODE* SCIPxmlFindNode(
    const XML_NODE*       node,
    const char*           name
    );
 
 /** find node with bound on the depth */
-const XML_NODE* xmlFindNodeMaxdepth(
+SCIP_EXPORT
+const XML_NODE* SCIPxmlFindNodeMaxdepth(
    const XML_NODE*       node,               /**< current node - use start node to begin */
    const char*           name,               /**< name of tag to search for */
    int                   depth,              /**< current depth - start with 0 */
@@ -134,42 +146,50 @@ const XML_NODE* xmlFindNodeMaxdepth(
    );
 
 /** return next sibling */
-const XML_NODE* xmlNextSibl(
+SCIP_EXPORT
+const XML_NODE* SCIPxmlNextSibl(
    const XML_NODE*       node
    );
 
 /** return previous sibling */
-const XML_NODE* xmlPrevSibl(
+SCIP_EXPORT
+const XML_NODE* SCIPxmlPrevSibl(
    const XML_NODE*       node
    );
 
 /** return first child */
-const XML_NODE* xmlFirstChild(
+SCIP_EXPORT
+const XML_NODE* SCIPxmlFirstChild(
    const XML_NODE*       node
    );
 
 /** return last child */
-const XML_NODE* xmlLastChild(
+SCIP_EXPORT
+const XML_NODE* SCIPxmlLastChild(
    const XML_NODE*       node
    );
 
 /** return name of node */
-const char* xmlGetName(
+SCIP_EXPORT
+const char* SCIPxmlGetName(
    const XML_NODE*       node
    );
 
 /** get line number */
-int xmlGetLine(
+SCIP_EXPORT
+int SCIPxmlGetLine(
    const XML_NODE*       node
    );
 
 /** get data */
-const char* xmlGetData(
+SCIP_EXPORT
+const char* SCIPxmlGetData(
    const XML_NODE*       node
    );
 
 /** find PCDATA */
-const char* xmlFindPcdata(
+SCIP_EXPORT
+const char* SCIPxmlFindPcdata(
    const XML_NODE*       node,
    const char*           name
    );

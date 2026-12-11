@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -27,8 +27,6 @@
  * @brief  default nonlinear handler that calls expression handler methods
  * @author Stefan Vigerske
  */
-
-#include <string.h>
 
 #include "scip/nlhdlr_default.h"
 #include "scip/pub_nlhdlr.h"
@@ -534,6 +532,127 @@ TERMINATE:
    return SCIP_OKAY;
 }
 
+/** solution linearization callback */
+static
+SCIP_DECL_NLHDLRSOLLINEARIZE(nlhdlrSollinearizeDefault)
+{ /*lint --e{715}*/
+   SCIP_Real constant;
+   SCIP_Bool local;
+   SCIP_Bool* branchcand = NULL;
+   int nchildren;
+   int c;
+   int rnd;
+   SCIP_INTERVAL* bounds;
+   SCIP_Real* refpoint;
+   SCIP_VAR* auxvar;
+
+   assert(scip != NULL);
+   assert(expr != NULL);
+
+   SCIPdebug( SCIPinfoMessage(scip, NULL, "sollinearize exprhdlr %s for expr ", SCIPexprhdlrGetName(SCIPexprGetHdlr(expr))) );
+   SCIPdebug( SCIPprintExpr(scip, expr, NULL) );
+   SCIPdebug( SCIPinfoMessage(scip, NULL, "\n") );
+
+   nchildren = SCIPexprGetNChildren(expr);
+
+   if( !overestimate && !underestimate )
+      return SCIP_OKAY;
+
+   /* skip on sum, as the estimator doesn't depend on the reference point (expr is linear in auxvars) */
+   if( SCIPisExprSum(scip, expr) )
+      return SCIP_OKAY;
+
+   /* if expr estimate would use bounds, then the function is very likely not convex (w.r.t. global bounds), so skip */
+   if( (overestimate && ((size_t)nlhdlrexprdata & OVERESTIMATEUSESACTIVITY)) &&
+       (underestimate && ((size_t)nlhdlrexprdata & UNDERESTIMATEUSESACTIVITY)) )
+      return SCIP_OKAY;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &bounds, nchildren) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &refpoint, nchildren) );
+   /* we need to pass a branchcand array to exprhdlr's estimate also if not asked to add branching scores */
+   SCIP_CALL( SCIPallocBufferArray(scip, &branchcand, nchildren) );
+
+   for( c = 0; c < nchildren; ++c )
+   {
+      auxvar = SCIPgetExprAuxVarNonlinear(SCIPexprGetChildren(expr)[c]);
+      assert(auxvar != NULL);
+
+      SCIPintervalSetBounds(&bounds[c],
+         -infty2infty(SCIPinfinity(scip), SCIP_INTERVAL_INFINITY, -SCIPvarGetLbGlobal(auxvar)),
+          infty2infty(SCIPinfinity(scip), SCIP_INTERVAL_INFINITY,  SCIPvarGetUbGlobal(auxvar)));
+
+      refpoint[c] = SCIPgetSolVal(scip, sol, auxvar);
+   }
+
+   for( rnd = (overestimate ? 0 : 1); rnd < (underestimate ? 2 : 1); ++rnd )  /* rnd == 0: overestimate, rnd == 1: underestimate */
+   {
+      SCIP_ROWPREP* rowprep;
+      SCIP_Bool success = FALSE;
+
+      if( rnd == 0 && ((size_t)nlhdlrexprdata & OVERESTIMATEUSESACTIVITY) )
+         continue;
+      if( rnd == 1 && ((size_t)nlhdlrexprdata & UNDERESTIMATEUSESACTIVITY) )
+         continue;
+
+      SCIP_CALL( SCIPcreateRowprep(scip, &rowprep, rnd == 0 ? SCIP_SIDETYPE_LEFT : SCIP_SIDETYPE_RIGHT, FALSE) );
+
+      /* make sure enough space is available in rowprep arrays */
+      SCIP_CALL( SCIPensureRowprepSize(scip, rowprep, nchildren + 1) );
+
+      for( c = 0; c < nchildren; ++c )
+         branchcand[c] = TRUE;
+
+      /* call the estimation callback of the expression handler
+       * since we pass the global bounds as local bounds, too, we can ignore whether resulting estimator is marked as local
+       */
+      SCIP_CALL( SCIPcallExprEstimate(scip, expr, bounds, bounds, refpoint, rnd == 0,
+         rnd == 0 ? SCIPinfinity(scip) : -SCIPinfinity(scip),
+         SCIProwprepGetCoefs(rowprep), &constant, &local, &success, branchcand) );
+
+      if( success )
+      {
+         int i;
+
+         /* add variables to rowprep (coefs were already added by SCIPexprhdlrEstimateExpr) */
+         for( i = 0; i < nchildren; ++i )
+         {
+            SCIP_CALL( SCIPaddRowprepTerm(scip, rowprep, SCIPgetExprAuxVarNonlinear(SCIPexprGetChildren(expr)[i]),
+               SCIProwprepGetCoefs(rowprep)[i]) );
+         }
+
+         SCIProwprepAddConstant(rowprep, constant);
+
+         SCIPdebug( SCIPinfoMessage(scip, NULL, "  found rowprep ") );
+         SCIPdebug( SCIPprintRowprepSol(scip, rowprep, sol, NULL) );
+
+         (void) SCIPsnprintf(SCIProwprepGetName(rowprep), SCIP_MAXSTRLEN, "%sestimate_%s%p_sol%dnotify",
+            rnd == 0 ? "over" : "under", SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), (void*)expr, SCIPsolGetIndex(sol));
+
+         /* complete estimator to cut and clean it up */
+         SCIP_CALL( SCIPaddRowprepTerm(scip, rowprep, SCIPgetExprAuxVarNonlinear(expr), -1.0) );
+         SCIP_CALL( SCIPcleanupRowprep2(scip, rowprep, sol, SCIPgetHugeValue(scip), &success) );
+      }
+
+      /* if cleanup succeeded and rowprep is still global, add to cutpool */
+      if( success && !SCIProwprepIsLocal(rowprep) )
+      {
+         SCIP_ROW* row;
+
+         SCIP_CALL( SCIPgetRowprepRowCons(scip, &row, rowprep, cons) );
+         SCIP_CALL( SCIPaddPoolCut(scip, row) );
+         SCIP_CALL( SCIPreleaseRow(scip, &row) );
+      }
+
+      SCIPfreeRowprep(scip, &rowprep);
+   }
+
+   SCIPfreeBufferArray(scip, &branchcand);
+   SCIPfreeBufferArray(scip, &refpoint);
+   SCIPfreeBufferArray(scip, &bounds);
+
+   return SCIP_OKAY;
+}
+
 /** interval-evaluate expression w.r.t. activity of children */
 static
 SCIP_DECL_NLHDLRINTEVAL(nlhdlrIntevalDefault)
@@ -589,7 +708,8 @@ SCIP_DECL_NLHDLRCOPYHDLR(nlhdlrCopyhdlrDefault)
 { /*lint --e{715}*/
    assert(targetscip != NULL);
    assert(sourcenlhdlr != NULL);
-   assert(strcmp(SCIPnlhdlrGetName(sourcenlhdlr), NLHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPnlhdlrGetName(sourcenlhdlr), NLHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( SCIPincludeNlhdlrDefault(targetscip) );
 
@@ -623,6 +743,7 @@ SCIP_RETCODE SCIPincludeNlhdlrDefault(
    SCIPnlhdlrSetCopyHdlr(nlhdlr, nlhdlrCopyhdlrDefault);
    SCIPnlhdlrSetFreeExprData(nlhdlr, nlhdlrFreeExprDataDefault);
    SCIPnlhdlrSetSepa(nlhdlr, nlhdlrInitSepaDefault, NULL, nlhdlrEstimateDefault, NULL);
+   SCIPnlhdlrSetSollinearize(nlhdlr, nlhdlrSollinearizeDefault);
    SCIPnlhdlrSetProp(nlhdlr, nlhdlrIntevalDefault, nlhdlrReversepropDefault);
 
    return SCIP_OKAY;

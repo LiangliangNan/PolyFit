@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -28,7 +28,7 @@
  * @author Tobias Buchwald
  *
  * This heuristic tries to find solutions by taking the LP or NLP, rounding solution values, fixing the variables to the
- * rounded values and then changing some of the values.To determine which variable is changed we give each variable a
+ * rounded values and then changing some of the values. To determine which variable is changed we give each variable a
  * ranking dependent on its dualvalue.  We work with a transformed problem that is always feasible and has objective = 0
  * iff the original problem is also feasible. Thus we cannot expect to find really good solutions.
  */
@@ -57,6 +57,7 @@
 #include "scip/scip_cons.h"
 #include "scip/scip_copy.h"
 #include "scip/scip_event.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
@@ -71,7 +72,7 @@
 #include "scip/scip_solve.h"
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "dualval"
 #define HEUR_DESC             "primal heuristic using dual values"
@@ -392,7 +393,7 @@ SCIP_RETCODE addLinearConstraints(
 
          for( j = 0; j < nvars; ++j )
          {
-            if( SCIPvarGetType(vars[j]) >= SCIP_VARTYPE_CONTINUOUS )
+            if( !SCIPvarIsIntegral(vars[j]) )
             {
                iscombinatorial = FALSE;
                break;
@@ -453,7 +454,7 @@ SCIP_RETCODE addVarboundConstraints(
       vars[0] = SCIPgetVarVarbound(scip, conss[i]);
       vars[1] = SCIPgetVbdvarVarbound(scip, conss[i]);
 
-      iscombinatorial = SCIPvarGetType(vars[0]) < SCIP_VARTYPE_CONTINUOUS && SCIPvarGetType(vars[1]) < SCIP_VARTYPE_CONTINUOUS;
+      iscombinatorial = SCIPvarIsIntegral(vars[0]) && SCIPvarIsIntegral(vars[1]);
 
       /* skip constraint, if not of interest */
       if( (iscombinatorial && !addcombconss) || (!iscombinatorial && !addcontconss) )
@@ -906,7 +907,7 @@ SCIP_RETCODE createSubSCIP(
    heurdata->solfound = FALSE;
    heurdata->nonimprovingRounds = 0;
 
-   /* we can't change the vartype in some constraints, so we have to check that only the right constraints are present*/
+   /* we can't change the vartype in some constraints, so we have to check that only the right constraints are present */
    conshdlrindi = SCIPfindConshdlr(scip, "indicator");
    conshdlrlin = SCIPfindConshdlr(scip, "linear");
    conshdlrnonlin = SCIPfindConshdlr(scip, "nonlinear");
@@ -919,7 +920,7 @@ SCIP_RETCODE createSubSCIP(
    conss = SCIPgetOrigConss(scip);
 
    /* for each constraint ask if it has an allowed type */
-   for (i = 0; i < nconss; i++ )
+   for( i = 0; i < nconss; i++ )
    {
       cons = conss[i];
       currentconshdlr = SCIPconsGetHdlr(cons);
@@ -961,7 +962,7 @@ SCIP_RETCODE createSubSCIP(
    /* create sub-SCIP copy of CIP, copy interesting plugins */
    success = TRUE;
    SCIP_CALL( SCIPcopyPlugins(scip, heurdata->subscip, TRUE, FALSE, TRUE, FALSE, TRUE,
-         FALSE, FALSE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, FALSE, &success) );
+         FALSE, FALSE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, FALSE, &success) );
 
    if( success == FALSE )
    {
@@ -970,6 +971,15 @@ SCIP_RETCODE createSubSCIP(
 
    /* copy parameter settings */
    SCIP_CALL( SCIPcopyParamSettings(scip, heurdata->subscip) );
+
+   /* even when solving exactly, sub-SCIP heuristics should be run in floating-point mode, since the exactsol constraint
+    * handler is in place to perform a final repair step
+    */
+   SCIP_CALL( SCIPenableExactSolving(heurdata->subscip, FALSE) );
+
+   /* disable bound limits */
+   SCIP_CALL( SCIPsetRealParam(heurdata->subscip, "limits/primal", SCIP_INVALID) );
+   SCIP_CALL( SCIPsetRealParam(heurdata->subscip, "limits/dual", SCIP_INVALID) );
 
    /* create problem in sub-SCIP */
 
@@ -2125,9 +2135,6 @@ SCIP_RETCODE SCIPapplyHeurDualval(
       return SCIP_OKAY;
    }
 
-   /* If no NLP was constructed, then there were no nonlinearities after presolve.
-    * So we increase the nodelimit to 1 and hope that SCIP will find some solution to this probably linear subproblem.
-    */
    SCIP_CALL( SCIPsetLongintParam(heurdata->subscip, "limits/nodes", 0LL) );
    retcode = SCIPsolve(heurdata->subscip);
    heurdata->isnlp = TRUE;
@@ -2143,6 +2150,9 @@ SCIP_RETCODE SCIPapplyHeurDualval(
       return SCIP_OKAY;
    }
 
+   /* If no NLP was constructed, then there were no nonlinearities after presolve.
+    * So we increase the nodelimit to 1 and hope that SCIP will find some solution to this probably linear subproblem.
+    */
    if( ! SCIPisNLPConstructed(heurdata->subscip) && retcode == SCIP_OKAY )
    {
       SCIP_CALL( SCIPsetLongintParam(heurdata->subscip, "limits/nodes", 1LL) );
@@ -2396,24 +2406,30 @@ SCIP_RETCODE SCIPapplyHeurDualval(
       }
       else
       {
+         /* ignore fixed vars in input */
+         if( SCIPisFeasEQ(scip, SCIPvarGetLbGlobal(v), SCIPvarGetUbGlobal(v)) )
+         {
+            SCIPfreeBlockMemoryArray(heurdata->subscip, &newval, 1);
+            continue;
+         }
+
          if( ranks[i] > 0 )
          {
             if( SCIPvarIsBinary(v) && SCIPisEQ(scip, 1.0, SCIPgetSolVal(scip, transsol, v)) )
+            {
+               SCIPfreeBlockMemoryArray(heurdata->subscip, &newval, 1);
                continue;
-
-            /* ignore fixed vars in input */
-            if( SCIPisFeasEQ(scip, SCIPvarGetLbGlobal(v), SCIPvarGetUbGlobal(v)) )
-               continue;
+            }
 
             *newval = SCIPgetSolVal(scip, transsol, v) + 1;
          }
          else
          {
             if( SCIPvarIsBinary(v) && SCIPisEQ(scip, 0.0, SCIPgetSolVal(scip, transsol, v)) )
+            {
+               SCIPfreeBlockMemoryArray(heurdata->subscip, &newval, 1);
                continue;
-
-            if( SCIPisFeasEQ(scip, SCIPvarGetLbGlobal(v), SCIPvarGetUbGlobal(v)) )
-               continue;
+            }
 
             *newval = SCIPgetSolVal(scip, transsol, v) - 1;
          }
@@ -2508,8 +2524,24 @@ SCIP_RETCODE SCIPapplyHeurDualval(
    return SCIP_OKAY;
 }
 
+/*
+ * Callback methods of primal heuristic
+ */
 
-/* Callback methods of primal heuristic */
+/** copy method for primal heuristic plugins (called when SCIP copies plugins) */
+static
+SCIP_DECL_HEURCOPY(heurCopyDualval)
+{  /*lint --e{715}*/
+   assert(scip != NULL);
+   assert(heur != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
+
+   /* call inclusion method of primal heuristic */
+   SCIP_CALL( SCIPincludeHeurDualval(scip) );
+
+   return SCIP_OKAY;
+}
 
 /** destructor of primal heuristic to free user data (called when SCIP is exiting) */
 static
@@ -2797,16 +2829,17 @@ SCIP_RETCODE SCIPincludeHeurDualval(
    BMSclearMemory(heurdata);
 
    /* include primal heuristic */
-
-   /* use SCIPincludeHeurBasic() plus setter functions if you want to set callbacks one-by-one and your code should
-    * compile independent of new callbacks being added in future SCIP versions */
    SCIP_CALL( SCIPincludeHeurBasic(scip, &heur,
          HEUR_NAME, HEUR_DESC, HEUR_DISPCHAR, HEUR_PRIORITY, HEUR_FREQ, HEUR_FREQOFS,
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecDualval, heurdata) );
 
    assert(heur != NULL);
 
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
+
    /* set non fundamental callbacks via setter functions */
+   SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyDualval) );
    SCIP_CALL( SCIPsetHeurFree(scip, heur, heurFreeDualval) );
    SCIP_CALL( SCIPsetHeurInit(scip, heur, heurInitDualval) );
    SCIP_CALL( SCIPsetHeurExit(scip, heur, heurExitDualval) );

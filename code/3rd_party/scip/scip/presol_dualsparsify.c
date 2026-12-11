@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -75,7 +75,7 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_timing.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define PRESOL_NAME            "dualsparsify"
 #define PRESOL_DESC            "eliminate non-zero coefficients"
@@ -105,8 +105,6 @@
 /** presolver data */
 struct SCIP_PresolData
 {
-   int                   ncancels;           /**< total number of canceled nonzeros (net value, i.e., removed minus added nonzeros) */
-   int                   nfillin;            /**< total number of added nonzeros */
    int                   nfailures;          /**< number of calls to presolver without success */
    int                   nwaitingcalls;      /**< number of presolver calls until next real execution */
    int                   naggregated;        /**< number of aggregated variables */
@@ -571,6 +569,7 @@ SCIP_RETCODE aggregation(
    SCIP_VAR* aggregatedvar;
    SCIP_VAR* newvar;
    SCIP_VARTYPE newvartype;
+   SCIP_IMPLINTTYPE newvarimpltype;
    SCIP_Real constant;
    SCIP_Real newlb;
    SCIP_Real newub;
@@ -589,7 +588,8 @@ SCIP_RETCODE aggregation(
    }
 #endif
 
-   assert( !SCIPisZero(scip, weight1) );
+   assert( !SCIPisSumZero(scip, weight1) );
+   assert( !SCIPisSumZero(scip, 1.0 / weight1) );
 
    presoldata->naggregated += 1;
    aggregatedvar = vars[colidx2];
@@ -639,16 +639,13 @@ SCIP_RETCODE aggregation(
          newub = weight1 * SCIPvarGetLbGlobal(vars[colidx1]) + SCIPvarGetUbGlobal(vars[colidx2]);
    }
 
-   if( SCIPvarIsIntegral(aggregatedvar) )
-      newvartype = (SCIPvarGetType(aggregatedvar) == SCIP_VARTYPE_IMPLINT) ?
-         SCIP_VARTYPE_IMPLINT : SCIP_VARTYPE_INTEGER;
-   else
-      newvartype = SCIP_VARTYPE_CONTINUOUS;
+   newvartype = SCIPvarIsIntegral(aggregatedvar) ? SCIP_VARTYPE_INTEGER : SCIP_VARTYPE_CONTINUOUS;
+   newvarimpltype = SCIPvarIsImpliedIntegral(aggregatedvar) ? SCIP_IMPLINTTYPE_WEAK : SCIP_IMPLINTTYPE_NONE;
 
    lhs = SCIPvarGetLbGlobal(vars[colidx2]);
    rhs = SCIPvarGetUbGlobal(vars[colidx2]);
 
-   SCIP_CALL( SCIPcreateVar(scip, &newvar, newvarname, newlb, newub, 0.0, newvartype,
+   SCIP_CALL( SCIPcreateVarImpl(scip, &newvar, newvarname, newlb, newub, 0.0, newvartype, newvarimpltype,
          SCIPvarIsInitial(aggregatedvar), SCIPvarIsRemovable(aggregatedvar), NULL, NULL, NULL, NULL, NULL) );
    SCIP_CALL( SCIPaddVar(scip, newvar) );
 
@@ -805,8 +802,6 @@ SCIP_RETCODE cancelCol(
             SCIP_VAR* hashingcolvar;
             SCIP_Real* hashingcolvals;
             int* hashingcolinds;
-            SCIP_Real hashingcollb;
-            SCIP_Real hashingcolub;
             SCIP_Real cancelrate;
             SCIP_Real rowlhs;
             SCIP_Real rowrhs;
@@ -858,33 +853,31 @@ SCIP_RETCODE cancelCol(
             hashingcolvals = SCIPmatrixGetColValPtr(matrix, hashingcolconspair->colindex);
             hashingcolinds = SCIPmatrixGetColIdxPtr(matrix, hashingcolconspair->colindex);
             hashingcolvar = vars[hashingcolconspair->colindex];
-            hashingcollb = SCIPvarGetLbGlobal(hashingcolvar);
-            hashingcolub = SCIPvarGetUbGlobal(hashingcolvar);
-            hashingcolisbin = (SCIPvarGetType(hashingcolvar) == SCIP_VARTYPE_BINARY) ||
-               (SCIPvarIsIntegral(hashingcolvar) && SCIPisZero(scip, hashingcollb) &&
-                  SCIPisEQ(scip, hashingcolub, 1.0));
-            scale = -colconspair.conscoef1 / hashingcolconspair->conscoef1;
+            hashingcolisbin = SCIPvarIsBinary(hashingcolvar);
 
-            if( SCIPisZero(scip, scale) )
-               continue;
-
-            if( REALABS(scale) > MAXSCALE )
-               continue;
-
-            /* @todo do more reduction if knspsack constraint handler supports downgrading constraint,
+            /* @todo do more reduction if knapsack constraint handler supports downgrading constraint,
              * i.e., converting into a linear constraint
              */
             if( hashingcolisbin )
                continue;
-            else if( SCIPvarIsIntegral(hashingcolvar) )
+
+            scale = -colconspair.conscoef1 / hashingcolconspair->conscoef1;
+            assert(scale != 0.0); /*lint !e777*/
+
+            if( REALABS(scale) > MAXSCALE )
+               continue;
+
+            if( !SCIPisVarAggrCoefAcceptable(scip, hashingcolvar, scale) )
+               continue;
+
+            if( SCIPvarIsIntegral(hashingcolvar) )
             {
                if( SCIPvarIsIntegral(cancelvar) )
                {
                   /* skip if the hashing variable is an integer variable and
-                   * the canceled variable is an implied integer variable
+                   * the canceled variable is an implicit integer variable
                    */
-                  if( (SCIPvarGetType(hashingcolvar) != SCIP_VARTYPE_IMPLINT) &&
-                     (SCIPvarGetType(cancelvar) == SCIP_VARTYPE_IMPLINT) )
+                  if( !SCIPvarIsImpliedIntegral(hashingcolvar) && SCIPvarIsImpliedIntegral(cancelvar) )
                      continue;
 
                   /* skip if the scale is non-integral */
@@ -1234,7 +1227,8 @@ SCIP_DECL_PRESOLCOPY(presolCopyDualsparsify)
 
    assert(scip != NULL);
    assert(presol != NULL);
-   assert(strcmp(SCIPpresolGetName(presol), PRESOL_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPpresolGetName(presol), PRESOL_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of presolver if copying is enabled */
    presoldata = SCIPpresolGetData(presol);
@@ -1308,13 +1302,17 @@ SCIP_DECL_PRESOLEXEC(presolExecDualsparsify)
    SCIP_CALL( SCIPmatrixCreate(scip, &matrix, TRUE, &initialized, &complete, &infeasible,
          naddconss, ndelconss, nchgcoefs, nchgbds, nfixedvars) );
 
-   /* if infeasibility was detected during matrix creation, return here */
-   if( infeasible )
+   /* if infeasibility was detected during matrix creation or
+    * matrix creation is incomplete, return here.
+    */
+   if( infeasible || !complete )
    {
       if( initialized )
          SCIPmatrixFree(scip, &matrix);
 
-      *result = SCIP_CUTOFF;
+      if( infeasible )
+         *result = SCIP_CUTOFF;
+
       return SCIP_OKAY;
    }
 
@@ -1506,6 +1504,7 @@ SCIP_DECL_PRESOLEXEC(presolExecDualsparsify)
    maxuseless = (SCIP_Longint)(presoldata->maxretrievefac * (SCIP_Real)ncols);
    nuseless = 0;
    numcancel = 0;
+   nfillin = 0;
    for( c = 0; c < ncols && nuseless <= maxuseless && !SCIPisStopped(scip); c++ )
    {
       int colidx;
@@ -1526,7 +1525,11 @@ SCIP_DECL_PRESOLEXEC(presolExecDualsparsify)
    }
 
    if( numcancel > 0 )
+   {
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL,
+         "   (%.1fs) dualsparsify: %d nonzeros canceled\n", SCIPgetSolvingTime(scip), numcancel);
       *result = SCIP_SUCCESS;
+   }
    else /* do reductions on variables that contain larger nonzero entries */
    {
       SCIPhashtableRemoveAll(pairtable);
@@ -1540,8 +1543,10 @@ SCIP_DECL_PRESOLEXEC(presolExecDualsparsify)
          nnonz = SCIPmatrixGetColNNonzs(matrix, c);
          vars[c] = SCIPmatrixGetVar(matrix, c);
 
-         /* if the locks do not match do not consider the column for sparsification */
-         if( SCIPmatrixDownlockConflict(matrix, c) || SCIPmatrixUplockConflict(matrix, c) )
+         /* if the locks do not match do not consider the column for sparsification
+          * also skip if the variable is not allowed to be multi-aggregated
+          */
+         if( SCIPmatrixDownlockConflict(matrix, c) || SCIPmatrixUplockConflict(matrix, c) || SCIPdoNotMultaggrVar(scip, vars[c]) )
          {
             isblockedvar[c] = TRUE;
             ishashingcols[c] = FALSE;
@@ -1703,17 +1708,19 @@ SCIP_DECL_PRESOLEXEC(presolExecDualsparsify)
 
       if( numcancel > 0 )
       {
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL,
+            "   (%.1fs) dualsparsify: %d nonzeros canceled\n", SCIPgetSolvingTime(scip), numcancel);
          *result = SCIP_SUCCESS;
       }
    }
 
    updateFailureStatistic(presoldata, numcancel > 0);
 
+   SCIPfreeBufferArrayNull(scip, &conspairs);
    SCIPfreeBufferArray(scip, &colsparsity);
    SCIPfreeBufferArray(scip, &colidxsorted);
 
    SCIPhashtableFree(&pairtable);
-   SCIPfreeBufferArrayNull(scip, &conspairs);
 
    SCIPfreeBufferArray(scip, &isblockedvar);
    SCIPfreeBufferArray(scip, &vars);
@@ -1754,8 +1761,6 @@ SCIP_DECL_PRESOLINIT(presolInitDualsparsify)
 
    /* set the counters in the init (and not in the initpre) callback such that they persist across restarts */
    presoldata = SCIPpresolGetData(presol);
-   presoldata->ncancels = 0;
-   presoldata->nfillin = 0;
    presoldata->nfailures = 0;
    presoldata->nwaitingcalls = 0;
    presoldata->naggregated = 0;

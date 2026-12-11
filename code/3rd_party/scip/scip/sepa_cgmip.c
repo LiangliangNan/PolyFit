@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -100,7 +100,6 @@
 #include "scip/scip_var.h"
 #include "scip/scipdefplugins.h"
 #include "scip/sepa_cgmip.h"
-#include <string.h>
 
 
 #define SEPA_NAME              "cgmip"
@@ -165,7 +164,8 @@
 
 /* parameters used for CMIR-generation (taken from sepa_gomory) */
 #define BOUNDSWITCH              0.9999
-#define USEVBDS                    TRUE
+#define VARTYPEUSEVBDS                2 /**< We allow variable bound substitution for variables with continuous vartype only.
+                                         *   See SCIPcalcMIR() for more information. */
 #define POSTPROCESS                TRUE
 #define MINFRAC                  0.0009 /**< to allow a deviation of the same size as EPSILONVALUE */
 #define MAXFRAC                  0.9991 /**< to allow a deviation of the same size as EPSILONVALUE */
@@ -384,7 +384,7 @@ SCIP_RETCODE solCutIsViolated(
                cutsqrnorm += SQR(cutcoefs[j]);
             }
          }
-         norm = SQRT(cutsqrnorm);
+         norm = sqrt(cutsqrnorm);
 
          SCIPfreeBufferArray(scip, &cutcoefs);
       }  /*lint !e438*/
@@ -407,7 +407,7 @@ SCIP_RETCODE solCutIsViolated(
                   cutsqrnorm += SQR(val);
                }
             }
-            norm = SQRT(cutsqrnorm);
+            norm = sqrt(cutsqrnorm);
             break;
          case 'm':
             for (j = 0; j < mipdata->ncols; ++j)
@@ -680,7 +680,7 @@ SCIP_RETCODE storeCutInArrays(
             cutvals[len++] = val;
          }
       }
-      norm = SQRT(cutsqrnorm);
+      norm = sqrt(cutsqrnorm);
       break;
    case 'm':
       for (v = 0; v < nvars; ++v)
@@ -1064,8 +1064,10 @@ SCIP_RETCODE createSubscip(
    unsigned int ucnt;
    unsigned int nshifted;
    unsigned int ncomplemented;
-   unsigned int ncontconverted;
-   unsigned int nintconverted;
+#ifndef NDEBUG
+   unsigned int ncontconverted = 0;
+   unsigned int nintconverted = 0;
+#endif
    unsigned int nlbounds;
    unsigned int nubounds;
 
@@ -1119,6 +1121,7 @@ SCIP_RETCODE createSubscip(
 
    (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "sepa_cgmip separating MIP (%s)", SCIPgetProbName(origscip));
    SCIP_CALL( SCIPcreateProb(subscip, name, NULL, NULL , NULL , NULL , NULL , NULL , NULL) );
+   SCIPsetSubscipDepth(subscip, SCIPgetSubscipDepth(origscip) + 1);
    SCIP_CALL( SCIPsetObjsense(subscip, SCIP_OBJSENSE_MAXIMIZE) );
 
    /* alloc memory for subscipdata elements */
@@ -1233,8 +1236,6 @@ SCIP_RETCODE createSubscip(
    /* store lb/ub for complementing and perform preprocessing */
    nshifted = 0;
    ncomplemented = 0;
-   ncontconverted = 0;
-   nintconverted = 0;
    nlbounds = 0;
    nubounds = 0;
    for (j = 0; j < ncols; ++j)
@@ -1293,7 +1294,9 @@ SCIP_RETCODE createSubscip(
                         primsol[j] = ub[j];
                      else
                         primsol[j] = lb[j];
+#ifndef NDEBUG
                      ++nintconverted;
+#endif
                   }
                   else
                   {
@@ -1302,14 +1305,18 @@ SCIP_RETCODE createSubscip(
                      {
                         assert( SCIPisFeasIntegral(origscip, lb[j]) );
                         primsol[j] = lb[j];
+#ifndef NDEBUG
                         ++nintconverted;
+#endif
                      }
                      else
                      {
                         assert( ! SCIPisInfinity(origscip, ub[j]) );
                         assert( SCIPisFeasIntegral(origscip, ub[j]) );
                         primsol[j] = ub[j];
+#ifndef NDEBUG
                         ++nintconverted;
+#endif
                      }
                   }
                }
@@ -1327,7 +1334,9 @@ SCIP_RETCODE createSubscip(
                {
                   /* preprocessing is also performed for converted columns */
                   mipdata->coltype[j] = colConverted;
+#ifndef NDEBUG
                   ++ncontconverted;
+#endif
                }
             }
          }
@@ -2026,7 +2035,7 @@ SCIP_RETCODE createSubscip(
          sepadata->addviolationcons ? "_vc" : "",
          sepadata->skipmultbounds ? "_ub" : "",
          sepadata->primalseparation ? "_ps" : "",
-         SCIPgetProbName(scip));
+         SCIPgetProbName(origscip));
       SCIP_CALL( SCIPwriteOrigProblem(subscip, name, "lp", FALSE) );
       SCIPinfoMessage(origscip, NULL, "Wrote subscip to file <%s>.\n", name);
    }
@@ -2161,6 +2170,21 @@ SCIP_RETCODE subscipSetParams(
    }
 #endif
 
+#ifdef SCIP_WRITEPROB
+   {
+      char name[SCIP_MAXSTRLEN];
+
+      (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "cgsepa%s%s%s%s_%s.set",
+         sepadata->objlone ? "_l1" : "",
+         sepadata->addviolationcons ? "_vc" : "",
+         sepadata->skipmultbounds ? "_ub" : "",
+         sepadata->primalseparation ? "_ps" : "",
+         SCIPgetProbName(mipdata->scip));
+      SCIP_CALL( SCIPwriteParams(subscip, name, TRUE, FALSE) );
+      SCIPinfoMessage(mipdata->scip, NULL, "Wrote settings to file <%s>.\n", name);
+   }
+#endif
+
    return SCIP_OKAY;
 }
 
@@ -2223,7 +2247,7 @@ SCIP_RETCODE createCGMIPprimalsols(
 
          var = SCIPcolGetVar(cols[c]);
 
-         if ( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS )
+         if( SCIPvarIsIntegral(var) )
          {
             primsol = SCIPcolGetPrimsol(cols[c]);
             assert( SCIPgetVarSol(scip, var) == primsol ); /*lint !e777*/
@@ -2901,7 +2925,10 @@ SCIP_RETCODE computeCut(
 
          /* in a suboptimal solution both values may be positive - take the one with larger absolute value */
          if ( SCIPisFeasGT(scip, val, REALABS(weight)) )
+         {
+            uselhs = FALSE;
             weight = val;
+         }
       }
 
       /* add row if weight is nonzero and lies within range */
@@ -2992,14 +3019,17 @@ SCIP_RETCODE computeCut(
 
          /* in a suboptimal solution both values may be positive - take the one with larger absolute value */
          if ( SCIPisFeasGT(scip, val, REALABS(weight)) )
+         {
+            uselhs = FALSE;
             weight = val;
+         }
       }
 
       /* add objective row if weight is nonzero and lies within range */
       absweight = REALABS(weight);
       if ( ! SCIPisSumZero(scip, weight) && absweight * MAXWEIGHTRANGE >= maxabsweight )
       {
-         SCIP_Real obj = 0.0;
+         SCIP_Real obj;
          int idx;
 
          /* add the objective row coefficients to the sum */
@@ -3616,7 +3646,7 @@ SCIP_RETCODE createCGCutCMIR(
    if ( ! success )
       return SCIP_OKAY;
 
-   SCIP_CALL( SCIPcalcMIR(scip, NULL, POSTPROCESS, BOUNDSWITCH, USEVBDS, sepadata->allowlocal, FIXINTEGRALRHS, boundsfortrans,
+   SCIP_CALL( SCIPcalcMIR(scip, NULL, POSTPROCESS, BOUNDSWITCH, VARTYPEUSEVBDS, sepadata->allowlocal, FIXINTEGRALRHS, boundsfortrans,
          boundtypesfortrans, MINFRAC, MAXFRAC, 1.0, aggrrow, cutcoefs, &cutrhs, cutinds, &cutnnz, &cutefficacy,
          &cutrank, &cutislocal, &success) );
 
@@ -3848,7 +3878,7 @@ SCIP_RETCODE createCGCutStrongCG(
    if ( ! success )
       return SCIP_OKAY;
 
-   SCIP_CALL( SCIPcalcStrongCG(scip, NULL, POSTPROCESS, BOUNDSWITCH, USEVBDS, sepadata->allowlocal, MINFRAC, MAXFRAC,
+   SCIP_CALL( SCIPcalcStrongCG(scip, NULL, POSTPROCESS, BOUNDSWITCH, VARTYPEUSEVBDS, sepadata->allowlocal, MINFRAC, MAXFRAC,
          1.0, aggrrow, cutcoefs, &cutrhs, cutinds, &cutnnz, &cutefficacy, &cutrank, &cutislocal, &success) );
 
    assert( sepadata->allowlocal || !cutislocal );
@@ -4249,7 +4279,8 @@ SCIP_DECL_SEPACOPY(sepaCopyCGMIP)
 {  /*lint --e{715}*/
    assert( scip != NULL );
    assert( sepa != NULL );
-   assert( strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaCGMIP(scip) );
@@ -4266,7 +4297,8 @@ SCIP_DECL_SEPAFREE(sepaFreeCGMIP)
 
    assert( scip != NULL );
    assert( sepa != NULL );
-   assert( strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* free separator data */
    sepadata = SCIPsepaGetData(sepa);
@@ -4296,8 +4328,9 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpCGMIP)
 
    assert( scip != NULL );
    assert( sepa != NULL );
-   assert( strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 

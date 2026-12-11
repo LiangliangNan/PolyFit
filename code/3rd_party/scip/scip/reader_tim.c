@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -37,12 +37,13 @@
 #include "scip/pub_reader.h"
 #include "scip/reader_cor.h"
 #include "scip/reader_tim.h"
+#include "scip/reader_sto.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_message.h"
 #include "scip/scip_numerics.h"
 #include "scip/scip_prob.h"
 #include "scip/scip_reader.h"
-#include <string.h>
+
 
 #define READER_NAME             "timreader"
 #define READER_DESC             "file reader for the TIME file of a stochastic program in SMPS format"
@@ -293,17 +294,12 @@ SCIP_RETCODE createReaderdata(
 static
 void freeReaderdata(
    SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_READER*          reader              /**< the reader structure */
+   SCIP_READERDATA*      readerdata          /**< the reader data structure */
    )
 {
-   SCIP_READERDATA* readerdata;
    int i;
 
    assert(scip != NULL);
-   assert(reader != NULL);
-
-   readerdata = SCIPreaderGetData(reader);
-
    assert(readerdata != NULL);
 
    /* only free the reader data is a file has been read */
@@ -329,9 +325,9 @@ void freeReaderdata(
       SCIPfreeBlockMemoryArray(scip, &readerdata->stagenames, readerdata->nstages);
       SCIPfreeBlockMemoryArray(scip, &readerdata->stagestartcons, readerdata->nstages);
       SCIPfreeBlockMemoryArray(scip, &readerdata->stagestartvars, readerdata->nstages);
-   }
 
-   SCIPfreeBlockMemory(scip, &readerdata);
+      readerdata->read = FALSE;
+   }
 }
 
 
@@ -776,7 +772,6 @@ SCIP_RETCODE readTim(
       SCIP_CALL_TERMINATE( retcode, createReaderdata(scip, reader, timi), TERMINATE );
    }
 
- /* cppcheck-suppress unusedLabel */
  TERMINATE:
    timinputFree(scip, &timi);
    SCIPfclose(fp);
@@ -797,7 +792,8 @@ SCIP_DECL_READERCOPY(readerCopyTim)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderTim(scip) );
@@ -809,7 +805,17 @@ SCIP_DECL_READERCOPY(readerCopyTim)
 static
 SCIP_DECL_READERFREE(readerFreeTim)
 {
-   freeReaderdata(scip, reader);
+   SCIP_READERDATA* readerdata;
+
+   assert(scip != NULL);
+   assert(reader != NULL);
+
+   readerdata = SCIPreaderGetData(reader);
+   assert(readerdata != NULL);
+
+   freeReaderdata(scip, readerdata);
+
+   SCIPfreeBlockMemory(scip, &readerdata);
 
    return SCIP_OKAY;
 }
@@ -821,7 +827,11 @@ SCIP_DECL_READERREAD(readerReadTim)
    SCIP_READER* correader;
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+   assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   *result = SCIP_DIDNOTRUN;
 
    correader = SCIPfindReader(scip, "correader");
 
@@ -839,6 +849,13 @@ SCIP_DECL_READERREAD(readerReadTim)
       (*result) = SCIP_DIDNOTRUN;
       return SCIP_OKAY;
    }
+
+   /* when reading the TIM file, it is necessary to free the TIM and STO reader data. This is the STO file generates
+    * data based on the data from the TIM file. For most readers, there is no problem data stored in the reader data,
+    * and hence the reader data doesn't need to be freed.
+    */
+   SCIP_CALL( SCIPfreeReaderdataTim(scip) );
+   SCIP_CALL( SCIPfreeReaderdataSto(scip) );
 
    SCIP_CALL( SCIPreadTim(scip, filename, result) );
 
@@ -913,6 +930,28 @@ SCIP_RETCODE SCIPreadTim(
    return SCIP_OKAY;
 }
 
+/** frees the reader data for the tim file */
+SCIP_RETCODE SCIPfreeReaderdataTim(
+   SCIP*                 scip                /**< the SCIP data structure */
+   )
+{
+   SCIP_READER* reader;
+   SCIP_READERDATA* readerdata;
+
+   assert(scip != NULL);
+
+   reader = SCIPfindReader(scip, READER_NAME);
+   assert(reader != NULL);
+
+   readerdata = SCIPreaderGetData(reader);
+   assert(readerdata != NULL);
+
+   freeReaderdata(scip, readerdata);
+
+   return SCIP_OKAY;
+}
+
+
 /*
  * Interface methods for the cor and sto files
  */
@@ -925,7 +964,8 @@ SCIP_Bool SCIPtimHasRead(
    SCIP_READERDATA* readerdata;
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, FALSE );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
@@ -945,7 +985,8 @@ int SCIPtimGetNStages(
    reader = SCIPfindReader(scip, READER_NAME);
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, -1 );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
@@ -965,7 +1006,8 @@ const char* SCIPtimGetStageName(
    reader = SCIPfindReader(scip, READER_NAME);
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, NULL );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
@@ -989,7 +1031,8 @@ const char* SCIPtimConsGetStageName(
    reader = SCIPfindReader(scip, READER_NAME);
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, NULL );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
@@ -1029,7 +1072,8 @@ int SCIPtimFindStage(
    reader = SCIPfindReader(scip, READER_NAME);
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, -1 );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
@@ -1065,7 +1109,8 @@ SCIP_VAR** SCIPtimGetStageVars(
    reader = SCIPfindReader(scip, READER_NAME);
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, NULL );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
@@ -1086,7 +1131,8 @@ SCIP_CONS** SCIPtimGetStageConss(
    reader = SCIPfindReader(scip, READER_NAME);
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, NULL );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
@@ -1107,7 +1153,8 @@ int SCIPtimGetStageNVars(
    reader = SCIPfindReader(scip, READER_NAME);
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, -1 );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
@@ -1128,7 +1175,8 @@ int SCIPtimGetStageNConss(
    reader = SCIPfindReader(scip, READER_NAME);
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, -1 );
 
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);

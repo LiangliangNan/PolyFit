@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -145,7 +145,15 @@ SCIP_RETCODE constructValidSolution(
    /* looping through all Benders' decompositions to construct the new solution */
    for( i = 0; i < nactivebenders; i++ )
    {
+      SCIP_VAR* masterauxvar;
+      SCIP_BENDERSOBJTYPE objtype;
+      SCIP_Real masterauxvarval = 0.0;
+
+      /* getting the objective type for the subproblems */
+      objtype = SCIPbendersGetObjectiveType(benders[i]);
+
       /* getting the auxiliary variables and the number of subproblems from the Benders' decomposition structure */
+      masterauxvar = SCIPbenderGetMasterAuxiliaryVar(benders[i]);
       auxiliaryvars = SCIPbendersGetAuxiliaryVars(benders[i]);
       nsubproblems = SCIPbendersGetNSubproblems(benders[i]);
 
@@ -166,6 +174,24 @@ SCIP_RETCODE constructValidSolution(
          {
             SCIP_CALL( SCIPsetSolVal(scip, newsol, auxiliaryvars[j], objval) );
          }
+
+         if( objtype == SCIP_BENDERSOBJTYPE_SUM )
+         {
+            masterauxvarval += objval;
+         }
+         else
+         {
+            assert(objtype == SCIP_BENDERSOBJTYPE_MAX);
+            masterauxvarval = MAX(masterauxvarval, objval);
+         }
+      }
+
+      /* setting the value of the master auxiliary variable. It is possible that the master auxiliary variable is
+       * removed during presolve. As such, it could be NULL in sub-SCIPs or inactive in the original SCIP.
+       */
+      if( masterauxvar != NULL && SCIPvarIsActive(masterauxvar) )
+      {
+         SCIP_CALL( SCIPsetSolVal(scip, newsol, SCIPbenderGetMasterAuxiliaryVar(benders[i]), masterauxvarval) );
       }
 
       if( !success )
@@ -285,6 +311,19 @@ SCIP_RETCODE SCIPconsBendersEnforceSolution(
 
    for( i = 0; i < nactivebenders; i++ )
    {
+      /* if any subproblems are declared as infeasible, then the result must be returned as infeasible. It is not
+       * possible to generate cuts, since the LP is infeasible without performing any master variable fixing
+       */
+      if( SCIPbendersSubproblemsAreInfeasible(benders[i]) )
+      {
+         (*result) = SCIP_INFEASIBLE;
+
+         /* the Benders' decomposition subproblems do not need to be checked, since there is a subproblem that is
+          * infeasible.
+          */
+         break;
+      }
+
       switch( type )
       {
          case SCIP_BENDERSENFOTYPE_LP:
@@ -392,7 +431,7 @@ SCIP_DECL_CONSFREE(consFreeBenders)
    assert(conshdlrdata != NULL);
 
    /* freeing the constraint handler data */
-   SCIPfreeMemory(scip, &conshdlrdata);
+   SCIPfreeBlockMemory(scip, &conshdlrdata);
 
    return SCIP_OKAY;
 }
@@ -408,6 +447,14 @@ SCIP_DECL_CONSINIT(consInitBenders)
    assert(conshdlr != NULL);
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
+   assert(conshdlrdata != NULL);
+
+   /* disable benders handler */
+   if( !conshdlrdata->active )
+   {
+      SCIPconshdlrSetNeedsCons(conshdlr, TRUE);
+      return SCIP_OKAY;
+   }
 
    conshdlrdata->checkedsolssize = DEFAULT_CHECKEDSOLSSIZE;
    conshdlrdata->ncheckedsols = 0;
@@ -430,6 +477,14 @@ SCIP_DECL_CONSEXIT(consExitBenders)
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
 
+   /* reenable benders handler */
+   if( SCIPconshdlrNeedsCons(conshdlr) )
+   {
+      assert(!conshdlrdata->active);
+      SCIPconshdlrSetNeedsCons(conshdlr, FALSE);
+      return SCIP_OKAY;
+   }
+
    /* freeing the checked sols array */
    SCIPfreeBlockMemoryArray(scip, &conshdlrdata->checkedsols, conshdlrdata->checkedsolssize);
 
@@ -437,25 +492,37 @@ SCIP_DECL_CONSEXIT(consExitBenders)
 }
 
 
+/** LP initialization method of constraint handler (called before the initial LP relaxation at a node is solved) */
+static
+SCIP_DECL_CONSINITLP(consInitlpBenders)
+{  /*lint --e{715}*/
+   SCIP_BENDERS** benders;
+   int nactivebenders;
+   int i;
+
+   assert(scip != NULL);
+   assert(conshdlr != NULL);
+
+   benders = SCIPgetBenders(scip);
+   nactivebenders = SCIPgetNActiveBenders(scip);
+
+   (*infeasible) = FALSE;
+
+   /* checking all Benders' decomposition implementations to see if any subproblems have been declared as infeasible */
+   for( i = 0; i < nactivebenders && !(*infeasible); i++ )
+      (*infeasible) = SCIPbendersSubproblemsAreInfeasible(benders[i]);
+
+   return SCIP_OKAY;
+}
 
 /** constraint enforcing method of constraint handler for LP solutions */
 static
 SCIP_DECL_CONSENFOLP(consEnfolpBenders)
 {  /*lint --e{715}*/
-   SCIP_CONSHDLRDATA* conshdlrdata;
-
    assert(scip != NULL);
    assert(conshdlr != NULL);
 
-   conshdlrdata = SCIPconshdlrGetData(conshdlr);
-   assert(conshdlrdata != NULL);
-
-   if( conshdlrdata->active )
-   {
-      SCIP_CALL( SCIPconsBendersEnforceSolution(scip, NULL, conshdlr, result, SCIP_BENDERSENFOTYPE_LP, TRUE) );
-   }
-   else
-      (*result) = SCIP_FEASIBLE;
+   SCIP_CALL( SCIPconsBendersEnforceSolution(scip, NULL, conshdlr, result, SCIP_BENDERSENFOTYPE_LP, TRUE) );
 
    return SCIP_OKAY;
 }
@@ -465,20 +532,10 @@ SCIP_DECL_CONSENFOLP(consEnfolpBenders)
 static
 SCIP_DECL_CONSENFORELAX(consEnforelaxBenders)
 {  /*lint --e{715}*/
-   SCIP_CONSHDLRDATA* conshdlrdata;
-
    assert(scip != NULL);
    assert(conshdlr != NULL);
 
-   conshdlrdata = SCIPconshdlrGetData(conshdlr);
-   assert(conshdlrdata != NULL);
-
-   if( conshdlrdata->active )
-   {
-      SCIP_CALL( SCIPconsBendersEnforceSolution(scip, sol, conshdlr, result, SCIP_BENDERSENFOTYPE_RELAX, TRUE) );
-   }
-   else
-      (*result) = SCIP_FEASIBLE;
+   SCIP_CALL( SCIPconsBendersEnforceSolution(scip, sol, conshdlr, result, SCIP_BENDERSENFOTYPE_RELAX, TRUE) );
 
    return SCIP_OKAY;
 }
@@ -488,20 +545,10 @@ SCIP_DECL_CONSENFORELAX(consEnforelaxBenders)
 static
 SCIP_DECL_CONSENFOPS(consEnfopsBenders)
 {  /*lint --e{715}*/
-   SCIP_CONSHDLRDATA* conshdlrdata;
-
    assert(scip != NULL);
    assert(conshdlr != NULL);
 
-   conshdlrdata = SCIPconshdlrGetData(conshdlr);
-   assert(conshdlrdata != NULL);
-
-   if( conshdlrdata->active )
-   {
-      SCIP_CALL( SCIPconsBendersEnforceSolution(scip, NULL, conshdlr, result, SCIP_BENDERSENFOTYPE_PSEUDO, TRUE) );
-   }
-   else
-      (*result) = SCIP_FEASIBLE;
+   SCIP_CALL( SCIPconsBendersEnforceSolution(scip, NULL, conshdlr, result, SCIP_BENDERSENFOTYPE_PSEUDO, TRUE) );
 
    return SCIP_OKAY;
 }
@@ -522,79 +569,92 @@ SCIP_DECL_CONSCHECK(consCheckBenders)
    int solindex;
    int i;
    SCIP_Bool performcheck;
-   SCIP_Bool infeasible;
    SCIP_Bool auxviol;
 
    assert(scip != NULL);
    assert(conshdlr != NULL);
    assert(result != NULL);
 
-   (*result) = SCIP_FEASIBLE;
-   performcheck = TRUE;
-   infeasible = FALSE;
-   auxviol = FALSE;
+   *result = SCIP_FEASIBLE;
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
+   assert(conshdlrdata != NULL);
+
+   if( !conshdlrdata->active )
+      return SCIP_OKAY;
+
+   performcheck = TRUE;
+   auxviol = FALSE;
 
    /* if the constraint handler is active, then the check must be performed.  */
-   if( conshdlrdata->active )
+   benders = SCIPgetBenders(scip);
+   nactivebenders = SCIPgetNActiveBenders(scip);
+
+   /* checking if the solution was constructed by this constraint handler */
+   solindex = SCIPsolGetIndex(sol);
+   for( i = 0; i < conshdlrdata->ncheckedsols; i++ )
    {
-      benders = SCIPgetBenders(scip);
-      nactivebenders = SCIPgetNActiveBenders(scip);
-
-      /* checking if the solution was constructed by this constraint handler */
-      solindex = SCIPsolGetIndex(sol);
-      for( i = 0; i < conshdlrdata->ncheckedsols; i++ )
+      if( conshdlrdata->checkedsols[i] == solindex )
       {
-         if( conshdlrdata->checkedsols[i] == solindex )
-         {
-            conshdlrdata->checkedsols[0] = conshdlrdata->checkedsols[conshdlrdata->ncheckedsols - 1];
-            conshdlrdata->ncheckedsols--;
+         conshdlrdata->checkedsols[0] = conshdlrdata->checkedsols[conshdlrdata->ncheckedsols - 1];
+         conshdlrdata->ncheckedsols--;
 
-            performcheck = FALSE;
-            break;
-         }
+         performcheck = FALSE;
+         break;
       }
+   }
 
-      /* if the solution has not been checked before, then we must perform the check */
-      if( performcheck && nactivebenders > 0 )
+   /* if the solution has not been checked before, then we must perform the check */
+   if( performcheck && nactivebenders > 0 )
+   {
+      for( i = 0; i < nactivebenders; i++ )
       {
-         for( i = 0; i < nactivebenders; i++ )
+         /* if any subproblems are declared as infeasible, then the result must be returned as infeasible. It is not
+          * possible to generate cuts, since the LP is infeasible without performing any master variable fixing
+          */
+         if( SCIPbendersSubproblemsAreInfeasible(benders[i]) )
          {
+            (*result) = SCIP_INFEASIBLE;
+         }
+         else
+         {
+            SCIP_Bool infeasible;
+            infeasible = FALSE;
+
             SCIP_CALL( SCIPsolveBendersSubproblems(scip, benders[i], sol, result, &infeasible, &auxviol,
                   SCIP_BENDERSENFOTYPE_CHECK, TRUE) );
-
-            /* in the case of multiple Benders' decompositions, the subproblems are solved until a constriant is added or
-             * infeasibility is proven. So if the result is not SCIP_FEASIBLE, then the loop is exited */
-            if( (*result) != SCIP_FEASIBLE )
-               break;
          }
 
-         /* in the case that the problem is feasible, this means that all subproblems are feasible. The auxiliary variables
-          * still need to be updated. This is done by constructing a valid solution. */
-         if( (*result) == SCIP_FEASIBLE )
-         {
-            if( auxviol )
-            {
-               if( !SCIPsolIsOriginal(sol) )
-               {
-                  SCIP_CALL( constructValidSolution(scip, conshdlr, sol, SCIP_BENDERSENFOTYPE_CHECK) );
-               }
-
-               if( printreason )
-                  SCIPmessagePrintInfo(SCIPgetMessagehdlr(scip), "all subproblems are feasible but there is a violation in the auxiliary variables\n");
-
-               (*result) = SCIP_INFEASIBLE;
-            }
-         }
-
-         /* if no Benders' decomposition were run, then the result is returned as SCIP_FEASIBLE. The SCIP_DIDNOTRUN result
-          * indicates that no subproblems were checked or that cuts were disabled, so that it is not guaranteed that this
-          * solution is feasible.
-          */
-         if( (*result) == SCIP_DIDNOTRUN )
-            (*result) = SCIP_FEASIBLE;
+         /* in the case of multiple Benders' decompositions, the subproblems are solved until a constriant is added or
+          * infeasibility is proven. So if the result is not SCIP_FEASIBLE, then the loop is exited */
+         if( (*result) != SCIP_FEASIBLE )
+            break;
       }
+
+      /* in the case that the problem is feasible, this means that all subproblems are feasible. The auxiliary variables
+       * still need to be updated. This is done by constructing a valid solution. */
+      if( (*result) == SCIP_FEASIBLE )
+      {
+         if( auxviol )
+         {
+            if( !SCIPsolIsOriginal(sol) )
+            {
+               SCIP_CALL( constructValidSolution(scip, conshdlr, sol, SCIP_BENDERSENFOTYPE_CHECK) );
+            }
+
+            if( printreason )
+               SCIPmessagePrintInfo(SCIPgetMessagehdlr(scip), "all subproblems are feasible but there is a violation in the auxiliary variables\n");
+
+            (*result) = SCIP_INFEASIBLE;
+         }
+      }
+
+      /* if no Benders' decomposition were run, then the result is returned as SCIP_FEASIBLE. The SCIP_DIDNOTRUN result
+       * indicates that no subproblems were checked or that cuts were disabled, so that it is not guaranteed that this
+       * solution is feasible.
+       */
+      if( (*result) == SCIP_DIDNOTRUN )
+         (*result) = SCIP_FEASIBLE;
    }
 
    return SCIP_OKAY;
@@ -611,7 +671,6 @@ SCIP_DECL_CONSCHECK(consCheckBenders)
 static
 SCIP_DECL_CONSPRESOL(consPresolBenders)
 {  /*lint --e{715}*/
-   SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_BENDERS** benders;
    int nactivebenders;
    int nsubproblems;
@@ -632,58 +691,52 @@ SCIP_DECL_CONSPRESOL(consPresolBenders)
       return SCIP_OKAY;
    }
 
-   conshdlrdata = SCIPconshdlrGetData(conshdlr);
-   assert(conshdlrdata != NULL);
-
    /* it is only possible to compute the lower bound of the subproblems if the constraint handler is active */
-   if( conshdlrdata->active )
+   benders = SCIPgetBenders(scip);
+   nactivebenders = SCIPgetNActiveBenders(scip);
+
+   /* need to compute the lower bound for all active Benders' decompositions */
+   for( i = 0; i < nactivebenders; i++ )
    {
-      benders = SCIPgetBenders(scip);
-      nactivebenders = SCIPgetNActiveBenders(scip);
+      nsubproblems = SCIPbendersGetNSubproblems(benders[i]);
 
-      /* need to compute the lower bound for all active Benders' decompositions */
-      for( i = 0; i < nactivebenders; i++ )
+      for( j = 0; j < nsubproblems; j++ )
       {
-         nsubproblems = SCIPbendersGetNSubproblems(benders[i]);
+         SCIP_VAR* auxiliaryvar;
+         SCIP_Real lowerbound;
+         SCIP_Bool infeasible;
 
-         for( j = 0; j < nsubproblems; j++ )
+         infeasible = FALSE;
+
+         /* computing the lower bound of the subproblem by solving it without any variable fixings */
+         SCIP_CALL( SCIPcomputeBendersSubproblemLowerbound(scip, benders[i], j, &lowerbound, &infeasible) );
+
+         if( infeasible )
          {
-            SCIP_VAR* auxiliaryvar;
-            SCIP_Real lowerbound;
-            SCIP_Bool infeasible;
-
-            infeasible = FALSE;
-
-            /* computing the lower bound of the subproblem by solving it without any variable fixings */
-            SCIP_CALL( SCIPcomputeBendersSubproblemLowerbound(scip, benders[i], j, &lowerbound, &infeasible) );
-
-            if( infeasible )
-            {
-               (*result) = SCIP_CUTOFF;
-               break;
-            }
-
-            /* retrieving the auxiliary variable */
-            auxiliaryvar = SCIPbendersGetAuxiliaryVar(benders[i], j);
-
-            /* only update the lower bound if it is greater than the current lower bound */
-            if( SCIPisGT(scip, lowerbound, SCIPvarGetLbLocal(auxiliaryvar)) )
-            {
-               SCIPdebugMsg(scip, "Tightened lower bound of <%s> to %g\n", SCIPvarGetName(auxiliaryvar), lowerbound);
-               /* updating the lower bound of the auxiliary variable */
-               SCIP_CALL( SCIPchgVarLb(scip, auxiliaryvar, lowerbound) );
-
-               (*nchgbds)++;
-               (*result) = SCIP_SUCCESS;
-            }
-
-            /* stores the lower bound for the subproblem */
-            SCIPbendersUpdateSubproblemLowerbound(benders[i], j, lowerbound);
+            (*result) = SCIP_CUTOFF;
+            break;
          }
 
-         if( (*result) == SCIP_CUTOFF )
-            break;
+         /* retrieving the auxiliary variable */
+         auxiliaryvar = SCIPbendersGetAuxiliaryVar(benders[i], j);
+
+         /* only update the lower bound if it is greater than the current lower bound */
+         if( SCIPisGT(scip, lowerbound, SCIPvarGetLbLocal(auxiliaryvar)) )
+         {
+            SCIPdebugMsg(scip, "Tightened lower bound of <%s> to %g\n", SCIPvarGetName(auxiliaryvar), lowerbound);
+            /* updating the lower bound of the auxiliary variable */
+            SCIP_CALL( SCIPchgVarLb(scip, auxiliaryvar, lowerbound) );
+
+            (*nchgbds)++;
+            (*result) = SCIP_SUCCESS;
+         }
+
+         /* stores the lower bound for the subproblem */
+         SCIPbendersUpdateSubproblemLowerbound(benders[i], j, lowerbound);
       }
+
+      if( (*result) == SCIP_CUTOFF )
+         break;
    }
 
    return SCIP_OKAY;
@@ -714,45 +767,45 @@ SCIP_DECL_CONSLOCK(consLockBenders)
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
 
+   if( !conshdlrdata->active )
+      return SCIP_OKAY;
+
    /* the locks should only be added if the Benders' decomposition constraint handler has been activated */
-   if( conshdlrdata->active )
+   benders = SCIPgetBenders(scip);
+   nactivebenders = SCIPgetNActiveBenders(scip);
+
+   /* retrieving the master problem variables */
+   SCIP_CALL( SCIPgetOrigVarsData(scip, &vars, &nvars, NULL, NULL, NULL, NULL) );
+
+   /* need to compute the lower bound for all active Benders' decompositions */
+   for( i = 0; i < nactivebenders; i++ )
    {
-      benders = SCIPgetBenders(scip);
-      nactivebenders = SCIPgetNActiveBenders(scip);
+      nsubproblems = SCIPbendersGetNSubproblems(benders[i]);
 
-      /* retrieving the master problem variables */
-      SCIP_CALL( SCIPgetOrigVarsData(scip, &vars, &nvars, NULL, NULL, NULL, NULL) );
-
-      /* need to compute the lower bound for all active Benders' decompositions */
-      for( i = 0; i < nactivebenders; i++ )
+      /* if the auxiliary variable exists, then we need to add a down lock. Initially, a down lock is added to all
+       * auxiliary variables during creating. This is because the creation of auxiliary variable occurs after
+       * CONS_LOCK is called. The inclusion of the auxiliary variables in this function is to cover the case if locks
+       * are added or removed after presolving.
+       */
+      for( j = 0; j < nsubproblems; j++ )
       {
-         nsubproblems = SCIPbendersGetNSubproblems(benders[i]);
+         SCIP_VAR* auxvar;
 
-         /* if the auxiliary variable exists, then we need to add a down lock. Initially, a down lock is added to all
-          * auxiliary variables during creating. This is because the creation of auxiliary variable occurs after
-          * CONS_LOCK is called. The inclusion of the auxiliary variables in this function is to cover the case if locks
-          * are added or removed after presolving.
-          */
-         for( j = 0; j < nsubproblems; j++ )
+         auxvar = SCIPbendersGetAuxiliaryVar(benders[i], j);
+
+         if( auxvar != NULL )
          {
-            SCIP_VAR* auxvar;
-
-            auxvar = SCIPbendersGetAuxiliaryVar(benders[i], j);
-
-            if( auxvar != NULL )
-            {
-               SCIP_CALL( SCIPaddVarLocksType(scip, auxvar, locktype, nlockspos, nlocksneg) );
-            }
+            SCIP_CALL( SCIPaddVarLocksType(scip, auxvar, locktype, nlockspos, nlocksneg) );
          }
+      }
 
-         /* adding up and down locks for all master problem variables. Since the locks for all constraint handlers
-          * without constraints, no auxiliary variables have been added. As such, all variables are master variables.
-          */
-         for( j = 0; j < nvars; j++ )
-         {
-            SCIP_CALL( SCIPaddVarLocksType(scip, vars[j], locktype, (nlockspos + nlocksneg)*nsubproblems,
-                  (nlockspos + nlocksneg)*nsubproblems) );
-         }
+      /* adding up and down locks for all master problem variables. Since the locks for all constraint handlers
+       * without constraints, no auxiliary variables have been added. As such, all variables are master variables.
+       */
+      for( j = 0; j < nvars; j++ )
+      {
+         SCIP_CALL( SCIPaddVarLocksType(scip, vars[j], locktype, (nlockspos + nlocksneg)*nsubproblems,
+               (nlockspos + nlocksneg)*nsubproblems) );
       }
    }
 
@@ -769,15 +822,11 @@ SCIP_RETCODE SCIPincludeConshdlrBenders(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
-   SCIP_CONSHDLRDATA* conshdlrdata;
-   SCIP_CONSHDLR* conshdlr;
+   SCIP_CONSHDLRDATA* conshdlrdata = NULL;
+   SCIP_CONSHDLR* conshdlr = NULL;
 
    /* create benders constraint handler data */
-   conshdlrdata = NULL;
-
-   SCIP_CALL( SCIPallocMemory(scip, &conshdlrdata) );
-
-   conshdlr = NULL;
+   SCIP_CALL( SCIPallocBlockMemory(scip, &conshdlrdata) );
 
    /* include constraint handler */
    SCIP_CALL( SCIPincludeConshdlrBasic(scip, &conshdlr, CONSHDLR_NAME, CONSHDLR_DESC,
@@ -791,6 +840,7 @@ SCIP_RETCODE SCIPincludeConshdlrBenders(
    SCIP_CALL( SCIPsetConshdlrExit(scip, conshdlr, consExitBenders) );
    SCIP_CALL( SCIPsetConshdlrCopy(scip, conshdlr, conshdlrCopyBenders, NULL) );
    SCIP_CALL( SCIPsetConshdlrFree(scip, conshdlr, consFreeBenders) );
+   SCIP_CALL( SCIPsetConshdlrInitlp(scip, conshdlr, consInitlpBenders) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxBenders) );
    SCIP_CALL( SCIPsetConshdlrPresol(scip, conshdlr, consPresolBenders, CONSHDLR_MAXPREROUNDS, CONSHDLR_PRESOLTIMING) );
 

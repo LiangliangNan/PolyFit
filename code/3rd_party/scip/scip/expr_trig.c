@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -50,7 +50,6 @@
 
 #define _USE_MATH_DEFINES   /* to get M_PI on Windows */  /*lint !750 */
 
-#include <string.h>
 #include <math.h>
 #include "scip/expr_trig.h"
 #include "scip/expr_value.h"
@@ -975,13 +974,14 @@ SCIP_DECL_EXPRESTIMATE(estimateSin)
    assert(scip != NULL);
    assert(expr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), SINEXPRHDLR_NAME) == 0);
    assert(coefs != NULL);
    assert(constant != NULL);
    assert(islocal != NULL);
    assert(branchcand != NULL);
    assert(*branchcand == TRUE);
    assert(success != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), SINEXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    *success = computeEstimatorsTrig(scip, expr, coefs, constant, refpoint[0], localbounds[0].inf,
          localbounds[0].sup, ! overestimate);
@@ -1077,16 +1077,16 @@ SCIP_DECL_EXPRMONOTONICITY(monotonicitySin)
    sup = SCIPintervalGetSup(interval);
 
    /* expression is not monotone because the interval is too large */
-   if( sup - inf > M_PI )
+   if( SCIPisGT(scip, sup - inf, M_PI) )
       return SCIP_OKAY;
 
    /* compute k s.t. PI * (2k+1) / 2 <= interval.inf <= PI * (2k+3) / 2 */
    k = (int)floor(inf/M_PI - 0.5);
-   assert(M_PI * (2.0*k + 1.0) / 2.0 <= inf);
-   assert(M_PI * (2.0*k + 3.0) / 2.0 >= inf);
+   assert(SCIPisLE(scip, M_PI * (2.0*k + 1.0) / 2.0, inf));
+   assert(SCIPisGE(scip, M_PI * (2.0*k + 3.0) / 2.0, inf));
 
-   /* check whether [inf,sup] are in containing in an interval for which the sine function is monotone */
-   if( M_PI * (2.0*k + 3.0) / 2.0 <= sup )
+   /* check whether [inf,sup] are contained in an interval for which the sine function is monotone */
+   if( SCIPisLE(scip, sup, M_PI * (2.0*k + 3.0) / 2.0) )
       *result = ((k % 2 + 2) % 2) == 1 ? SCIP_MONOTONE_INC : SCIP_MONOTONE_DEC;
 
    return SCIP_OKAY;
@@ -1240,13 +1240,14 @@ SCIP_DECL_EXPRESTIMATE(estimateCos)
    assert(scip != NULL);
    assert(expr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), COSEXPRHDLR_NAME) == 0);
    assert(coefs != NULL);
    assert(constant != NULL);
    assert(islocal != NULL);
    assert(branchcand != NULL);
    assert(*branchcand == TRUE);
    assert(success != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), COSEXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    *success = computeEstimatorsTrig(scip, expr, coefs, constant, refpoint[0], localbounds[0].inf,
          localbounds[0].sup, ! overestimate);
@@ -1361,16 +1362,16 @@ SCIP_DECL_EXPRMONOTONICITY(monotonicityCos)
    sup = SCIPintervalGetSup(interval);
 
    /* expression is not monotone because the interval is too large */
-   if( sup - inf > M_PI )
+   if( SCIPisGT(scip, sup - inf, M_PI) )
       return SCIP_OKAY;
 
    /* compute k s.t. PI * k <= interval.inf <= PI * (k+1) */
    k = (int)floor(inf/M_PI);
-   assert(M_PI * k <= inf);
-   assert(M_PI * (k+1) >= inf);
+   assert(SCIPisLE(scip, M_PI * k, inf));
+   assert(SCIPisGE(scip, M_PI * (k+1), inf));
 
    /* check whether [inf,sup] are contained in an interval for which the cosine function is monotone */
-   if( sup <= M_PI * (k+1) )
+   if( SCIPisLE(scip, sup, M_PI * (k+1)) )
       *result = ((k % 2 + 2) % 2) == 0 ? SCIP_MONOTONE_DEC : SCIP_MONOTONE_INC;
 
    return SCIP_OKAY;

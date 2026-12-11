@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -57,7 +57,7 @@
 #include "scip/scip_prob.h"
 #include "scip/scip_sol.h"
 #include "scip/scip_tree.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "farkasdiving"
 #define HEUR_DESC             "LP diving heuristic that tries to construct a Farkas-proof"
@@ -137,39 +137,43 @@ SCIP_RETCODE checkDivingCandidates(
 #endif
    int i;
 
-   *success = TRUE;
-
+   assert(scip != NULL);
    assert(heurdata != NULL);
    assert(divecandvars != NULL);
    assert(ndivecands >= 0);
+   assert(success != NULL);
+
+   *success = FALSE;
+
+   /* terminate without candidates */
+   if( ndivecands == 0 )
+      return SCIP_OKAY;
+
+   /* terminate without objective */
+   if( SCIPgetNObjVars(scip) == 0 )
+      return SCIP_OKAY;
 
    SCIP_CALL( SCIPallocBufferArray(scip, &objcoefs, ndivecands) );
 
-   /* collect all absolute values of objective coefficients and count binary, integer,
-    * and implicit integer in the objective function
-    */
+   /* collect and count all non-zero absolute values of objective coefficients for diving candidates */
    nnzobjcoefs = 0;
-
-   if( SCIPgetNObjVars(scip) > 0 )
+   for( i = 0; i < ndivecands; ++i )
    {
-      for( i = 0; i < ndivecands; i++ )
-      {
-         SCIP_Real obj = SCIPvarGetObj(divecandvars[i]);
+      SCIP_Real obj = SCIPvarGetObj(divecandvars[i]);
 
-         if( SCIPisZero(scip, obj) )
-            continue;
+      if( SCIPisZero(scip, obj) )
+         continue;
 
-         objcoefs[nnzobjcoefs] = REALABS(obj);
-         ++nnzobjcoefs;
-      }
+      objcoefs[nnzobjcoefs] = REALABS(obj);
+      ++nnzobjcoefs;
    }
 
+   /* terminate without objcands */
    if( nnzobjcoefs == 0 )
-   {
-      *success = FALSE;
       goto TERMINATE;
-   }
-   assert(nnzobjcoefs > 0);
+   assert(nnzobjcoefs >= 1);
+
+   *success = TRUE;
 
    /* skip here if we are cheching the global properties and want to check the local candidates, too */
    if( !heurdata->glbchecked && heurdata->checkcands )
@@ -245,38 +249,6 @@ SCIP_RETCODE checkDivingCandidates(
 }
 
 
-/** check whether the objective functions has nonzero coefficients corresponding to binary and integer variables */
-static
-SCIP_RETCODE checkGlobalProperties(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_HEURDATA*        heurdata            /**< heuristic data */
-   )
-{
-   SCIP_VAR** vars;
-   SCIP_Bool success;
-   int nbinvars;
-   int nintvars;
-
-   assert(scip != NULL);
-   assert(heurdata != NULL);
-
-   vars = SCIPgetVars(scip);
-   nbinvars = SCIPgetNBinVars(scip);
-   nintvars = SCIPgetNIntVars(scip);
-
-   SCIP_CALL( checkDivingCandidates(scip, heurdata, vars, nbinvars+nintvars, &success) );
-
-   if( !success )
-   {
-      SCIPdebugMsg(scip, " ---> disable farkasdiving (at least one global property is violated)\n");
-      heurdata->disabled = TRUE;
-   }
-
-   heurdata->glbchecked = TRUE;
-
-   return SCIP_OKAY;
-}
-
 /*
  * Callback methods
  */
@@ -287,7 +259,8 @@ SCIP_DECL_HEURCOPY(heurCopyFarkasdiving)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurFarkasdiving(scip) );
@@ -302,8 +275,9 @@ SCIP_DECL_HEURFREE(heurFreeFarkasdiving)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -323,7 +297,8 @@ SCIP_DECL_HEURINIT(heurInitFarkasdiving)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -346,7 +321,8 @@ SCIP_DECL_HEUREXIT(heurExitFarkasdiving)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -365,7 +341,8 @@ SCIP_DECL_HEURINITSOL(heurInitsolFarkasdiving)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -386,32 +363,34 @@ SCIP_DECL_HEUREXEC(heurExecFarkasdiving)
    SCIP_DIVESET* diveset;
    SCIP_Bool success;
 
-   heurdata = SCIPheurGetData(heur);
-   assert(SCIPheurGetNDivesets(heur) > 0);
-   assert(SCIPheurGetDivesets(heur) != NULL);
-
-   diveset = SCIPheurGetDivesets(heur)[0];
-   assert(diveset != NULL);
+   assert(scip != NULL);
+   assert(heur != NULL);
+   assert(result != NULL);
 
    *result = SCIP_DIDNOTRUN;
 
-   /* check some simple global properties that are needed to run this heuristic */
-   if( !heurdata->glbchecked )
-   {
-      SCIP_CALL( checkGlobalProperties(scip, heurdata) );
-   }
+   heurdata = SCIPheurGetData(heur);
+   assert(heurdata != NULL);
 
    /* terminate if the heuristic has been disabled */
    if( heurdata->disabled )
       return SCIP_OKAY;
 
-   if( heurdata->rootsuccess && !heurdata->foundrootsol && SCIPgetDepth(scip) > 0 )
+   /* check some simple global properties that are needed to run this heuristic */
+   success = !heurdata->rootsuccess || heurdata->foundrootsol || SCIPgetDepth(scip) < 1;
+   if( success && !heurdata->glbchecked )
+   {
+      SCIP_CALL( checkDivingCandidates(scip, heurdata, SCIPgetVars(scip),
+            SCIPgetNVars(scip) - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip), &success) );
+      heurdata->glbchecked = TRUE;
+   }
+
+   /* disable heuristic if requirements missing */
+   if( !success )
    {
       heurdata->disabled = TRUE;
       return SCIP_OKAY;
    }
-
-   success = TRUE;
 
    /* check diving candidates in detail */
    if( heurdata->checkcands )
@@ -434,7 +413,12 @@ SCIP_DECL_HEUREXEC(heurExecFarkasdiving)
 
    if( success )
    {
-      SCIP_CALL( SCIPperformGenericDivingAlgorithm(scip, diveset, heurdata->sol, heur, result, nodeinfeasible, -1L, SCIP_DIVECONTEXT_SINGLE) );
+      assert(SCIPheurGetDivesets(heur) != NULL);
+      assert(SCIPheurGetNDivesets(heur) >= 1);
+      diveset = SCIPheurGetDivesets(heur)[0];
+      assert(diveset != NULL);
+
+      SCIP_CALL( SCIPperformGenericDivingAlgorithm(scip, diveset, heurdata->sol, heur, result, nodeinfeasible, -1L, -1, -1.0, SCIP_DIVECONTEXT_SINGLE) );
 
       if( heurdata->rootsuccess && SCIPgetDepth(scip) == 0 && SCIPdivesetGetNSols(diveset, SCIP_DIVECONTEXT_SINGLE) > 0 )
          heurdata->foundrootsol = TRUE;
@@ -509,7 +493,7 @@ SCIP_DECL_DIVESETGETSCORE(divesetGetScoreFarkasdiving)
    }
 
    /* prefer decisions on binary variables */
-   if( SCIPvarGetType(cand) != SCIP_VARTYPE_BINARY )
+   if( SCIPvarGetType(cand) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(cand) )
       *score = -1.0 / *score;
 
    return SCIP_OKAY;
@@ -537,6 +521,9 @@ SCIP_RETCODE SCIPincludeHeurFarkasdiving(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecFarkasdiving, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyFarkasdiving) );

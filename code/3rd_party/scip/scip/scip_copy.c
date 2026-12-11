@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -65,6 +65,7 @@
 #include "scip/scip_cons.h"
 #include "scip/scip_copy.h"
 #include "scip/scip_cut.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_message.h"
@@ -288,6 +289,7 @@ SCIP_RETCODE SCIPcopyPlugins(
    SCIP_Bool             copyeventhdlrs,     /**< should the event handlers be copied */
    SCIP_Bool             copynodeselectors,  /**< should the node selectors be copied */
    SCIP_Bool             copybranchrules,    /**< should the branchrules be copied */
+   SCIP_Bool             copyiisfinders,     /**< should the IIS finders be copied */
    SCIP_Bool             copydisplays,       /**< should the display columns be copied */
    SCIP_Bool             copydialogs,        /**< should the dialogs be copied */
    SCIP_Bool             copytables,         /**< should the statistics tables be copied */
@@ -315,7 +317,7 @@ SCIP_RETCODE SCIPcopyPlugins(
 
    SCIP_CALL( SCIPsetCopyPlugins(sourcescip->set, targetscip->set,
          copyreaders, copypricers, copyconshdlrs, copyconflicthdlrs, copypresolvers, copyrelaxators, copyseparators, copycutselectors, copypropagators,
-         copyheuristics, copyeventhdlrs, copynodeselectors, copybranchrules, copydisplays, copydialogs, copytables, copyexprhdlrs, copynlpis, valid) );
+         copyheuristics, copyeventhdlrs, copynodeselectors, copybranchrules, copyiisfinders, copydisplays, copydialogs, copytables, copyexprhdlrs, copynlpis, valid) );
 
    return SCIP_OKAY;
 }
@@ -456,7 +458,7 @@ SCIP_RETCODE copyProb(
    targetscip->stat->subscipdepth = sourcescip->stat->subscipdepth + 1;
 
    /* create the problem by copying the source problem */
-   SCIP_CALL( SCIPprobCopy(&targetscip->origprob, targetscip->mem->probmem, targetscip->set, name, sourcescip, sourceprob, localvarmap, localconsmap, global) );
+   SCIP_CALL( SCIPprobCopy(&targetscip->origprob, targetscip->mem->probmem, targetscip->set, name, sourcescip, sourceprob, localvarmap, localconsmap, original, global) );
 
    /* creating the solution candidates storage */
    /**@todo copy solution of source SCIP as candidates for the target SCIP */
@@ -745,6 +747,7 @@ SCIP_RETCODE SCIPgetVarCopy(
    if( !uselocalvarmap )
    {
       *targetvar = (SCIP_VAR*) SCIPhashmapGetImage(varmap, sourcevar);
+      assert(*targetvar == NULL || (*targetvar)->scip == targetscip);
       if( *targetvar != NULL )
          return SCIP_OKAY;
    }
@@ -754,6 +757,7 @@ SCIP_RETCODE SCIPgetVarCopy(
    {
       *success = FALSE;
       *targetvar = NULL;
+      return SCIP_OKAY;
    }
 
    /* if the target SCIP is already in solving stage we currently are not copying the variable!
@@ -922,6 +926,7 @@ SCIP_RETCODE SCIPgetVarCopy(
    SCIP_CALL( SCIPaddVar(targetscip, var) );
 
    *targetvar = var;
+   assert((*targetvar)->scip == targetscip);
 
    /* remove the variable capture which was done due to the creation of the variable */
    SCIP_CALL( SCIPreleaseVar(targetscip, &var) );
@@ -1015,23 +1020,25 @@ SCIP_RETCODE copyVars(
       if( SCIPvarIsRelaxationOnly(sourcevars[i]) )
       {
 #ifndef NDEBUG
-         switch( SCIPvarGetType(sourcevars[i]) )
+         if( SCIPvarIsImpliedIntegral(sourcevars[i]) )
+            ++nrelaxonlyimplvars;
+         else
          {
-         case SCIP_VARTYPE_BINARY:
-            nrelaxonlybinvars++;
-            break;
-         case SCIP_VARTYPE_INTEGER:
-            nrelaxonlyintvars++;
-            break;
-         case SCIP_VARTYPE_IMPLINT:
-            nrelaxonlyimplvars++;
-            break;
-         case SCIP_VARTYPE_CONTINUOUS:
-            nrelaxonlycontvars++;
-            break;
-         default:
-            SCIPerrorMessage("unknown variable type\n");
-            return SCIP_INVALIDDATA;
+            switch( SCIPvarGetType(sourcevars[i]) )
+            {
+               case SCIP_VARTYPE_BINARY:
+                  ++nrelaxonlybinvars;
+                  break;
+               case SCIP_VARTYPE_INTEGER:
+                  ++nrelaxonlyintvars;
+                  break;
+               case SCIP_VARTYPE_CONTINUOUS:
+                  ++nrelaxonlycontvars;
+                  break;
+               default:
+                  SCIPerrorMessage("unknown variable type\n");
+                  return SCIP_INVALIDDATA;
+            } /*lint !e788*/
          }
 #endif
          continue;
@@ -1039,6 +1046,11 @@ SCIP_RETCODE copyVars(
 
       /* copy variable and add this copy to the target SCIP if the copying was valid */
       SCIP_CALL( SCIPgetVarCopy(sourcescip, targetscip, sourcevars[i], &targetvar, localvarmap, localconsmap, global, &success) );
+      /* copy exact data, if solving exactly */
+      if( SCIPisExact(targetscip) && SCIPisExact(sourcescip) )
+      {
+         SCIP_CALL( SCIPvarCopyExactData(targetscip->mem->probmem, targetvar, sourcevars[i], FALSE) );
+      }
       assert(success);
       assert(targetvar != NULL);
    }
@@ -1050,7 +1062,7 @@ SCIP_RETCODE copyVars(
       SCIP_Bool infeasible;
       SCIP_Bool fixed;
 
-      if( SCIPvarIsRelaxationOnly(sourcevars[i]) )
+      if( SCIPvarIsRelaxationOnly(fixedvars[i]) )
          continue;
 
       /* retrieve target variable as image of the source variable */
@@ -1078,42 +1090,20 @@ SCIP_RETCODE copyVars(
    }
    else
    {
-      SCIP_VAR** sourcefixedvars;
-      int nsourcefixedvars;
+      SCIP_VAR** sourcefixedvars = SCIPgetFixedVars(sourcescip);
+      int nsourcefixedvars = SCIPgetNFixedVars(sourcescip);
       int nfixedbinvars;
       int nfixedintvars;
-      int nfixedimplvars;
+      int nfixedbinimplvars;
+      int nfixedintimplvars;
+      int nfixedcontimplvars;
       int nfixedcontvars;
-
-      sourcefixedvars = SCIPgetFixedVars(sourcescip);
-      nsourcefixedvars = SCIPgetNFixedVars(sourcescip);
-      nfixedbinvars = 0;
-      nfixedintvars = 0;
-      nfixedimplvars = 0;
-      nfixedcontvars = 0;
+      int nfixedimplvars;
 
       /* count number of fixed variables for all variable types */
-      for( i = 0; i < nsourcefixedvars; ++i )
-      {
-         switch( SCIPvarGetType(sourcefixedvars[i]) )
-         {
-         case SCIP_VARTYPE_BINARY:
-            nfixedbinvars++;
-            break;
-         case SCIP_VARTYPE_INTEGER:
-            nfixedintvars++;
-            break;
-         case SCIP_VARTYPE_IMPLINT:
-            nfixedimplvars++;
-            break;
-         case SCIP_VARTYPE_CONTINUOUS:
-            nfixedcontvars++;
-            break;
-         default:
-            SCIPerrorMessage("unknown variable type\n");
-            return SCIP_INVALIDDATA;
-         }
-      }
+      SCIPvarsCountTypes(sourcefixedvars, nsourcefixedvars, &nfixedbinvars, &nfixedintvars,
+         &nfixedbinimplvars, &nfixedintimplvars, &nfixedcontimplvars, &nfixedcontvars);
+      nfixedimplvars = nfixedbinimplvars + nfixedintimplvars + nfixedcontimplvars;
       assert(nsourcefixedvars == nfixedbinvars + nfixedintvars + nfixedimplvars + nfixedcontvars);
       assert(SCIPgetNBinVars(sourcescip) <= SCIPgetNBinVars(targetscip) + nrelaxonlybinvars);
       assert(SCIPgetNIntVars(sourcescip) + SCIPgetNBinVars(sourcescip) <= SCIPgetNIntVars(targetscip) + nrelaxonlyintvars + SCIPgetNBinVars(targetscip) + nrelaxonlybinvars);
@@ -1362,14 +1352,14 @@ void SCIPmergeNLPIStatistics(
  *
  * Given a subscip solution, fills an array with solution values, matching the variables given by SCIPgetVars().
  * Variables that are relaxation-only in the master SCIP are set to 0 or the bound closest to 0. Such variables
- * are represented as NULL entry in the \p subvars array.
+ * are represented as NULL entry in the subvars array.
  */
 static
 SCIP_RETCODE translateSubSol(
    SCIP*                 scip,               /**< SCIP data structure of the original problem */
    SCIP*                 subscip,            /**< SCIP data structure of the subproblem */
    SCIP_SOL*             subsol,             /**< solution of the subproblem */
-   SCIP_VAR**            subvars,            /**< the variables from the subproblem in the same order as the main \p scip */
+   SCIP_VAR**            subvars,            /**< the variables from the subproblem in the same order as the main scip */
    SCIP_Real*            solvals             /**< array where to set values taken from subsol, must have length at least SCIPgetNVars(scip) */
    )
 {
@@ -1401,16 +1391,16 @@ SCIP_RETCODE translateSubSol(
 /** translates a solution from a subscip to the main scip
  *
  * Variables that are relaxation-only in the master SCIP are set to 0 or the bound closest to 0. Such variables
- * are represented as NULL entry in the \p subvars array.
+ * are represented as NULL entry in the subvars array.
  *
- * @note This method allocates a new solution of the main \p scip that needs to be freed by the user.
+ * @note This method allocates a new solution of the main scip that needs to be freed by the user.
  */
 SCIP_RETCODE SCIPtranslateSubSol(
    SCIP*                 scip,               /**< SCIP data structure of the original problem */
    SCIP*                 subscip,            /**< SCIP data structure of the subproblem */
    SCIP_SOL*             subsol,             /**< solution of the subproblem */
    SCIP_HEUR*            heur,               /**< heuristic that found the solution */
-   SCIP_VAR**            subvars,            /**< the variables from the subproblem in the same order as the main \p scip */
+   SCIP_VAR**            subvars,            /**< the variables from the subproblem in the same order as the main scip */
    SCIP_SOL**            newsol              /**< buffer to store pointer to created solution in main SCIP */
    )
 {
@@ -1443,13 +1433,13 @@ SCIP_RETCODE SCIPtranslateSubSol(
 /** checks the solutions from the subscip and adds the first one that is found feasible to the master SCIP
  *
  * Variables that are relaxation-only in the master SCIP are set to 0 or the bound closest to 0. Such variables
- * are represented as NULL entry in the \p subvars array.
+ * are represented as NULL entry in the subvars array.
  */
 SCIP_RETCODE SCIPtranslateSubSols(
    SCIP*                 scip,               /**< the SCIP data structure */
    SCIP*                 subscip,            /**< SCIP data structure of the subproblem */
    SCIP_HEUR*            heur,               /**< heuristic that found the solution */
-   SCIP_VAR**            subvars,            /**< the variables from the subproblem in the same order as the main \p scip */
+   SCIP_VAR**            subvars,            /**< the variables from the subproblem in the same order as the main scip */
    SCIP_Bool*            success,            /**< pointer to store, whether new solution was found */
    int*                  solindex            /**< pointer to store solution index of stored solution, or NULL if not of interest */
    )
@@ -1485,20 +1475,25 @@ SCIP_RETCODE SCIPtranslateSubSols(
    subsols = SCIPgetSols(subscip);
    for( i = 0; i < nsubsols; ++i )
    {
-      /* better do not copy unbounded solutions as this will mess up the SCIP solution status */
-      if( SCIPisInfinity(scip, -SCIPgetSolOrigObj(subscip, subsols[i])) )
-         continue;
-
+      /* create or clear main solution */
       if( newsol == NULL )
       {
          SCIP_CALL( SCIPcreateSol(scip, &newsol, heur) );
          if( solindex != NULL )
             *solindex = SCIPsolGetIndex(newsol);
       }
+      else
+         SCIP_CALL( SCIPclearSol(scip, newsol) );
 
-      /* put values from subsol into newsol */
+      /* get values from subsol */
       SCIP_CALL( translateSubSol(scip, subscip, subsols[i], subvars, solvals) );
+
+      /* put values into newsol */
       SCIP_CALL( SCIPsetSolVals(scip, newsol, nvars, vars, solvals) );
+
+      /* reject solution with invalid objective value */
+      if( SCIPgetSolTransObj(scip, newsol) == SCIP_INVALID ) /*lint !e777*/
+         continue;
 
       /* check whether feasible */
       SCIP_CALL( SCIPcheckSol(scip, newsol, FALSE, FALSE, TRUE, TRUE, TRUE, success) );
@@ -1656,9 +1651,6 @@ SCIP_RETCODE SCIPgetConsCopy(
       /* otherwise create a copy of the constraint */
       SCIP_CALL( SCIPconsCopy(targetcons, targetscip->set, name, sourcescip, sourceconshdlr, sourcecons, localvarmap, localconsmap,
             initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode, global, valid) );
-
-      /* it is possible for the constraint handler to declare the copy valid although no target constraint was created */
-      assert(*targetcons == NULL || *valid);
 
       /* if a target constraint was created */
       if( *targetcons != NULL && !uselocalconsmap )
@@ -1837,9 +1829,6 @@ SCIP_RETCODE SCIPcopyConss(
                SCIPconsIsEnforced(sourceconss[c]), SCIPconsIsChecked(sourceconss[c]),
                SCIPconsIsPropagated(sourceconss[c]), FALSE, SCIPconsIsModifiable(sourceconss[c]),
                SCIPconsIsDynamic(sourceconss[c]), SCIPconsIsRemovable(sourceconss[c]), FALSE, global, &singlevalid) );
-
-         /* it is possible for a constraint handler to declare the copy valid, although no target constraint was created */
-         assert(targetcons == NULL || singlevalid);
 
          /* add the copied constraint to target SCIP if the copying process created a constraint */
          if( targetcons != NULL )
@@ -2241,8 +2230,8 @@ SCIP_RETCODE SCIPcopyConflicts(
    assert(targetscip != NULL);
 
    /* check stages for both, the source and the target SCIP data structure */
-   SCIP_CALL( SCIPcheckStage(sourcescip, "SCIPcopyConss", FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE) );
-   SCIP_CALL( SCIPcheckStage(targetscip, "SCIPcopyConss", FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) );
+   SCIP_CALL( SCIPcheckStage(sourcescip, "SCIPcopyConflicts", FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE) );
+   SCIP_CALL( SCIPcheckStage(targetscip, "SCIPcopyConflicts", FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
    /* check if we locally need to create a variable or constraint hash map */
    uselocalvarmap = (varmap == NULL);
@@ -2519,7 +2508,7 @@ SCIP_RETCODE SCIPcopyImplicationsCliques(
                ++(*ncopied);
             if ( nbdchgs != NULL )
                *nbdchgs += nboundchg;
-	 }
+         }
       }
    }
 
@@ -2697,7 +2686,7 @@ SCIP_RETCODE doCopy(
 
    /* copy all plugins */
    SCIP_CALL( SCIPcopyPlugins(sourcescip, targetscip, TRUE, enablepricing, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
-         TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, passmessagehdlr, &localvalid) );
+         TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, passmessagehdlr, &localvalid) );
 
    /* in case there are active pricers and pricing is disabled, targetscip will not be a valid copy of sourcescip */
    if( ! enablepricing && SCIPgetNActivePricers(sourcescip) > 0 )
@@ -2736,6 +2725,11 @@ SCIP_RETCODE doCopy(
    /* copy all settings */
    SCIP_CALL( SCIPcopyParamSettings(sourcescip, targetscip) );
 
+   /* even when solving exactly, sub-SCIP heuristics should be run in floating-point mode, since the exactsol constraint
+    * handler is in place to perform a final repair step
+    */
+   SCIP_CALL( SCIPenableExactSolving(targetscip, FALSE) );
+
    /* restore original quiet state */
    SCIPsetMessagehdlrQuiet(targetscip, msghdlrquiet);
 
@@ -2757,6 +2751,9 @@ SCIP_RETCODE doCopy(
    {
       SCIP_CALL( SCIPenableConsCompression(targetscip) );
 
+      SCIPdebugMsg(sourcescip, "SCIPenableConsCompression() with nxfixedvars=%d and global=%u invalidates copy.\n",
+         nfixedvars, global);
+
       /* domain reductions yield a copy that is no longer guaranteed to be valid */
       localvalid = FALSE;
    }
@@ -2771,7 +2768,8 @@ SCIP_RETCODE doCopy(
       SCIP_CALL( SCIPcopyConss(sourcescip, targetscip, localvarmap, localconsmap, global, enablepricing, &consscopyvalid) );
    }
 
-   SCIPdebugMsg(sourcescip, "Copying constraints was%s valid.\n", consscopyvalid ? "" : " not");
+   SCIPdebugMsg(sourcescip, "Copying%s constraints was%s valid.\n",
+      original ? " (original)" : "", consscopyvalid ? "" : " not");
 
    localvalid = localvalid && consscopyvalid;
 
@@ -2821,8 +2819,8 @@ SCIP_RETCODE doCopy(
 }
 
 /** copies source SCIP to target SCIP; the copying process is done in the following order:
- *  1) copy the plugins
- *  2) copy the settings
+ *  1) copy those plugins that have copy callbacks
+ *  2) copy the settings for the present parameters
  *  3) create problem data in target-SCIP and copy the problem data of the source-SCIP
  *  4) copy all active variables except those that are marked as relaxation-only
  *  5) copy all constraints
@@ -2838,6 +2836,8 @@ SCIP_RETCODE doCopy(
  *        SCIP instances will be solved in parallel. The usual case is to set this to FALSE, since thread safety
  *        typically incurs a performance cost.
  *  @note Do not change the source SCIP environment during the copying process
+ *
+ *  @note Reoptimization and exact solving are explicitly disabled in the target-SCIP.
  *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
@@ -2933,6 +2933,8 @@ SCIP_RETCODE SCIPcopy(
  *        typically incurs a performance cost.
  *  @note Do not change the source SCIP environment during the copying process
  *
+ *  @note Reoptimization and exact solving are explicitly disabled in the target-SCIP.
+ *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
  *
@@ -3017,6 +3019,8 @@ SCIP_RETCODE SCIPcopyConsCompression(
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
  *
+ *  @note Reoptimization and exact solving are explicitly disabled in the target-SCIP.
+ *
  *  @pre This method can be called if sourcescip is in one of the following stages:
  *       - \ref SCIP_STAGE_PROBLEM
  *       - \ref SCIP_STAGE_TRANSFORMED
@@ -3100,6 +3104,8 @@ SCIP_RETCODE SCIPcopyOrig(
  *        SCIP instances will be solved in parallel. The usual case is to set this to FALSE, since thread safety
  *        typically incurs a performance cost.
  *  @note Do not change the source SCIP environment during the copying process
+ *
+ *  @note Reoptimization and exact solving are explicitly disabled in the target-SCIP.
  *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
@@ -3317,6 +3323,8 @@ SCIP_RETCODE SCIPcopyLimits(
    SCIP_CALL( SCIPsetIntParam(targetscip, "limits/solutions", -1) );
    SCIP_CALL( SCIPsetLongintParam(targetscip, "limits/stallnodes", -1LL) );
    SCIP_CALL( SCIPsetLongintParam(targetscip, "limits/totalnodes", -1LL) );
+   SCIP_CALL( SCIPsetRealParam(targetscip, "limits/primal", SCIP_INVALID) );
+   SCIP_CALL( SCIPsetRealParam(targetscip, "limits/dual", SCIP_INVALID) );
 
    return SCIP_OKAY;
 }
@@ -3327,7 +3335,7 @@ SCIP_RETCODE SCIPcopyLimits(
  */
 SCIP_RETCODE SCIPsetCommonSubscipParams(
    SCIP*                 sourcescip,         /**< source SCIP data structure */
-   SCIP*                 subscip,            /**< target SCIP data structure, often a copy of \p sourcescip */
+   SCIP*                 subscip,            /**< target SCIP data structure, often a copy of sourcescip */
    SCIP_Longint          nsubnodes,          /**< nodelimit for subscip, or -1 for no limit */
    SCIP_Longint          nstallnodes,        /**< stall node limit for subscip, or -1 for no limit */
    int                   bestsollimit        /**< the limit on the number of best solutions found, or -1 for no limit */

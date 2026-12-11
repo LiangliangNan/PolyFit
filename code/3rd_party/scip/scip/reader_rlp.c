@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -36,8 +36,8 @@
 #include "scip/reader_rlp.h"
 #include "scip/scip_message.h"
 #include "scip/scip_reader.h"
-#include "scip/scip_solvingstats.h"
-#include <string.h>
+#include "scip/scip_prob.h"
+
 
 #define READER_NAME             "rlpreader"
 #define READER_DESC             "file reader for MIPs in IBM CPLEX's RLP file format"
@@ -54,7 +54,8 @@ SCIP_DECL_READERCOPY(readerCopyRlp)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderRlp(scip) );
@@ -80,8 +81,8 @@ SCIP_DECL_READERWRITE(readerWriteRlp)
 {  /*lint --e{715}*/
    if( genericnames )
    {
-      SCIP_CALL( SCIPwriteLp(scip, file, name, transformed, objsense, objscale, objoffset, vars,
-            nvars, nbinvars, nintvars, nimplvars, ncontvars, conss, nconss, result) );
+      SCIP_CALL( SCIPwriteLp(scip, file, name, transformed, objsense, objoffset, objscale, objoffsetexact, objscaleexact,
+            vars, nvars, nbinvars, nintvars, nimplvars, ncontvars, conss, nconss, result) );
    }
    else
    {

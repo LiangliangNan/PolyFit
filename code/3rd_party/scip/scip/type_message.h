@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -32,6 +32,11 @@
  *  - \ref scip::ObjMessagehdlr "C++ wrapper class"
  */
 
+/** @defgroup DEFPLUGINS_MSGHDLR Default message handlers
+ *  @ingroup DEFPLUGINS
+ *  @brief implementation files (.c files) of the default message handlers of SCIP
+ */
+
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #ifndef __SCIP_TYPE_MESSAGE_H__
@@ -39,6 +44,8 @@
 
 
 #include <stdio.h>
+
+#include "scip/type_retcode.h"
 
 #ifdef __cplusplus
 extern "C" {

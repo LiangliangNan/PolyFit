@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -49,6 +49,7 @@
 #include "scip/presol_dualagg.h"
 #include "scip/pub_matrix.h"
 #include "scip/pub_message.h"
+#include "scip/pub_presol.h"
 #include "scip/pub_var.h"
 #include "scip/scip_general.h"
 #include "scip/scip_mem.h"
@@ -231,9 +232,8 @@ void getBinVarIdxInUplockRow(
       var = SCIPmatrixGetVar(matrix, *rowpnt);
 
       /* avoid cases where the binary variable has lb=ub=1 or lb=ub=0 */
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY &&
-          SCIPmatrixGetColLb(matrix, *rowpnt) < 0.5 &&
-          SCIPmatrixGetColUb(matrix, *rowpnt) > 0.5 )
+      if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(var)
+         && SCIPmatrixGetColLb(matrix, *rowpnt) < 0.5 && SCIPmatrixGetColUb(matrix, *rowpnt) > 0.5 )
       {
          SCIP_Real bincoef;
          bincoef = *valpnt;
@@ -329,9 +329,8 @@ void getBinVarIdxInDownlockRow(
       var = SCIPmatrixGetVar(matrix, *rowpnt);
 
       /* avoid cases where the binary variable has lb=ub=1 or lb=ub=0 */
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY &&
-          SCIPmatrixGetColLb(matrix, *rowpnt) < 0.5 &&
-          SCIPmatrixGetColUb(matrix, *rowpnt) > 0.5 )
+      if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(var)
+         && SCIPmatrixGetColLb(matrix, *rowpnt) < 0.5 && SCIPmatrixGetColUb(matrix, *rowpnt) > 0.5 )
       {
          SCIP_Real bincoef;
 
@@ -492,6 +491,20 @@ SCIP_RETCODE findDownlockAggregations(
  * Callback methods of presolver
  */
 
+/** copy method for presolver plugins (called when SCIP copies plugins) */
+static
+SCIP_DECL_PRESOLCOPY(presolCopyDualagg)
+{  /*lint --e{715}*/
+   assert(scip != NULL);
+   assert(presol != NULL);
+
+   SCIP_STRINGEQ( SCIPpresolGetName(presol), PRESOL_NAME, SCIP_INVALIDCALL );
+
+   /* call inclusion method of presolver */
+   SCIP_CALL( SCIPincludePresolDualagg(scip) );
+
+   return SCIP_OKAY;
+}
 
 /** execution method of presolver */
 static
@@ -627,6 +640,9 @@ SCIP_RETCODE SCIPincludePresolDualagg(
    /* include presolver */
    SCIP_CALL( SCIPincludePresolBasic(scip, &presol, PRESOL_NAME, PRESOL_DESC, PRESOL_PRIORITY, PRESOL_MAXROUNDS,
          PRESOL_TIMING, presolExecDualagg, NULL) );
+
+   /* set non fundamental callbacks via setter functions */
+   SCIP_CALL( SCIPsetPresolCopy(scip, presol, presolCopyDualagg) );
 
    return SCIP_OKAY;
 }

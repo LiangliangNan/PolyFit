@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -32,8 +32,6 @@
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include <assert.h>
-#include <string.h>
-#include <ctype.h>
 
 #include "scip/def.h"
 #include "scip/set.h"
@@ -1011,7 +1009,7 @@ SCIP_RETCODE conshdlrAddEnfocons(
    {
       /* we have to make sure that even this obsolete constraint is enforced in the next enforcement call;
        * if the same LP or pseudo solution is enforced again, only the newly added useful constraints are
-       * enforced; thus, we have to reset the enforcement counters and force all constraints to be 
+       * enforced; thus, we have to reset the enforcement counters and force all constraints to be
        * enforced again; this is not needed for separation and propagation, because they are not vital for correctness
        */
       conshdlr->lastenfolplpcount = -1;
@@ -1722,10 +1720,10 @@ SCIP_RETCODE conshdlrProcessUpdates(
          || cons->updatemarkpropagate || cons->updateunmarkpropagate);
 
       SCIPsetDebugMsg(set, " -> constraint <%s>: insert=%u, activate=%u, deactivate=%u, enable=%u, disable=%u, sepaenable=%u, sepadisable=%u, propenable=%u, propdisable=%u, obsolete=%u, free=%u (consdata=%p)\n",
-         cons->name, cons->updateinsert, cons->updateactivate, cons->updatedeactivate, 
+         cons->name, cons->updateinsert, cons->updateactivate, cons->updatedeactivate,
          cons->updateenable, cons->updatedisable,
-         cons->updatesepaenable, cons->updatesepadisable, 
-         cons->updatepropenable, cons->updatepropdisable, 
+         cons->updatesepaenable, cons->updatesepadisable,
+         cons->updatepropenable, cons->updatepropdisable,
          cons->updateobsolete, cons->updatefree, (void*)cons->consdata);
 
       if( cons->updateinsert )
@@ -1791,7 +1789,7 @@ SCIP_RETCODE conshdlrProcessUpdates(
       else if( cons->updatesepadisable )
       {
          if( cons->sepaenabled )
-         {         
+         {
             SCIP_CALL( conshdlrDisableConsSeparation(conshdlr, cons) );
             assert(!cons->sepaenabled);
          }
@@ -1811,7 +1809,7 @@ SCIP_RETCODE conshdlrProcessUpdates(
       else if( cons->updatepropdisable )
       {
          if( cons->propenabled )
-         {         
+         {
             SCIP_CALL( conshdlrDisableConsPropagation(conshdlr, cons) );
             assert(!cons->propenabled);
          }
@@ -1954,22 +1952,28 @@ SCIP_RETCODE conshdlrAddUpdateCons(
    return SCIP_OKAY;
 }
 
-/** compares two constraint handlers w. r. to their separation priority */
+/** compares two constraint handlers w.r.t. their separation priority */
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompSepa)
 {  /*lint --e{715}*/
    return ((SCIP_CONSHDLR*)elem2)->sepapriority - ((SCIP_CONSHDLR*)elem1)->sepapriority;
 }
 
-/** compares two constraint handlers w. r. to their enforcing priority */
+/** compares two constraint handlers w.r.t. their enforcing priority */
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompEnfo)
 {  /*lint --e{715}*/
    return ((SCIP_CONSHDLR*)elem2)->enfopriority - ((SCIP_CONSHDLR*)elem1)->enfopriority;
 }
 
-/** compares two constraint handlers w. r. to their feasibility check priority */
+/** compares two constraint handlers w.r.t. their feasibility check priority */
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompCheck)
 {  /*lint --e{715}*/
    return ((SCIP_CONSHDLR*)elem2)->checkpriority - ((SCIP_CONSHDLR*)elem1)->checkpriority;
+}
+
+/** compares two constraints w.r.t. their feasibility check priority */
+SCIP_DECL_SORTPTRCOMP(SCIPconsCompCheck)
+{  /*lint --e{715}*/
+   return ((SCIP_CONS*)elem2)->conshdlr->checkpriority - ((SCIP_CONS*)elem1)->conshdlr->checkpriority;
 }
 
 /** copies the given constraint handler to a new scip */
@@ -2047,6 +2051,10 @@ SCIP_RETCODE doConshdlrCreate(
    SCIP_DECL_CONSGETVARS ((*consgetvars)),   /**< constraint get variables method */
    SCIP_DECL_CONSGETNVARS((*consgetnvars)),  /**< constraint get number of variable method */
    SCIP_DECL_CONSGETDIVEBDCHGS((*consgetdivebdchgs)), /**< constraint handler diving solution enforcement method */
+   SCIP_DECL_CONSGETPERMSYMGRAPH((*consgetpermsymgraph)), /**< constraint permutation symmetry detection graph
+                                                           *   getter method */
+   SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH((*consgetsignedpermsymgraph)), /**< constraint signed permutation
+                                                                       *   symmetry detection graph getter method */
    SCIP_CONSHDLRDATA*    conshdlrdata        /**< constraint handler data */
    )
 {
@@ -2120,6 +2128,8 @@ SCIP_RETCODE doConshdlrCreate(
    (*conshdlr)->consgetnvars = consgetnvars;
    (*conshdlr)->conshdlrdata = conshdlrdata;
    (*conshdlr)->consgetdivebdchgs = consgetdivebdchgs;
+   (*conshdlr)->consgetpermsymgraph = consgetpermsymgraph;
+   (*conshdlr)->consgetsignedpermsymgraph = consgetsignedpermsymgraph;
    (*conshdlr)->conss = NULL;
    (*conshdlr)->consssize = 0;
    (*conshdlr)->nconss = 0;
@@ -2225,6 +2235,7 @@ SCIP_RETCODE doConshdlrCreate(
    (*conshdlr)->propwasdelayed = FALSE;
    (*conshdlr)->duringsepa = FALSE;
    (*conshdlr)->duringprop = FALSE;
+   (*conshdlr)->exact = FALSE;
    (*conshdlr)->initialized = FALSE;
 
    /* add parameters */
@@ -2325,6 +2336,10 @@ SCIP_RETCODE SCIPconshdlrCreate(
    SCIP_DECL_CONSGETVARS ((*consgetvars)),   /**< constraint get variables method */
    SCIP_DECL_CONSGETNVARS((*consgetnvars)),  /**< constraint get number of variable method */
    SCIP_DECL_CONSGETDIVEBDCHGS((*consgetdivebdchgs)), /**< constraint handler diving solution enforcement method */
+   SCIP_DECL_CONSGETPERMSYMGRAPH((*consgetpermsymgraph)), /**< constraint permutation symmetry detection graph
+                                                           *   getter method */
+   SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH((*consgetsignedpermsymgraph)), /**< constraint signed permutation symmetry
+                                                                       *   detection graph getter method */
    SCIP_CONSHDLRDATA*    conshdlrdata        /**< constraint handler data */
    )
 {
@@ -2341,7 +2356,8 @@ SCIP_RETCODE SCIPconshdlrCreate(
       presoltiming, conshdlrcopy, consfree, consinit, consexit, consinitpre, consexitpre, consinitsol, consexitsol,
       consdelete, constrans, consinitlp, conssepalp, conssepasol, consenfolp, consenforelax, consenfops, conscheck,
       consprop, conspresol, consresprop, conslock, consactive, consdeactive, consenable, consdisable, consdelvars,
-      consprint, conscopy, consparse, consgetvars, consgetnvars, consgetdivebdchgs, conshdlrdata),
+      consprint, conscopy, consparse, consgetvars, consgetnvars, consgetdivebdchgs, consgetpermsymgraph,
+      consgetsignedpermsymgraph, conshdlrdata),
       (void) SCIPconshdlrFree(conshdlr, set) );
 
    return SCIP_OKAY;
@@ -2402,6 +2418,11 @@ SCIP_RETCODE SCIPconshdlrInit(
 {
    assert(conshdlr != NULL);
    assert(set != NULL);
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->initialized )
    {
@@ -2516,6 +2537,11 @@ SCIP_RETCODE SCIPconshdlrExit(
    assert(conshdlr != NULL);
    assert(set != NULL);
 
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
+
    if( !conshdlr->initialized )
    {
       SCIPerrorMessage("constraint handler <%s> not initialized\n", conshdlr->name);
@@ -2558,6 +2584,11 @@ SCIP_RETCODE SCIPconshdlrInitpre(
 {
    assert(conshdlr != NULL);
    assert(set != NULL);
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    /* reset conshdlr last presolved data in case of a restart */
    conshdlr->lastpropdomchgcount = -1;
@@ -2645,6 +2676,11 @@ SCIP_RETCODE SCIPconshdlrExitpre(
    assert(conshdlr != NULL);
    assert(set != NULL);
 
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
+
    /* call presolving deinitialization method of constraint handler */
    if( conshdlr->consexitpre != NULL )
    {
@@ -2686,6 +2722,11 @@ SCIP_RETCODE SCIPconshdlrInitsol(
    assert(set != NULL);
    assert(stat != NULL);
 
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
+
    conshdlr->sepalpwasdelayed = FALSE;
    conshdlr->sepasolwasdelayed = FALSE;
 
@@ -2725,6 +2766,11 @@ SCIP_RETCODE SCIPconshdlrExitsol(
 {
    assert(conshdlr != NULL);
    assert(set != NULL);
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    /* call solving process deinitialization method of constraint handler */
    if( conshdlr->consexitsol != NULL )
@@ -2771,6 +2817,11 @@ SCIP_RETCODE SCIPconshdlrInitLP(
 #endif
 
    *cutoff = FALSE;
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->consinitlp != NULL )
    {
@@ -2882,6 +2933,11 @@ SCIP_RETCODE SCIPconshdlrSeparateLP(
    assert(result != NULL);
 
    *result = SCIP_DIDNOTRUN;
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->conssepalp != NULL
       && ((depth == 0 && conshdlr->sepafreq == 0)
@@ -2996,7 +3052,7 @@ SCIP_RETCODE SCIPconshdlrSeparateLP(
                && *result != SCIP_DIDNOTRUN
                && *result != SCIP_DELAYED )
             {
-               SCIPerrorMessage("LP separation method of constraint handler <%s> returned invalid result <%d>\n", 
+               SCIPerrorMessage("LP separation method of constraint handler <%s> returned invalid result <%d>\n",
                   conshdlr->name, *result);
                return SCIP_INVALIDRESULT;
             }
@@ -3038,6 +3094,11 @@ SCIP_RETCODE SCIPconshdlrSeparateSol(
    assert(result != NULL);
 
    *result = SCIP_DIDNOTRUN;
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->conssepasol != NULL
       && ((depth == 0 && conshdlr->sepafreq == 0)
@@ -3123,7 +3184,7 @@ SCIP_RETCODE SCIPconshdlrSeparateSol(
                && *result != SCIP_DIDNOTRUN
                && *result != SCIP_DELAYED )
             {
-               SCIPerrorMessage("SOL separation method of constraint handler <%s> returned invalid result <%d>\n", 
+               SCIPerrorMessage("SOL separation method of constraint handler <%s> returned invalid result <%d>\n",
                   conshdlr->name, *result);
                return SCIP_INVALIDRESULT;
             }
@@ -3180,6 +3241,11 @@ SCIP_RETCODE SCIPconshdlrEnforceRelaxSol(
 
    *result = SCIP_FEASIBLE;
 
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
+
    /* check, if this relaxation solution was already enforced at this node
     * the integrality constraint handler always needs to be enforced for all constraints since external branching
     * candidates are cleared before each resolve
@@ -3233,7 +3299,7 @@ SCIP_RETCODE SCIPconshdlrEnforceRelaxSol(
    /* constraint handlers without constraints should only be called once */
    if( nconss > 0 || (!conshdlr->needscons && relaxchanged) )
    {
-      SCIP_CONS** conss;
+      SCIP_CONS** conss = NULL;
       SCIP_Longint oldndomchgs;
       SCIP_Longint oldnprobdomchgs;
       int oldncuts;
@@ -3251,7 +3317,11 @@ SCIP_RETCODE SCIPconshdlrEnforceRelaxSol(
       conshdlr->lastnusefulenfoconss = conshdlr->nusefulenfoconss;
 
       /* get the array of the constraints to be processed */
-      conss = &(conshdlr->enfoconss[firstcons]);
+      if( conshdlr->needscons )
+      {
+         assert(conshdlr->enfoconss != NULL);
+         conss = conshdlr->enfoconss + firstcons;
+      }
 
       oldncuts = SCIPsepastoreGetNCuts(sepastore);
       oldnactiveconss = stat->nactiveconss;
@@ -3360,6 +3430,11 @@ SCIP_RETCODE SCIPconshdlrEnforceLPSol(
    assert(result != NULL);
 
    *result = SCIP_FEASIBLE;
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->consenfolp != NULL )
    {
@@ -3493,7 +3568,7 @@ SCIP_RETCODE SCIPconshdlrEnforceLPSol(
             && *result != SCIP_INFEASIBLE
             && *result != SCIP_FEASIBLE )
          {
-            SCIPerrorMessage("enforcing method of constraint handler <%s> for LP solutions returned invalid result <%d>\n", 
+            SCIPerrorMessage("enforcing method of constraint handler <%s> for LP solutions returned invalid result <%d>\n",
                conshdlr->name, *result);
             return SCIP_INVALIDRESULT;
          }
@@ -3526,6 +3601,14 @@ SCIP_RETCODE SCIPconshdlrGetDiveBoundChanges(
    assert(sol != NULL);
    assert(success != NULL);
    assert(infeasible != NULL);
+
+   *success = FALSE;
+   *infeasible = FALSE;
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->consgetdivebdchgs != NULL )
    {
@@ -3565,14 +3648,20 @@ SCIP_RETCODE SCIPconshdlrEnforcePseudoSol(
    assert(tree->nchildren == 0);
    assert(result != NULL);
 
-   /* no enforcing of pseudo solution */ 
-   if( set->cons_disableenfops && SCIPbranchcandGetNPseudoCands(branchcand) > 0 ) 
+   /* no enforcing of pseudo solution */
+   if( set->cons_disableenfops && SCIPbranchcandGetNPseudoCands(branchcand) > 0 )
    {
       *result = SCIP_INFEASIBLE;
       return SCIP_OKAY;
    }
 
    *result = SCIP_FEASIBLE;
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
+
    if( conshdlr->consenfops != NULL )
    {
       int nconss;
@@ -3627,9 +3716,9 @@ SCIP_RETCODE SCIPconshdlrEnforcePseudoSol(
       assert(nusefulconss <= nconss);
 
       /* constraint handlers without constraints should only be called once */
-      if( nconss > 0 || (!conshdlr->needscons && pschanged) ) 
+      if( nconss > 0 || (!conshdlr->needscons && pschanged) )
       {
-         SCIP_CONS** conss;
+         SCIP_CONS** conss = NULL;
          SCIP_Longint oldndomchgs;
          SCIP_Longint oldnprobdomchgs;
 
@@ -3642,7 +3731,11 @@ SCIP_RETCODE SCIPconshdlrEnforcePseudoSol(
          conshdlr->lastnusefulenfoconss = conshdlr->nusefulenfoconss;
 
          /* get the array of the constraints to be processed */
-         conss = &(conshdlr->enfoconss[firstcons]);
+         if( conshdlr->needscons )
+         {
+            assert(conshdlr->enfoconss != NULL);
+            conss = conshdlr->enfoconss + firstcons;
+         }
 
          oldndomchgs = stat->nboundchgs + stat->nholechgs;
          oldnprobdomchgs = stat->nprobboundchgs + stat->nprobholechgs;
@@ -3676,7 +3769,7 @@ SCIP_RETCODE SCIPconshdlrEnforcePseudoSol(
             conshdlr->nenfopscalls++;
          else if( !objinfeasible )
          {
-            SCIPerrorMessage("enforcing method of constraint handler <%s> for pseudo solutions was skipped, even though the solution was not objective-infeasible\n", 
+            SCIPerrorMessage("enforcing method of constraint handler <%s> for pseudo solutions was skipped, even though the solution was not objective-infeasible\n",
                conshdlr->name);
             conshdlr->lastenfopsresult = *result;
 
@@ -3716,7 +3809,7 @@ SCIP_RETCODE SCIPconshdlrEnforcePseudoSol(
             && *result != SCIP_FEASIBLE
             && *result != SCIP_DIDNOTRUN )
          {
-            SCIPerrorMessage("enforcing method of constraint handler <%s> for pseudo solutions returned invalid result <%d>\n", 
+            SCIPerrorMessage("enforcing method of constraint handler <%s> for pseudo solutions returned invalid result <%d>\n",
                conshdlr->name, *result);
             return SCIP_INVALIDRESULT;
          }
@@ -3764,6 +3857,11 @@ SCIP_RETCODE SCIPconshdlrCheck(
    assert(result != NULL);
 
    *result = SCIP_FEASIBLE;
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->conscheck != NULL && (!conshdlr->needscons || conshdlr->ncheckconss > 0) )
    {
@@ -3831,6 +3929,11 @@ SCIP_RETCODE SCIPconshdlrPropagate(
 
    *result = SCIP_DIDNOTRUN;
 
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
+
    if( conshdlr->consprop != NULL
       && (!conshdlr->needscons || conshdlr->npropconss > 0)
       && ((depth == 0 && conshdlr->propfreq == 0)
@@ -3874,6 +3977,7 @@ SCIP_RETCODE SCIPconshdlrPropagate(
          {
             SCIP_CONS** conss;
             SCIP_Longint oldndomchgs;
+            SCIP_Longint oldnactiveconss;
             SCIP_Longint oldnprobdomchgs;
             SCIP_Longint lastpropdomchgcount;
             int lastnusefulpropconss;
@@ -3891,6 +3995,7 @@ SCIP_RETCODE SCIPconshdlrPropagate(
 
             oldndomchgs = stat->nboundchgs + stat->nholechgs;
             oldnprobdomchgs = stat->nprobboundchgs + stat->nprobholechgs;
+            oldnactiveconss = stat->nactiveconss;
 
             /* check, if we want to use eager evaluation */
             if( (conshdlr->eagerfreq == 0 && conshdlr->npropcalls == 0)
@@ -3932,6 +4037,7 @@ SCIP_RETCODE SCIPconshdlrPropagate(
             {
                conshdlr->lastpropdomchgcount = lastpropdomchgcount;
                conshdlr->lastnusefulpropconss = MIN(conshdlr->nusefulpropconss, lastnusefulpropconss);
+               conshdlr->nconssfound += MAX(stat->nactiveconss - oldnactiveconss, 0); /*lint !e776*/
                conshdlr->npropcalls++;
             }
             else
@@ -3949,6 +4055,7 @@ SCIP_RETCODE SCIPconshdlrPropagate(
 
             /* check result code of callback method */
             if( *result != SCIP_CUTOFF
+               && *result != SCIP_CONSADDED
                && *result != SCIP_REDUCEDDOM
                && *result != SCIP_DIDNOTFIND
                && *result != SCIP_DIDNOTRUN
@@ -4014,6 +4121,11 @@ SCIP_RETCODE SCIPconshdlrPresolve(
    assert(result != NULL);
 
    *result = SCIP_DIDNOTRUN;
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->conspresol != NULL
       && (!conshdlr->needscons || conshdlr->nactiveconss > 0)
@@ -4082,6 +4194,17 @@ SCIP_RETCODE SCIPconshdlrPresolve(
          SCIP_CALL( conshdlrForceUpdates(conshdlr, blkmem, set, stat) );
 
          /* count the new changes */
+         assert( *nfixedvars - conshdlr->lastnfixedvars >= 0 );
+         assert( *naggrvars - conshdlr->lastnaggrvars >= 0 );
+         assert( *nchgvartypes - conshdlr->lastnchgvartypes >= 0 );
+         assert( *nchgbds - conshdlr->lastnchgbds >= 0 );
+         assert( *naddholes - conshdlr->lastnaddholes >= 0 );
+         assert( *ndelconss - conshdlr->lastndelconss >= 0 );
+         assert( *naddconss - conshdlr->lastnaddconss >= 0 );
+         assert( *nupgdconss - conshdlr->lastnupgdconss >= 0 );
+         assert( *nchgcoefs - conshdlr->lastnchgcoefs >= 0 );
+         assert( *nchgsides - conshdlr->lastnchgsides >= 0 );
+
          conshdlr->nfixedvars += *nfixedvars - conshdlr->lastnfixedvars;
          conshdlr->naggrvars += *naggrvars - conshdlr->lastnaggrvars;
          conshdlr->nchgvartypes += *nchgvartypes - conshdlr->lastnchgvartypes;
@@ -4101,7 +4224,7 @@ SCIP_RETCODE SCIPconshdlrPresolve(
             && *result != SCIP_DIDNOTRUN
             && *result != SCIP_DELAYED )
          {
-            SCIPerrorMessage("presolving method of constraint handler <%s> returned invalid result <%d>\n", 
+            SCIPerrorMessage("presolving method of constraint handler <%s> returned invalid result <%d>\n",
                conshdlr->name, *result);
             return SCIP_INVALIDRESULT;
          }
@@ -4127,6 +4250,11 @@ SCIP_RETCODE SCIPconshdlrDelVars(
 {
    assert(conshdlr != NULL);
    assert(set != NULL);
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    if( conshdlr->consdelvars != NULL )
    {
@@ -4158,6 +4286,11 @@ SCIP_RETCODE SCIPconshdlrLockVars(
    assert(conshdlr->conslock != NULL);
    assert(!conshdlr->needscons);
 
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
+
    SCIP_CALL( conshdlr->conslock(set->scip, conshdlr, NULL, SCIP_LOCKTYPE_MODEL, +1, 0) );
 
    return SCIP_OKAY;
@@ -4172,6 +4305,11 @@ SCIP_RETCODE SCIPconshdlrUnlockVars(
    assert(conshdlr != NULL);
    assert(conshdlr->conslock != NULL);
    assert(!conshdlr->needscons);
+
+   /* skip non-exact constraint handlers during exact solving mode */
+   assert(!set->exact_enable || conshdlr->exact || !conshdlr->needscons || conshdlr->nconss == 0);
+   if( set->exact_enable && !conshdlr->exact )
+      return SCIP_OKAY;
 
    SCIP_CALL( conshdlr->conslock(set->scip, conshdlr, NULL, SCIP_LOCKTYPE_MODEL, -1, 0) );
 
@@ -4217,6 +4355,29 @@ void SCIPconshdlrSetData(
    assert(conshdlr != NULL);
 
    conshdlr->conshdlrdata = conshdlrdata;
+}
+
+/** is constraint handler safe to use in exact solving mode? */
+SCIP_Bool SCIPconshdlrIsExact(
+   SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
+   )
+{
+   assert(conshdlr != NULL);
+
+   return conshdlr->exact;
+}
+
+/** marks the constraint handler as safe to use in exact solving mode
+ *
+ *  @note Constraint handlers that are not marked as exact are skipped during exact solving mode.
+ */
+void SCIPconshdlrMarkExact(
+   SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
+   )
+{
+   assert(conshdlr != NULL);
+
+   conshdlr->exact = TRUE;
 }
 
 /** sets all separation related callbacks of the constraint handler */
@@ -4543,6 +4704,30 @@ void SCIPconshdlrSetGetDiveBdChgs(
    assert(conshdlr != NULL);
 
    conshdlr->consgetdivebdchgs = consgetdivebdchgs;
+}
+
+/** sets permutation symmetry detection graph getter method of constraint handler */
+void SCIPconshdlrSetGetPermsymGraph(
+   SCIP_CONSHDLR*        conshdlr,           /**< constraint handler */
+   SCIP_DECL_CONSGETPERMSYMGRAPH((*consgetpermsymgraph)) /**< constraint permutation symmetry detection graph
+                                                          *   getter method */
+   )
+{
+   assert(conshdlr != NULL);
+
+   conshdlr->consgetpermsymgraph = consgetpermsymgraph;
+}
+
+/** sets signed permutation symmetry detection graph getter method of constraint handler */
+void SCIPconshdlrSetGetSignedPermsymGraph(
+   SCIP_CONSHDLR*        conshdlr,           /**< constraint handler */
+   SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH((*consgetsignedpermsymgraph)) /**< constraint permutation symmetry detection
+                                                                      *   graph getter method */
+   )
+{
+   assert(conshdlr != NULL);
+
+   conshdlr->consgetsignedpermsymgraph = consgetsignedpermsymgraph;
 }
 
 /** gets array with constraints of constraint handler; the first SCIPconshdlrGetNActiveConss() entries are the active
@@ -5117,7 +5302,7 @@ int SCIPconshdlrGetEagerFreq(
    return conshdlr->eagerfreq;
 }
 
-/** needs constraint handler a constraint to be called? */
+/** does the constraint handler need a constraint in order to be called? */
 SCIP_Bool SCIPconshdlrNeedsCons(
    SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
    )
@@ -5125,6 +5310,17 @@ SCIP_Bool SCIPconshdlrNeedsCons(
    assert(conshdlr != NULL);
 
    return conshdlr->needscons;
+}
+
+/** sets the needscons flag of constraint handler, for example to disable without constraints */
+void SCIPconshdlrSetNeedsCons(
+   SCIP_CONSHDLR*        conshdlr,           /**< constraint handler */
+   SCIP_Bool             needscons           /**< should be skipped, if no constraints are available? */
+   )
+{
+   assert(conshdlr != NULL);
+
+   conshdlr->needscons = needscons;
 }
 
 /** does the constraint handler perform presolving? */
@@ -5250,6 +5446,25 @@ void SCIPconshdlrSetPresolTiming(
    conshdlr->presoltiming = presoltiming;
 }
 
+/** returns whether conshdlr supports permutation symmetry detection */
+SCIP_Bool SCIPconshdlrSupportsPermsymDetection(
+   SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
+   )
+{
+   assert(conshdlr != NULL);
+
+   return conshdlr->consgetpermsymgraph != NULL;
+}
+
+/** returns whether conshdlr supports signed permutation symmetry detection */
+SCIP_Bool SCIPconshdlrSupportsSignedPermsymDetection(
+   SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
+   )
+{
+   assert(conshdlr != NULL);
+
+   return conshdlr->consgetsignedpermsymgraph != NULL;
+}
 
 /*
  * Constraint set change methods
@@ -5875,6 +6090,7 @@ SCIP_RETCODE SCIPconsCreate(
    (*cons)->enfoconsspos = -1;
    (*cons)->checkconsspos = -1;
    (*cons)->propconsspos = -1;
+   (*cons)->confconsspos = -1;
    (*cons)->activedepth = -2;
    (*cons)->validdepth = (local ? -1 : 0);
    (*cons)->age = 0.0;
@@ -6057,17 +6273,35 @@ SCIP_RETCODE SCIPconsParse(
    /* scan constraint handler name */
    assert(str != NULL);
    SCIPstrCopySection(str, '[', ']', conshdlrname, SCIP_MAXSTRLEN, &endptr);
-   if ( endptr == NULL || endptr == str )
+   if( endptr == NULL || endptr == str )
    {
       SCIPmessagePrintWarning(messagehdlr, "Syntax error: Could not find constraint handler name.\n");
       return SCIP_OKAY;
    }
    assert(endptr != NULL);
+
+   /* allow parsing linear constraints exactly in exact solving mode */
+   if( set->exact_enable )
+   {
+      /* linear to exactlinear */
+      if( strcmp(conshdlrname, "linear") == 0 )
+         strcpy(conshdlrname, "exactlinear");
+   }
+#ifdef SCIP_DISABLED_CODE
+   /**@todo allow parsing exactlinear constraints approximately in real solving mode, but issue a warning message */
+   else
+   {
+      /* exactlinear to linear */
+      if( strcmp(conshdlrname, "exactlinear") == 0 )
+         strcpy(conshdlrname, "linear");
+   }
+#endif
+
    SCIPsetDebugMsg(set, "constraint handler name <%s>\n", conshdlrname);
 
    /* scan constraint name */
    SCIPstrCopySection(endptr, '<', '>', consname, SCIP_MAXSTRLEN, &endptr);
-   if ( endptr == NULL || endptr == str )
+   if( endptr == NULL || endptr == str )
    {
       SCIPmessagePrintWarning(messagehdlr, "Syntax error: Could not find constraint name.\n");
       return SCIP_OKAY;
@@ -6078,8 +6312,7 @@ SCIP_RETCODE SCIPconsParse(
    str = endptr;
 
    /* skip white space */
-   while ( isspace((unsigned char)* str) )
-      ++str;
+   SCIP_CALL( SCIPskipSpace((char**)&str) );
 
    /* check for colon */
    if( *str != ':' )
@@ -6092,8 +6325,7 @@ SCIP_RETCODE SCIPconsParse(
    ++str;
 
    /* skip white space */
-   while ( isspace((unsigned char)* str) )
-      ++str;
+   SCIP_CALL( SCIPskipSpace((char**)&str) );
 
    /* check if a constraint handler with parsed name exists */
    conshdlr = SCIPsetFindConshdlr(set, conshdlrname);
@@ -6186,6 +6418,7 @@ SCIP_RETCODE SCIPconsFree(
       checkConssArrays((*cons)->conshdlr);
    }
    assert((*cons)->consspos == -1);
+   assert((*cons)->confconsspos == -1);
 
    /* free constraint */
    BMSfreeBlockMemoryArray(blkmem, &(*cons)->name, strlen((*cons)->name)+1);
@@ -6287,7 +6520,7 @@ SCIP_RETCODE SCIPconsPrint(
  *        set to FALSE.
  */
 SCIP_RETCODE SCIPconsGetVars(
-   SCIP_CONS*            cons,               /**< constraint to print */
+   SCIP_CONS*            cons,               /**< constraint to get variables for */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_VAR**            vars,               /**< array to store the involved variable of the constraint */
    int                   varssize,           /**< available slots in vars array which is needed to check if the array is large enough */
@@ -6323,7 +6556,7 @@ SCIP_RETCODE SCIPconsGetVars(
  *        set to FALSE
  */
 SCIP_RETCODE SCIPconsGetNVars(
-   SCIP_CONS*            cons,               /**< constraint to print */
+   SCIP_CONS*            cons,               /**< constraint to get number of variables for */
    SCIP_SET*             set,                /**< global SCIP settings */
    int*                  nvars,              /**< pointer to store the number of variables */
    SCIP_Bool*            success             /**< pointer to store whether the constraint successfully returned the number of variables */
@@ -6347,6 +6580,72 @@ SCIP_RETCODE SCIPconsGetNVars(
       (*nvars) = 0;
       (*success) = FALSE;
    }
+
+   return SCIP_OKAY;
+}
+
+/** method to collect the permutation symmetry detection graph of a constraint
+ *
+ *  @note The success pointer indicates whether the constraint handler was able to return the graph.
+ *
+ *  @note If a constraint handler does not support this functionality, the success pointer is set to FALSE.
+ */
+SCIP_RETCODE SCIPconsGetPermsymGraph(
+   SCIP_CONS*            cons,               /**< constraint to get graph for */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether the constraint successfully returned the graph */
+   )
+{
+   SCIP_CONSHDLR* conshdlr;
+
+   assert(cons != NULL);
+   assert(set != NULL);
+   assert(cons->scip == set->scip);
+   assert(success != NULL);
+
+   conshdlr = cons->conshdlr;
+   assert(conshdlr != NULL);
+
+   if( conshdlr->consgetpermsymgraph != NULL )
+   {
+      SCIP_CALL( conshdlr->consgetpermsymgraph(set->scip, conshdlr, cons, graph, success) );
+   }
+   else
+      *success = FALSE;
+
+   return SCIP_OKAY;
+}
+
+/** method to collect the signed permutation symmetry detection graph of a constraint
+ *
+ *  @note The success pointer indicates whether the constraint handler was able to return the graph.
+ *
+ *  @note If a constraint handler does not support this functionality, the success pointer is set to FALSE.
+ */
+SCIP_RETCODE SCIPconsGetSignedPermsymGraph(
+   SCIP_CONS*            cons,               /**< constraint to get graph for */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether the constraint successfully returned the graph */
+   )
+{
+   SCIP_CONSHDLR* conshdlr;
+
+   assert(cons != NULL);
+   assert(set != NULL);
+   assert(cons->scip == set->scip);
+   assert(success != NULL);
+
+   conshdlr = cons->conshdlr;
+   assert(conshdlr != NULL);
+
+   if( conshdlr->consgetsignedpermsymgraph != NULL )
+   {
+      SCIP_CALL( conshdlr->consgetsignedpermsymgraph(set->scip, conshdlr, cons, graph, success) );
+   }
+   else
+      *success = FALSE;
 
    return SCIP_OKAY;
 }
@@ -6446,7 +6745,7 @@ SCIP_RETCODE SCIPconsTransform(
       {
          /* create new constraint with a pointer copy of the constraint data */
          SCIP_CALL( SCIPconsCreate(transcons, blkmem, set, origcons->name, origcons->conshdlr, origcons->consdata, origcons->initial,
-               origcons->separate, origcons->enforce, origcons->check, origcons->propagate, 
+               origcons->separate, origcons->enforce, origcons->check, origcons->propagate,
                origcons->local, origcons->modifiable, origcons->dynamic, origcons->removable, origcons->stickingatnode,
                FALSE, FALSE) );
       }
@@ -6995,13 +7294,15 @@ SCIP_RETCODE SCIPconsDisablePropagation(
 }
 
 /** marks the constraint to be a conflict */
-void SCIPconsMarkConflict(
+SCIP_RETCODE SCIPconsMarkConflict(
    SCIP_CONS*            cons                /**< constraint */
    )
 {
    assert(cons != NULL);
 
    cons->conflict = TRUE;
+
+   return SCIP_OKAY;
 }
 
 /** marks the constraint to be propagated (update might be delayed) */
@@ -7237,14 +7538,14 @@ SCIP_RETCODE SCIPconsResolvePropagation(
       /* check result code */
       if( *result != SCIP_SUCCESS && *result != SCIP_DIDNOTFIND )
       {
-         SCIPerrorMessage("propagation conflict resolving method of constraint handler <%s> returned invalid result <%d>\n", 
+         SCIPerrorMessage("propagation conflict resolving method of constraint handler <%s> returned invalid result <%d>\n",
             conshdlr->name, *result);
          return SCIP_INVALIDRESULT;
       }
    }
    else
    {
-      SCIPerrorMessage("propagation conflict resolving method of constraint handler <%s> is not implemented\n", 
+      SCIPerrorMessage("propagation conflict resolving method of constraint handler <%s> is not implemented\n",
          conshdlr->name);
       return SCIP_PLUGINNOTFOUND;
    }
@@ -7593,6 +7894,8 @@ SCIP_RETCODE SCIPconsProp(
 
    conshdlr = cons->conshdlr;
    assert(conshdlr != NULL);
+
+   *result = SCIP_DIDNOTRUN;
 
    /* call external method */
    if( conshdlr->consprop != NULL )
@@ -7967,7 +8270,6 @@ int SCIPlinConsStatsGetTypeCount(
 {
    assert(linconsstats != NULL);
    assert(0 <= (int)linconstype && (int)linconstype < SCIP_NLINCONSTYPES); /*lint !e587 !e685 !e568*/
-   assert(linconsstats->counter != NULL);
 
    return linconsstats->counter[(int)linconstype];
 }
@@ -7992,7 +8294,6 @@ void SCIPlinConsStatsIncTypeCount(
    assert(linconsstats != NULL);
    assert(increment >= 1);
    assert(0 <= (int)linconstype && (int)linconstype < SCIP_NLINCONSTYPES); /*lint !e587 !e685 !e568*/
-   assert(linconsstats->counter != NULL);
 
    linconsstats->counter[(int)linconstype] += increment;
    linconsstats->sum += increment;
@@ -8085,7 +8386,7 @@ void SCIPprintLinConsStats(
 #undef SCIPconsIsAdded
 #undef SCIPconsGetNUpgradeLocks
 
-/** returns the name of the constraint 
+/** returns the name of the constraint
  *
  *  @note to change the name of a constraint, use SCIPchgConsName() from scip.h
  */
@@ -8535,8 +8836,9 @@ void SCIPconsAddUpgradeLocks(
 {
    assert(cons != NULL);
 
-   assert(cons->nupgradelocks < (1 << 28) - nlocks); /*lint !e574*/
-   cons->nupgradelocks += (unsigned int) nlocks;
+   assert(cons->nupgradelocks >= -nlocks);
+   cons->nupgradelocks += nlocks;
+   assert(cons->nupgradelocks >= nlocks);
 }
 
 /** gets number of locks against upgrading the constraint, 0 means this constraint can be upgraded */

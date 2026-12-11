@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -65,7 +65,8 @@
 #include "scip/scip_sol.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+#include "scip/symmetry_graph.h"
+#include "symmetry/struct_symmetry.h"
 
 
 /* constraint handler properties */
@@ -275,7 +276,7 @@ SCIP_RETCODE consdataCatchEvents(
    assert(consdata != NULL);
 
    /* catch bound change events for both bounds on resultant variable */
-   SCIP_CALL( SCIPcatchVarEvent(scip, consdata->resvar, SCIP_EVENTTYPE_BOUNDCHANGED, 
+   SCIP_CALL( SCIPcatchVarEvent(scip, consdata->resvar, SCIP_EVENTTYPE_BOUNDCHANGED,
          eventhdlr, (SCIP_EVENTDATA*)consdata, NULL) );
 
    /* catch tightening events for lower bound and relaxed events for upper bounds on operator variables */
@@ -690,7 +691,7 @@ SCIP_RETCODE applyFixings(
    }
 
    SCIPdebugMsg(scip, "after fixings: ");
-   SCIPdebug( SCIP_CALL(consdataPrint(scip, consdata, NULL)) );
+   SCIPdebug( SCIP_CALL( consdataPrint(scip, consdata, NULL) ) );
    SCIPdebugMsgPrint(scip, "\n");
 
    return SCIP_OKAY;
@@ -700,7 +701,7 @@ SCIP_RETCODE applyFixings(
  *   - for each operator variable vi:  resvar - vi            >= 0
  *   - one additional row:             resvar - v1 - ... - vn <= 0
  */
-static 
+static
 SCIP_RETCODE createRelaxation(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_CONS*            cons                /**< constraint to check */
@@ -814,13 +815,17 @@ SCIP_RETCODE checkCons(
          mustcheck = !SCIProwIsInLP(consdata->rows[r]);
          if( mustcheck )
             break;
-      }         
+      }
    }
 
    /* check feasibility of constraint if necessary */
    if( mustcheck )
    {
+      SCIP_Real maxsolval = 0.0;
+      SCIP_Real sumsolval = 0.0;
       SCIP_Real solval;
+      SCIP_Real viol;
+      int maxsolind = 0;
       int i;
 
       /* increase age of constraint; age is reset to zero, if a violation was found only in case we are in
@@ -831,20 +836,27 @@ SCIP_RETCODE checkCons(
          SCIP_CALL( SCIPincConsAge(scip, cons) );
       }
 
-      /* check, if all operator variables are FALSE */
+      /* evaluate operator variables */
       for( i = 0; i < consdata->nvars; ++i )
       {
          solval = SCIPgetSolVal(scip, sol, consdata->vars[i]);
-         assert(SCIPisFeasIntegral(scip, solval));
-         if( solval > 0.5 )
-            break;
+
+         if( maxsolval < solval )
+         {
+            maxsolind = i;
+            maxsolval = solval;
+         }
+
+         sumsolval += solval;
       }
 
-      /* if all operator variables are FALSE, the resultant has to be FALSE, otherwise, the resultant has to be TRUE */
+      /* the resultant must be at least as large as every operator
+       * and at most as large as the sum of operators
+       */
       solval = SCIPgetSolVal(scip, sol, consdata->resvar);
-      assert(SCIPisFeasIntegral(scip, solval));
+      viol = MAX3(0.0, maxsolval - solval, solval - sumsolval);
 
-      if( (i == consdata->nvars) != (solval < 0.5) )
+      if( SCIPisFeasPositive(scip, viol) )
       {
          *violated = TRUE;
 
@@ -853,26 +865,29 @@ SCIP_RETCODE checkCons(
          {
             SCIP_CALL( SCIPresetConsAge(scip, cons) );
          }
-         /* update constraint violation in solution */
-         else
-            SCIPupdateSolConsViolation(scip, sol, 1.0, 1.0);
 
          if( printreason )
          {
             SCIP_CALL( SCIPprintCons(scip, cons, NULL) );
-            SCIPinfoMessage(scip, NULL, ";\nviolation:\n");
-            if( i == consdata->nvars )
+            SCIPinfoMessage(scip, NULL, ";\n");
+            SCIPinfoMessage(scip, NULL, "violation:");
+
+            if( SCIPisFeasPositive(scip, maxsolval - solval) )
             {
-               SCIPinfoMessage(scip, NULL, " all operands are FALSE and resultant <%s> = TRUE\n",
-                  SCIPvarGetName(consdata->resvar)); 
+               SCIPinfoMessage(scip, NULL, " operand <%s> = TRUE and resultant <%s> = FALSE\n",
+                  SCIPvarGetName(consdata->vars[maxsolind]), SCIPvarGetName(consdata->resvar));
             }
             else
             {
-               SCIPinfoMessage(scip, NULL, " operand <%s> = TRUE and resultant <%s> = FALSE\n",
-                  SCIPvarGetName(consdata->vars[i-1]), SCIPvarGetName(consdata->resvar)); 
+               SCIPinfoMessage(scip, NULL, " all operands are FALSE and resultant <%s> = TRUE\n",
+                  SCIPvarGetName(consdata->resvar));
             }
          }
       }
+
+      /* update constraint violation in solution */
+      if( sol != NULL )
+         SCIPupdateSolConsViolation(scip, sol, viol, viol);
    }
 
    return SCIP_OKAY;
@@ -1266,7 +1281,7 @@ SCIP_RETCODE resolvePropagation(
    switch( proprule )
    {
    case PROPRULE_1:
-      /* the resultant was infered to TRUE, because one operand variable was TRUE */
+      /* the resultant was inferred to TRUE, because one operand variable was TRUE */
       assert(SCIPgetVarLbAtIndex(scip, infervar, bdchgidx, TRUE) > 0.5);
       assert(infervar == consdata->resvar);
       for( i = 0; i < nvars; ++i )
@@ -1282,7 +1297,7 @@ SCIP_RETCODE resolvePropagation(
       break;
 
    case PROPRULE_2:
-      /* the operand variable was infered to FALSE, because the resultant was FALSE */
+      /* the operand variable was inferred to FALSE, because the resultant was FALSE */
       assert(SCIPgetVarUbAtIndex(scip, infervar, bdchgidx, TRUE) < 0.5);
       assert(SCIPgetVarUbAtIndex(scip, consdata->resvar, bdchgidx, FALSE) < 0.5);
       SCIP_CALL( SCIPaddConflictBinvar(scip, consdata->resvar) );
@@ -1290,7 +1305,7 @@ SCIP_RETCODE resolvePropagation(
       break;
 
    case PROPRULE_3:
-      /* the resultant was infered to FALSE, because all operand variables were FALSE */
+      /* the resultant was inferred to FALSE, because all operand variables were FALSE */
       assert(SCIPgetVarUbAtIndex(scip, infervar, bdchgidx, TRUE) < 0.5);
       assert(infervar == consdata->resvar);
       for( i = 0; i < nvars; ++i )
@@ -1302,7 +1317,7 @@ SCIP_RETCODE resolvePropagation(
       break;
 
    case PROPRULE_4:
-      /* the operand variable was infered to TRUE, because the resultant was TRUE and all other operands were FALSE */
+      /* the operand variable was inferred to TRUE, because the resultant was TRUE and all other operands were FALSE */
       assert(SCIPgetVarLbAtIndex(scip, infervar, bdchgidx, TRUE) > 0.5);
       assert(SCIPgetVarLbAtIndex(scip, consdata->resvar, bdchgidx, FALSE) > 0.5);
       SCIP_CALL( SCIPaddConflictBinvar(scip, consdata->resvar) );
@@ -1343,7 +1358,7 @@ SCIP_RETCODE upgradeCons(
    assert(nupgdconss != NULL);
 
    /* we cannot upgrade a modifiable constraint, since we don't know what additional variables to expect */
-   if( SCIPconsIsModifiable(cons) )
+   if( SCIPconsIsModifiable(cons) || SCIPconsGetNUpgradeLocks(cons) >= 1 )
       return SCIP_OKAY;
 
    SCIPdebugMsg(scip, "upgrading or constraint <%s> into equivalent and constraint on negated variables\n",
@@ -1362,11 +1377,11 @@ SCIP_RETCODE upgradeCons(
 
    /* create and add the and constraint */
    SCIP_CALL( SCIPcreateConsAnd(scip, &andcons, SCIPconsGetName(cons), negresvar, consdata->nvars, negvars,
-         SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons), SCIPconsIsChecked(cons),
-         SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
-         SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
-   SCIP_CALL( SCIPaddCons(scip, andcons) );
-   SCIP_CALL( SCIPreleaseCons(scip, &andcons) );
+         SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
+         SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons),
+         SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
+         SCIPconsIsStickingAtNode(cons)) );
+   SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &andcons) );
 
    /* delete the or constraint */
    SCIP_CALL( SCIPdelCons(scip, cons) );
@@ -1379,6 +1394,74 @@ SCIP_RETCODE upgradeCons(
    return SCIP_OKAY;
 }
 
+/** adds symmetry information of constraint to a symmetry detection graph */
+static
+SCIP_RETCODE addSymmetryInformation(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries that need to be added */
+   SCIP_CONS*            cons,               /**< constraint */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether symmetry information could be added */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** orvars;
+   SCIP_VAR** vars;
+   SCIP_Real* vals;
+   SCIP_Real constant;
+   int consnodeidx;
+   int ornodeidx;
+   int nlocvars;
+   int i;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+   assert(graph != NULL);
+   assert(success != NULL);
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+
+   /* create arrays to store active representation of variables */
+   nlocvars = 1;
+   SCIP_CALL( SCIPallocBufferArray(scip, &vars, nlocvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &vals, nlocvars) );
+
+   /* add constraint node */
+   SCIP_CALL( SCIPaddSymgraphConsnode(scip, graph, cons, 0.0, 0.0, &consnodeidx) );
+
+   /* add resultant to symmetry detection graph */
+   assert(consdata->resvar != NULL);
+   vars[0] = consdata->resvar;
+   vals[0] = 1.0;
+   constant = 0.0;
+   SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+   SCIP_CALL( SCIPaddSymgraphVarAggregation(scip, graph, consnodeidx, vars, vals, nlocvars, constant) );
+
+   /* add node modeling the OR-part and connect it with constraint node */
+   SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int)SYM_CONSOPTYPE_OR, &ornodeidx) );
+   SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, ornodeidx, FALSE, 0.0) );
+
+   /* add variables */
+   orvars = consdata->vars;
+   for( i = 0; i < consdata->nvars; ++i )
+   {
+      assert(orvars[i] != NULL);
+      vars[0] = orvars[i];
+      vals[0] = 1.0;
+      constant = 0.0;
+      nlocvars = 1;
+      SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+      SCIP_CALL( SCIPaddSymgraphVarAggregation(scip, graph, ornodeidx, vars, vals, nlocvars, constant) );
+   }
+
+   SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
+
+   *success = TRUE;
+
+   return SCIP_OKAY;
+}
 
 /*
  * Callback methods of constraint handler
@@ -1390,7 +1473,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyOr)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrOr(scip) );
@@ -1451,7 +1535,7 @@ SCIP_DECL_CONSDELETE(consDeleteOr)
 }
 
 
-/** transforms constraint data into data belonging to the transformed problem */ 
+/** transforms constraint data into data belonging to the transformed problem */
 static
 SCIP_DECL_CONSTRANS(consTransOr)
 {  /*lint --e{715}*/
@@ -1472,9 +1556,9 @@ SCIP_DECL_CONSTRANS(consTransOr)
    /* create target constraint */
    SCIP_CALL( SCIPcreateCons(scip, targetcons, SCIPconsGetName(sourcecons), conshdlr, targetdata,
          SCIPconsIsInitial(sourcecons), SCIPconsIsSeparated(sourcecons), SCIPconsIsEnforced(sourcecons),
-         SCIPconsIsChecked(sourcecons), SCIPconsIsPropagated(sourcecons),
-         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons), 
-         SCIPconsIsDynamic(sourcecons), SCIPconsIsRemovable(sourcecons), SCIPconsIsStickingAtNode(sourcecons)) );
+         SCIPconsIsChecked(sourcecons), SCIPconsIsPropagated(sourcecons), SCIPconsIsLocal(sourcecons),
+         SCIPconsIsModifiable(sourcecons), SCIPconsIsDynamic(sourcecons), SCIPconsIsRemovable(sourcecons),
+         SCIPconsIsStickingAtNode(sourcecons)) );
 
    return SCIP_OKAY;
 }
@@ -1562,8 +1646,15 @@ SCIP_DECL_CONSENFOLP(consEnfolpOr)
          SCIP_Bool separated;
 
          SCIP_CALL( separateCons(scip, conss[i], NULL, &separated) );
-         assert(separated); /* because the solution is integral, the separation always finds a cut */
-         *result = SCIP_SEPARATED;
+
+         /* if the solution is integral, the separation always finds a cut
+          * if some implicit binary variable is not integral, then some other constraint needs to be enforced first
+          */
+         if( separated )
+            *result = SCIP_SEPARATED;
+         else
+            *result = SCIP_INFEASIBLE;
+
          return SCIP_OKAY;
       }
    }
@@ -1589,8 +1680,15 @@ SCIP_DECL_CONSENFORELAX(consEnforelaxOr)
          SCIP_Bool separated;
 
          SCIP_CALL( separateCons(scip, conss[i], sol, &separated) );
-         assert(separated); /* because the solution is integral, the separation always finds a cut */
-         *result = SCIP_SEPARATED;
+
+         /* if the solution is integral, the separation always finds a cut
+          * if some implicit binary variable is not integral, then some other constraint needs to be enforced first
+          */
+         if( separated )
+            *result = SCIP_SEPARATED;
+         else
+            *result = SCIP_INFEASIBLE;
+
          return SCIP_OKAY;
       }
    }
@@ -1622,29 +1720,24 @@ SCIP_DECL_CONSENFOPS(consEnfopsOr)
    return SCIP_OKAY;
 }
 
-
-/** feasibility check method of constraint handler for integral solutions */
+/** feasibility check method of constraint handler or */
 static
 SCIP_DECL_CONSCHECK(consCheckOr)
 {  /*lint --e{715}*/
+   SCIP_Bool violated;
    int i;
 
    *result = SCIP_FEASIBLE;
 
-   /* method is called only for integral solutions, because the enforcing priority is negative */
-   for( i = 0; i < nconss && (*result == SCIP_FEASIBLE || completely); i++ )
+   for( i = 0; i < nconss && ( *result == SCIP_FEASIBLE || completely ); ++i )
    {
-      SCIP_Bool violated = FALSE;
-
       SCIP_CALL( checkCons(scip, conss[i], sol, checklprows, printreason, &violated) );
-
       if( violated )
          *result = SCIP_INFEASIBLE;
    }
 
    return SCIP_OKAY;
 }
-
 
 /** domain propagation method of constraint handler */
 static
@@ -1863,7 +1956,7 @@ SCIP_DECL_CONSCOPY(consCopyOr)
    resvar = NULL;
 
    /* get variables that need to be copied */
-   sourceresvar = SCIPgetResultantOr(sourcescip, sourcecons); 
+   sourceresvar = SCIPgetResultantOr(sourcescip, sourcecons);
    sourcevars = SCIPgetVarsOr(sourcescip, sourcecons);
    nvars = SCIPgetNVarsOr(sourcescip, sourcecons);
 
@@ -1889,7 +1982,7 @@ SCIP_DECL_CONSCOPY(consCopyOr)
       if( *valid )
       {
          assert(resvar != NULL);
-         SCIP_CALL( SCIPcreateConsOr(scip, cons, SCIPconsGetName(sourcecons), resvar, nvars, vars, 
+         SCIP_CALL( SCIPcreateConsOr(scip, cons, SCIPconsGetName(sourcecons), resvar, nvars, vars,
                initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
       }
    }
@@ -1916,27 +2009,28 @@ SCIP_DECL_CONSPARSE(consParseOr)
 
    SCIPdebugMsg(scip, "parse <%s> as or constraint\n", str);
 
+   *success = FALSE;
+
    /* copy string for truncating it */
-   SCIP_CALL( SCIPduplicateBufferArray(scip, &strcopy, str, (int)(strlen(str)+1)));
+   SCIP_CALL( SCIPduplicateBufferArray(scip, &strcopy, str, (int)(strlen(str)+1)) );
 
    /* cutoff "or" form the constraint string */
-   token = SCIPstrtok(strcopy, "=", &saveptr ); 
+   token = SCIPstrtok(strcopy, "=", &saveptr );
 
-   /* parse variable name */ 
+   /* parse variable name */
    SCIP_CALL( SCIPparseVarName(scip, token, &resvar, &endptr) );
 
    if( resvar == NULL )
    {
-      SCIPdebugMsg(scip, "resultant variable %s does not exist \n", token);
-      *success = FALSE;
+      SCIPerrorMessage("resultant variable does not exist\n");
    }
    else
    {
       /* cutoff "or" form the constraint string */
-      (void) SCIPstrtok(NULL, "(", &saveptr ); 
+      (void) SCIPstrtok(NULL, "(", &saveptr );
 
       /* cutoff ")" form the constraint string */
-      token = SCIPstrtok(NULL, ")", &saveptr ); 
+      token = SCIPstrtok(NULL, ")", &saveptr );
 
       varssize = 100;
       nvars = 0;
@@ -1964,7 +2058,7 @@ SCIP_DECL_CONSPARSE(consParseOr)
          assert(varssize >= requiredsize);
 
          /* create and constraint */
-         SCIP_CALL( SCIPcreateConsOr(scip, cons, name, resvar, nvars, vars, 
+         SCIP_CALL( SCIPcreateConsOr(scip, cons, name, resvar, nvars, vars,
                initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
       }
 
@@ -2016,6 +2110,23 @@ SCIP_DECL_CONSGETNVARS(consGetNVarsOr)
    return SCIP_OKAY;
 }
 
+/** constraint handler method which returns the permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETPERMSYMGRAPH(consGetPermsymGraphOr)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_PERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the signed permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(consGetSignedPermsymGraphOr)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_SIGNPERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
 
 /*
  * Callback methods of event handler
@@ -2088,6 +2199,8 @@ SCIP_RETCODE SCIPincludeConshdlrOr(
          CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransOr) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxOr) );
+   SCIP_CALL( SCIPsetConshdlrGetPermsymGraph(scip, conshdlr, consGetPermsymGraphOr) );
+   SCIP_CALL( SCIPsetConshdlrGetSignedPermsymGraph(scip, conshdlr, consGetSignedPermsymGraphOr) );
 
    return SCIP_OKAY;
 }
@@ -2131,6 +2244,7 @@ SCIP_RETCODE SCIPcreateConsOr(
    SCIP_CONSHDLR* conshdlr;
    SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_CONSDATA* consdata;
+   int i;
 
    /* find the or constraint handler */
    conshdlr = SCIPfindConshdlr(scip, CONSHDLR_NAME);
@@ -2138,6 +2252,24 @@ SCIP_RETCODE SCIPcreateConsOr(
    {
       SCIPerrorMessage("or constraint handler not found\n");
       return SCIP_PLUGINNOTFOUND;
+   }
+
+   /* check whether resultant variable is binary */
+   if( !SCIPvarIsBinary(resvar) )
+   {
+      SCIPerrorMessage("resultant <%s> is not binary\n", SCIPvarGetName(resvar));
+      return SCIP_INVALIDDATA;
+   }
+
+   /* check whether all variables are binary */
+   assert(vars != NULL || nvars == 0);
+   for( i = 0; i < nvars; ++i )
+   {
+      if( !SCIPvarIsBinary(vars[i]) )
+      {
+         SCIPerrorMessage("operand <%s> is not binary\n", SCIPvarGetName(vars[i]));
+         return SCIP_INVALIDDATA;
+      }
    }
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -2183,12 +2315,7 @@ int SCIPgetNVarsOr(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not an or constraint\n");
-      SCIPABORT();
-      return -1;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, -1 );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -2206,12 +2333,7 @@ SCIP_VAR** SCIPgetVarsOr(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not an or constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -2229,12 +2351,7 @@ SCIP_VAR* SCIPgetResultantOr(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a or constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);

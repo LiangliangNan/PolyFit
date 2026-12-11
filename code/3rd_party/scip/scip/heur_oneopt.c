@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -39,7 +39,9 @@
 #include "scip/pub_misc_sort.h"
 #include "scip/pub_sol.h"
 #include "scip/pub_var.h"
+#include "scip/scip_certificate.h"
 #include "scip/scip_copy.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
@@ -52,7 +54,7 @@
 #include "scip/scip_solve.h"
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
-#include <string.h>
+
 
 /* @note If the heuristic runs in the root node, the timing is changed to (SCIP_HEURTIMING_DURINGLPLOOP |
  *       SCIP_HEURTIMING_BEFORENODE), see SCIP_DECL_HEURINITSOL callback.
@@ -105,7 +107,7 @@ SCIP_Real calcShiftVal(
    SCIP_Real lb;
    SCIP_Real ub;
    SCIP_Real obj;
-   SCIP_Real shiftval;
+   SCIP_Real newsolval;
 
    SCIP_COL* col;
    SCIP_ROW** colrows;
@@ -113,7 +115,6 @@ SCIP_Real calcShiftVal(
    SCIP_Bool shiftdown;
 
    int ncolrows;
-   int i;
 
    /* get variable's solution value, global bounds and objective coefficient */
    lb = SCIPvarGetLbGlobal(var);
@@ -122,18 +123,23 @@ SCIP_Real calcShiftVal(
    shiftdown = TRUE;
 
    /* determine shifting direction and maximal possible shifting w.r.t. corresponding bound */
-   if( obj > 0.0 && SCIPisFeasGE(scip, solval - 1.0, lb) )
-      shiftval = SCIPfeasFloor(scip, solval - lb);
-   else if( obj < 0.0 && SCIPisFeasLE(scip, solval + 1.0, ub) )
+   if( obj > 0.0 )
+      newsolval = SCIPfeasCeil(scip, lb);
+   else if( obj < 0.0 )
    {
-      shiftval = SCIPfeasFloor(scip, ub - solval);
+      newsolval = SCIPfeasFloor(scip, ub);
       shiftdown = FALSE;
    }
    else
+      newsolval = solval;
+
+   /* newsolval might be bounding solval -> avoid numerical shifting */
+   if( ( shiftdown && SCIPisFeasGE(scip, newsolval, solval) )
+      || ( !shiftdown && SCIPisFeasLE(scip, newsolval, solval) ) )
       return 0.0;
 
    SCIPdebugMsg(scip, "Try to shift %s variable <%s> with\n", shiftdown ? "down" : "up", SCIPvarGetName(var) );
-   SCIPdebugMsg(scip, "    lb:<%g> <= val:<%g> <= ub:<%g> and obj:<%g> by at most: <%g>\n", lb, solval, ub, obj, shiftval);
+   SCIPdebugMsg(scip, "    lb:<%g> <= val:<%g> <= ub:<%g> and obj:<%g> by at most: <%g>\n", lb, solval, ub, obj, newsolval - solval );
 
    /* get data of LP column */
    col = SCIPvarGetCol(var);
@@ -143,49 +149,63 @@ SCIP_Real calcShiftVal(
 
    assert(ncolrows == 0 || (colrows != NULL && colvals != NULL));
 
-   /* find minimal shift value, st. all rows stay valid */
-   for( i = 0; i < ncolrows && shiftval > 0.0; ++i )
+   /* find maximal shift value, st. all rows stay valid */
+   for( int i = 0; i < ncolrows; ++i )
    {
       SCIP_ROW* row;
       int rowpos;
 
       row = colrows[i];
       rowpos = SCIProwGetLPPos(row);
-      assert(-1 <= rowpos && rowpos < SCIPgetNLPRows(scip) );
+      assert( -1 <= rowpos && rowpos < SCIPgetNLPRows(scip) );
 
       /* only global rows need to be valid */
       if( rowpos >= 0 && !SCIProwIsLocal(row) )
       {
-         SCIP_Real shiftvalrow;
+         SCIP_Real side;
+         SCIP_Bool left;
 
-         assert(SCIProwIsInLP(row));
+         left = shiftdown == ( colvals[i] > 0 );
+         side = left ? SCIProwGetLhs(row) : SCIProwGetRhs(row);
 
-         if( shiftdown == (colvals[i] > 0) )
-            shiftvalrow = SCIPfeasFloor(scip, (activities[rowpos] - SCIProwGetLhs(row)) / ABS(colvals[i]));
-         else
-            shiftvalrow = SCIPfeasFloor(scip, (SCIProwGetRhs(row) -  activities[rowpos]) / ABS(colvals[i]));
-#ifdef SCIP_DEBUG
-         if( shiftvalrow < shiftval )
+         /* only finite bounds need to be considered */
+         if( !SCIPisInfinity(scip, left ? -side : side) )
          {
-            SCIPdebugMsg(scip, " -> The shift value had to be reduced to <%g>, because of row <%s>.\n",
-               shiftvalrow, SCIProwGetName(row));
-            SCIPdebugMsg(scip, "    lhs:<%g> <= act:<%g> <= rhs:<%g>, colval:<%g>\n",
-               SCIProwGetLhs(row), activities[rowpos], SCIProwGetRhs(row), colvals[i]);
+            SCIP_Real newsolvalrow;
+
+            assert( SCIProwIsInLP(row) );
+            newsolvalrow = solval + (side - activities[rowpos]) / colvals[i];
+
+            /* update shifting value */
+            if( ( shiftdown && newsolvalrow > newsolval ) || ( !shiftdown && newsolvalrow < newsolval ) )
+            {
+               SCIP_Real activity;
+
+               activity = activities[rowpos] + colvals[i] * ((shiftdown ? floor(newsolvalrow) : ceil(newsolvalrow)) - solval);
+
+               /* ensure that shifting preserves feasibility */
+               if( shiftdown == ( ( left && SCIPisFeasGE(scip, activity, side) )
+                                 || ( !left && SCIPisFeasLE(scip, activity, side) ) ) )
+                  newsolval = floor(newsolvalrow);
+               else
+                  newsolval = ceil(newsolvalrow);
+
+               SCIPdebugMsg(scip, " -> The shift value has to be set to <%g>, because of row <%s>.\n",
+                  newsolval - solval, SCIProwGetName(row));
+               SCIPdebugMsg(scip, "    lhs:<%g> <= act:<%g> <= rhs:<%g>, colval:<%g>\n",
+                  SCIProwGetLhs(row), activities[rowpos], SCIProwGetRhs(row), colvals[i]);
+
+               /* newsolval might have reached solval -> avoid numerical shifting */
+               if( ( shiftdown && SCIPisFeasGE(scip, newsolval, solval) )
+                  || ( !shiftdown && SCIPisFeasLE(scip, newsolval, solval) ) )
+                  return 0.0;
+            }
          }
-#endif
-         shiftval = MIN(shiftval, shiftvalrow);
-         /* shiftvalrow might be negative, if we detected infeasibility -> make sure that shiftval is >= 0 */
-         shiftval = MAX(shiftval, 0.0);
       }
    }
-   if( shiftdown )
-      shiftval *= -1.0;
 
    /* we must not shift variables to infinity */
-   if( SCIPisInfinity(scip, solval + shiftval) )
-      shiftval = 0.0;
-
-   return shiftval;
+   return SCIPisInfinity(scip, shiftdown ? -newsolval : newsolval) ? 0.0 : newsolval - solval;
 }
 
 
@@ -203,7 +223,6 @@ SCIP_RETCODE updateRowActivities(
    SCIP_COL* col;
 
    int ncolrows;
-   int i;
 
    assert(activities != NULL);
 
@@ -215,7 +234,7 @@ SCIP_RETCODE updateRowActivities(
    assert(ncolrows == 0 || (colrows != NULL && colvals != NULL));
 
    /* enumerate all rows with nonzero entry in this column */
-   for( i = 0; i < ncolrows; ++i )
+   for( int i = 0; i < ncolrows; ++i )
    {
       SCIP_ROW* row;
       int rowpos;
@@ -255,7 +274,6 @@ SCIP_RETCODE setupAndSolveSubscipOneopt(
    SCIP_HASHMAP* varmapfw;                   /* mapping of SCIP variables to sub-SCIP variables */
    SCIP_SOL* startsol;
    int nvars;                                /* number of original problem's variables          */
-   int i;
 
    assert(scip != NULL);
    assert(subscip != NULL);
@@ -273,7 +291,7 @@ SCIP_RETCODE setupAndSolveSubscipOneopt(
 
    /* get variable image and create start solution for the subproblem  */
    SCIP_CALL( SCIPcreateOrigSol(subscip, &startsol, NULL) );
-   for( i = 0; i < nvars; i++ )
+   for( int i = 0; i < nvars; ++i )
    {
       subvars[i] = (SCIP_VAR*) SCIPhashmapGetImage(varmapfw, vars[i]);
       if( subvars[i] != NULL )
@@ -371,7 +389,8 @@ SCIP_DECL_HEURCOPY(heurCopyOneopt)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurOneopt(scip) );
@@ -386,8 +405,9 @@ SCIP_DECL_HEURFREE(heurFreeOneopt)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -405,7 +425,7 @@ SCIP_DECL_HEURINITSOL(heurInitsolOneopt)
 {
    SCIP_HEURDATA* heurdata;
 
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* create heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -423,7 +443,8 @@ static
 SCIP_DECL_HEUREXITSOL(heurExitsolOneopt)
 {
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* reset the timing mask to its default value */
    SCIPheurSetTimingmask(heur, HEUR_TIMING);
@@ -455,27 +476,22 @@ static
 SCIP_DECL_HEUREXEC(heurExecOneopt)
 {  /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
-   SCIP_SOL* bestsol;                        /* incumbent solution                   */
-   SCIP_SOL* worksol;                        /* heuristic's working solution         */
    SCIP_VAR** vars;                          /* SCIP variables                       */
    SCIP_VAR** shiftcands;                    /* shiftable variables                  */
    SCIP_ROW** lprows;                        /* SCIP LP rows                         */
+   SCIP_SOL* bestsol;                        /* incumbent solution                   */
+   SCIP_SOL* worksol;                        /* heuristic's working solution         */
    SCIP_Real* activities;                    /* row activities for working solution  */
    SCIP_Real* shiftvals;
    SCIP_Bool shifted;
-
    SCIP_RETCODE retcode;
-
    SCIP_Real lb;
    SCIP_Real ub;
-   SCIP_Bool localrows;
    SCIP_Bool valid;
    int nchgbound;
-   int nbinvars;
-   int nintvars;
    int nvars;
+   int nenfovars;
    int nlprows;
-   int i;
    int nshiftcands;
    int shiftcandssize;
    int nsuccessfulshifts;
@@ -493,7 +509,7 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
 
    /* we only want to process each solution once */
    bestsol = SCIPgetBestSol(scip);
-   if( bestsol == NULL || heurdata->lastsolindex == SCIPsolGetIndex(bestsol) )
+   if( bestsol == NULL || heurdata->lastsolindex == SCIPsolGetIndex(bestsol) || SCIPsolIsExact(bestsol) )
       return SCIP_OKAY;
 
    /* reset the timing mask to its default value (at the root node it could be different) */
@@ -501,11 +517,13 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
       SCIPheurSetTimingmask(heur, HEUR_TIMING);
 
    /* get problem variables */
-   SCIP_CALL( SCIPgetVarsData(scip, &vars, &nvars, &nbinvars, &nintvars, NULL, NULL) );
-   nintvars += nbinvars;
+   vars = SCIPgetVars(scip);
+   nvars = SCIPgetNVars(scip);
+   nenfovars = nvars - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+   assert(nenfovars >= 0);
 
    /* do not run if there are no discrete variables */
-   if( nintvars == 0 )
+   if( nenfovars == 0 )
    {
       *result = SCIP_DIDNOTRUN;
       return SCIP_OKAY;
@@ -554,8 +572,11 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
 
       SCIP_CALL( SCIPconstructLP(scip, &cutoff) );
 
-      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a result) */
-      if( cutoff )
+      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a
+       * result); the cutoff result is safe to use in exact solving mode, but we don't have enough information to
+       * give a certificate for the cutoff
+       */
+      if( cutoff && !SCIPisCertified(scip) )
       {
          SCIP_CALL( SCIPcutoffNode(scip, SCIPgetCurrentNode(scip)) );
          return SCIP_OKAY;
@@ -564,8 +585,10 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
       SCIP_CALL( SCIPflushLP(scip) );
 
       /* get problem variables again, SCIPconstructLP() might have added new variables */
-      SCIP_CALL( SCIPgetVarsData(scip, &vars, &nvars, &nbinvars, &nintvars, NULL, NULL) );
-      nintvars += nbinvars;
+      vars = SCIPgetVars(scip);
+      nvars = SCIPgetNVars(scip);
+      nenfovars = nvars - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+      assert(nenfovars >= 0);
    }
 
    /* we need an LP */
@@ -582,7 +605,7 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
 
    nchgbound = 0;
    /* change solution values due to possible global bound changes first */
-   for( i = nvars - 1; i >= 0; --i )
+   for( int i = nvars - 1; i >= 0; --i )
    {
       SCIP_VAR* var;
       SCIP_Real solval;
@@ -615,11 +638,10 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
    SCIP_CALL( SCIPgetLPRowsData(scip, &lprows, &nlprows) );
    SCIP_CALL( SCIPallocBufferArray(scip, &activities, nlprows) );
 
-   localrows = FALSE;
    valid = TRUE;
 
    /* initialize LP row activities */
-   for( i = 0; i < nlprows; ++i )
+   for( int i = 0; i < nlprows; ++i )
    {
       SCIP_ROW* row;
 
@@ -638,8 +660,6 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
             break;
          }
       }
-      else
-         localrows = TRUE;
    }
 
    if( !valid )
@@ -671,7 +691,7 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
       /* @todo if useloop=TRUE store for each variable which constraint blocked it and only iterate over those variables
        *       in the following rounds for which the constraint slack was increased by previous shifts
        */
-      for( i = 0; i < nintvars; i++ )
+      for( int i = 0; i < nenfovars; ++i )
       {
          if( SCIPvarGetStatus(vars[i]) == SCIP_VARSTATUS_COLUMN )
          {
@@ -732,12 +752,12 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
             /* sort the variables by their objective, optionally weighted with the shiftval */
             if( heurdata->weightedobj )
             {
-               for( i = 0; i < nshiftcands; ++i )
+               for( int i = 0; i < nshiftcands; ++i )
                   objcoeffs[i] = SCIPvarGetObj(shiftcands[i])*shiftvals[i];
             }
             else
             {
-               for( i = 0; i < nshiftcands; ++i )
+               for( int i = 0; i < nshiftcands; ++i )
                   objcoeffs[i] = SCIPvarGetObj(shiftcands[i]);
             }
 
@@ -745,7 +765,7 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
             SCIPsortRealPtr(objcoeffs, (void**)shiftcands, nshiftcands);
 
             /* try to shift each variable -> Activities have to be updated */
-            for( i = 0; i < nshiftcands; ++i )
+            for( int i = 0; i < nshiftcands; ++i )
             {
                var = shiftcands[i];
                assert(var != NULL);
@@ -776,14 +796,14 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
       /* if the problem is a pure IP, try to install the solution, if it is a MIP, solve LP again to set the continuous
        * variables to the best possible value
        */
-      if( nvars == nintvars || !SCIPhasCurrentNodeLP(scip) || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL )
+      if( nvars == nenfovars || !SCIPhasCurrentNodeLP(scip) || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL )
       {
          SCIP_Bool success;
 
-         /* since we ignore local rows, we cannot guarantee their feasibility and have to set the checklprows flag to
-          * TRUE if local rows are present
+         /* since activities are maintained iteratively, we cannot guarantee the feasibility of the shiftings and have
+          * to set the checklprows flag to TRUE
           */
-         SCIP_CALL( SCIPtrySol(scip, worksol, FALSE, FALSE, FALSE, FALSE, localrows, &success) );
+         SCIP_CALL( SCIPtrySol(scip, worksol, FALSE, FALSE, FALSE, FALSE, TRUE, &success) );
 
          if( success )
          {
@@ -805,7 +825,7 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
          SCIP_CALL( SCIPstartDive(scip) );
 
          /* set the bounds of the variables: fixed for integers, global bounds for continuous */
-         for( i = 0; i < nvars; ++i )
+         for( int i = 0; i < nvars; ++i )
          {
             if( SCIPvarGetStatus(vars[i]) == SCIP_VARSTATUS_COLUMN )
             {
@@ -814,7 +834,7 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
             }
          }
          /* apply this after global bounds to not cause an error with intermediate empty domains */
-         for( i = 0; i < nintvars; ++i )
+         for( int i = 0; i < nenfovars; ++i )
          {
             if( SCIPvarGetStatus(vars[i]) == SCIP_VARSTATUS_COLUMN )
             {
@@ -852,6 +872,14 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
 
             /* copy the current LP solution to the working solution */
             SCIP_CALL( SCIPlinkLPSol(scip, worksol) );
+
+            /* in exact mode we have to end diving prior to trying the solution */
+            if( SCIPisExact(scip) )
+            {
+               SCIP_CALL( SCIPunlinkSol(scip, worksol) );
+               SCIP_CALL( SCIPendDive(scip) );
+            }
+
             SCIP_CALL( SCIPtrySol(scip, worksol, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
 
             /* check solution for feasibility */
@@ -864,7 +892,10 @@ SCIP_DECL_HEUREXEC(heurExecOneopt)
          }
 
          /* terminate the diving */
-         SCIP_CALL( SCIPendDive(scip) );
+         if( SCIPinDive(scip) )
+         {
+            SCIP_CALL( SCIPendDive(scip) );
+         }
       }
    }
 
@@ -906,6 +937,9 @@ SCIP_RETCODE SCIPincludeHeurOneopt(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecOneopt, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyOneopt) );

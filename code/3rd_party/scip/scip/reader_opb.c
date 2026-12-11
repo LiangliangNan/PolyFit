@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -27,6 +27,7 @@
  * @brief  pseudo-Boolean file reader (opb format)
  * @author Stefan Heinz
  * @author Michael Winkler
+ * @author Dominik Kamp
  *
  * This file reader parses the @a opb format and is also used by the @a wbo reader for the @a wbo format. For a
  * detailed description of this format see
@@ -93,6 +94,7 @@
 #include "scip/cons_indicator.h"
 #include "scip/cons_knapsack.h"
 #include "scip/cons_linear.h"
+#include "scip/cons_exactlinear.h"
 #include "scip/cons_logicor.h"
 #include "scip/cons_pseudoboolean.h"
 #include "scip/cons_setppc.h"
@@ -106,7 +108,9 @@
 #include "scip/pub_reader.h"
 #include "scip/pub_var.h"
 #include "scip/reader_opb.h"
+#include "scip/rational.h"
 #include "scip/scip_cons.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_message.h"
 #include "scip/scip_numerics.h"
@@ -116,22 +120,13 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_var.h"
 #include <stdlib.h>
-#include <string.h>
 
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <strings.h> /*lint --e{766}*/ /* needed for strncasecmp() */
-#endif
 
 #define READER_NAME             "opbreader"
 #define READER_DESC             "file reader for pseudo-Boolean problem in opb format"
 #define READER_EXTENSION        "opb"
 
-#define GENCONSNAMES            TRUE  /* remove if no constraint names should be generated */
-#define LINEAROBJECTIVE         TRUE  /* will all non-linear parts inside the objective function be linearized or will
-                                       * an artificial integer variable be created which will represent the objective
-                                       * function
-                                       */
-
+#define GENCONSNAMES            TRUE           /* remove if no constraint names should be generated */
 #define INDICATORVARNAME        "indicatorvar" /* standard part of name for all indicator variables */
 #define INDICATORSLACKVARNAME   "indslack"     /* standard part of name for all indicator slack variables; should be the same in cons_indicator */
 #define TOPCOSTCONSNAME         "topcostcons"  /* standard name for artificial topcost constraint in wbo problems */
@@ -142,6 +137,18 @@
 #define OPB_MAX_LINELEN        65536  /**< size of the line buffer for reading or writing */
 #define OPB_MAX_PUSHEDTOKENS   2
 #define OPB_INIT_COEFSSIZE     8192
+#define OPB_MAX_INTSIZE        -1     /**< maximum allowed "intsize" (i.e. the number of bits required to represent the
+                                       *   sum of absolute values of all integers that appear in a constraint or objective
+                                       *   function) or -1 for unlimited */
+
+/** OPB reader data */
+struct SCIP_ReaderData
+{
+   int                   maxintsize;                  /**< maximum allowed "intsize" (i.e., the number of bits required
+                                                       *   to represent the sum of absolute values of all integers that
+                                                       *   appear in a constraint or objective function) or -1 for
+                                                       *   unlimited */
+};
 
 /** Section in OPB File */
 enum OpbExpType
@@ -173,6 +180,7 @@ struct OpbInput
    int                   linenumber;
    int                   linepos;
    int                   linebufsize;
+   int                   intsize;
    SCIP_OBJSENSE         objsense;
    SCIP_Bool             eof;
    SCIP_Bool             haserror;
@@ -574,7 +582,7 @@ SCIP_Bool isValue(
    assert(opbinput != NULL);
    assert(value != NULL);
 
-   if( strcasecmp(opbinput->token, "INFINITY") == 0 || strcasecmp(opbinput->token, "INF") == 0 )
+   if( SCIPstrcasecmp(opbinput->token, "INFINITY") == 0 || SCIPstrcasecmp(opbinput->token, "INF") == 0 )
    {
       *value = SCIPinfinity(scip);
       return TRUE;
@@ -682,6 +690,10 @@ SCIP_RETCODE createVariable(
 
    SCIP_CALL( SCIPcreateVar(scip, &newvar, name, 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY,
          initial, removable, NULL, NULL, NULL, NULL, NULL) );
+   if( SCIPisExact(scip) )
+   {
+      SCIP_CALL( SCIPaddVarExactData(scip, newvar, NULL, NULL, NULL) );
+   }
    SCIP_CALL( SCIPaddVar(scip, newvar) );
    *var = newvar;
 
@@ -778,9 +790,11 @@ SCIP_RETCODE readCoefficients(
    SCIP_VAR***           linvars,            /**< pointer to store the array with linear variables (must be freed by caller) */
    SCIP_Real**           lincoefs,           /**< pointer to store the array with linear coefficients (must be freed by caller) */
    int*const             nlincoefs,          /**< pointer to store the number of linear coefficients */
+   int*                  lincoefssize,       /**< pointer to store the size of linvars/lincoefs arrays */
    SCIP_VAR****          terms,              /**< pointer to store the array with nonlinear variables (must be freed by caller) */
    SCIP_Real**           termcoefs,          /**< pointer to store the array with nonlinear coefficients (must be freed by caller) */
    int**                 ntermvars,          /**< pointer to store the number of nonlinear variables in the terms (must be freed by caller) */
+   int*                  termcoefssize,      /**< pointer to store the size of terms/termcoefs */
    int*const             ntermcoefs,         /**< pointer to store the number of nonlinear coefficients */
    SCIP_Bool*const       newsection,         /**< pointer to store whether a new section was encountered */
    SCIP_Bool*const       isNonlinear,        /**< pointer to store if we have a nonlinear constraint */
@@ -796,8 +810,6 @@ SCIP_RETCODE readCoefficients(
    SCIP_Bool haveweightend;
    SCIP_Real coef;
    int coefsign;
-   int lincoefssize;
-   int termcoefssize;
    int tmpvarssize;
    int ntmpcoefs;
    int ntmpvars;
@@ -806,18 +818,22 @@ SCIP_RETCODE readCoefficients(
    assert(name != NULL);
    assert(linvars != NULL);
    assert(lincoefs != NULL);
+   assert(lincoefssize != NULL);
    assert(nlincoefs != NULL);
    assert(terms != NULL);
    assert(termcoefs != NULL);
    assert(ntermvars != NULL);
+   assert(termcoefssize != NULL);
    assert(ntermcoefs != NULL);
    assert(newsection != NULL);
 
    *linvars = NULL;
    *lincoefs = NULL;
+   *lincoefssize = 0;
    *terms = NULL;
    *termcoefs = NULL;
    *ntermvars = NULL;
+   *termcoefssize = 0;
    *name = '\0';
    *nlincoefs = 0;
    *ntermcoefs = 0;
@@ -839,7 +855,7 @@ SCIP_RETCODE readCoefficients(
          if( strcmp(opbinput->token, ":") == 0 )
          {
             /* the second token was a colon ':' the first token is a constraint name */
-	    (void)SCIPmemccpy(name, opbinput->tokenbuf, '\0', SCIP_MAXSTRLEN);
+            (void)SCIPmemccpy(name, opbinput->tokenbuf, '\0', SCIP_MAXSTRLEN);
 
             name[SCIP_MAXSTRLEN-1] = '\0';
             SCIPdebugMsg(scip, "(line %d) read constraint name: '%s'\n", opbinput->linenumber, name);
@@ -873,14 +889,15 @@ SCIP_RETCODE readCoefficients(
    }
 
    /* initialize buffers for storing the coefficients */
-   lincoefssize = OPB_INIT_COEFSSIZE;
-   termcoefssize = OPB_INIT_COEFSSIZE;
+   *lincoefssize = OPB_INIT_COEFSSIZE;
+   *termcoefssize = OPB_INIT_COEFSSIZE;
    tmpvarssize = OPB_INIT_COEFSSIZE;
-   SCIP_CALL( SCIPallocBufferArray(scip, linvars, lincoefssize) );
-   SCIP_CALL( SCIPallocBufferArray(scip, lincoefs, lincoefssize) );
-   SCIP_CALL( SCIPallocBufferArray(scip, terms, termcoefssize) );
-   SCIP_CALL( SCIPallocBufferArray(scip, termcoefs, termcoefssize) );
-   SCIP_CALL( SCIPallocBufferArray(scip, ntermvars, termcoefssize) );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, linvars, *lincoefssize) );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, lincoefs, *lincoefssize) );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, terms, *termcoefssize) );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, termcoefs, *termcoefssize) );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, ntermvars, *termcoefssize) );
+
    SCIP_CALL( SCIPallocBufferArray(scip, &tmpvars, tmpvarssize) );
    SCIP_CALL( SCIPallocBufferArray(scip, &tmpcoefs, tmpvarssize) );
 
@@ -893,6 +910,7 @@ SCIP_RETCODE readCoefficients(
    haveweightend = FALSE;
    ntmpcoefs = 0;
    ntmpvars = 0;
+
    while( getNextToken(scip, opbinput) && !hasError(opbinput) )
    {
       if( isEndLine(opbinput) )
@@ -1008,19 +1026,22 @@ SCIP_RETCODE readCoefficients(
 #endif
          if( !SCIPisZero(scip, coef) )
          {
-            assert(*ntermcoefs <= termcoefssize);
+            assert(*ntermcoefs <= *termcoefssize);
             /* resize the terms, ntermvars, and termcoefs array if needed */
-            if( *ntermcoefs == termcoefssize )
+            if( *ntermcoefs >= *termcoefssize )
             {
-               termcoefssize = SCIPcalcMemGrowSize(scip, termcoefssize + 1);
-               SCIP_CALL( SCIPreallocBufferArray(scip, terms, termcoefssize) );
-               SCIP_CALL( SCIPreallocBufferArray(scip, termcoefs, termcoefssize) );
-               SCIP_CALL( SCIPreallocBufferArray(scip, ntermvars, termcoefssize) );
+               int newsize;
+
+               newsize = SCIPcalcMemGrowSize(scip, *ntermcoefs + 1);
+               SCIP_CALL( SCIPreallocBlockMemoryArray(scip, terms, *termcoefssize, newsize) );
+               SCIP_CALL( SCIPreallocBlockMemoryArray(scip, termcoefs, *termcoefssize, newsize) );
+               SCIP_CALL( SCIPreallocBlockMemoryArray(scip, ntermvars, *termcoefssize, newsize) );
+               *termcoefssize = newsize;
             }
-            assert(*ntermcoefs < termcoefssize);
+            assert(*ntermcoefs < *termcoefssize);
 
             /* get memory for the last term */
-            SCIP_CALL( SCIPallocBufferArray(scip, &((*terms)[*ntermcoefs]), ntmpvars) ); /*lint !e866 */
+            SCIP_CALL( SCIPallocBlockMemoryArray(scip, &((*terms)[*ntermcoefs]), ntmpvars) ); /*lint !e866 */
 
             /* set the number of variable in this term */
             (*ntermvars)[*ntermcoefs] = ntmpvars;
@@ -1056,15 +1077,18 @@ SCIP_RETCODE readCoefficients(
          SCIPdebugMsg(scip, "(line %d) found linear term: %+g<%s>\n", opbinput->linenumber, coefsign * coef, SCIPvarGetName(tmpvars[0]));
          if( !SCIPisZero(scip, coef) )
          {
-            assert(*nlincoefs <= lincoefssize);
+            assert(*nlincoefs <= *lincoefssize);
             /* resize the vars and coefs array if needed */
-            if( *nlincoefs >= lincoefssize )
+            if( *nlincoefs >= *lincoefssize )
             {
-               lincoefssize = SCIPcalcMemGrowSize(scip, lincoefssize + 1);
-               SCIP_CALL( SCIPreallocBufferArray(scip, linvars, lincoefssize) );
-               SCIP_CALL( SCIPreallocBufferArray(scip, lincoefs, lincoefssize) );
+               int newsize;
+
+               newsize = SCIPcalcMemGrowSize(scip, *nlincoefs + 1);
+               SCIP_CALL( SCIPreallocBlockMemoryArray(scip, linvars, *lincoefssize, newsize) );
+               SCIP_CALL( SCIPreallocBlockMemoryArray(scip, lincoefs, *lincoefssize, newsize) );
+               *lincoefssize = newsize;
             }
-            assert(*nlincoefs < lincoefssize);
+            assert(*nlincoefs < *lincoefssize);
 
             /* add coefficient */
             (*linvars)[*nlincoefs] = tmpvars[0];
@@ -1127,6 +1151,7 @@ SCIP_RETCODE setObjective(
    SCIP*const            scip,               /**< SCIP data structure */
    OPBINPUT*const        opbinput,           /**< OPB reading data */
    const char*           sense,              /**< objective sense */
+   SCIP_Real const       scale,              /**< objective scale */
    SCIP_VAR**const       linvars,            /**< array of linear variables */
    SCIP_Real*const       coefs,              /**< array of objective values for linear variables */
    int const             ncoefs,             /**< number of coefficients for linear part */
@@ -1145,22 +1170,55 @@ SCIP_RETCODE setObjective(
    if( !hasError(opbinput) )
    {
       SCIP_VAR* var;
-      int v;
       char name[SCIP_MAXSTRLEN];
+      int v;
+
+#ifndef NDEBUG
+      /* check intsize validity for small int instances */
+      if( opbinput->intsize >= 0 && opbinput->intsize <= CHAR_BIT * (int)sizeof(unsigned long long) )
+      {
+         SCIP_Real summand = SCIPgetOrigObjoffset(scip);
+         summand = SCIPceil(scip, ABS(summand));
+         assert(summand <= (SCIP_Real)ULLONG_MAX);
+         unsigned long long presum;
+         unsigned long long intsum = (unsigned long long)summand;
+
+         for( v = 0; v < ncoefs; ++v )
+         {
+            summand = scale * coefs[v];
+            summand = SCIPceil(scip, ABS(summand));
+            assert(summand <= (SCIP_Real)ULLONG_MAX);
+            presum = intsum;
+            intsum += (unsigned long long)summand;
+            assert(intsum > presum);
+         }
+
+         for( v = 0; v < ntermcoefs; ++v )
+         {
+            summand = scale * termcoefs[v];
+            summand = SCIPceil(scip, ABS(summand));
+            assert(summand <= (SCIP_Real)ULLONG_MAX);
+            presum = intsum;
+            intsum += (unsigned long long)summand;
+            assert(intsum > presum);
+         }
+
+         intsum >>= opbinput->intsize;
+         assert(intsum == 0);
+      }
+#endif
 
       if( strcmp(sense, "max" ) == 0 )
          opbinput->objsense = SCIP_OBJSENSE_MAXIMIZE;
 
-      /* @todo: what todo with non-linear objectives, maybe create the necessary and-constraints and add the arising linear
-       * objective (with and-resultants) or add a integer variable to this constraint and put only this variable in the
-       * objective, for this we need to expand the pseudo-boolean constraints to handle integer variables
-       *
-       * integer variant is not implemented
-       */
+      /* handle non-linear terms by and-constraints */
       if( ntermcoefs > 0 )
       {
-#if (LINEAROBJECTIVE == TRUE)
-         /* all non-linear parts are created as and-constraints, even if the same non-linear part was already part of the objective function */
+         if( SCIPisExact(scip) )
+         {
+            SCIPerrorMessage("Non-linear objectives are not supported in exact solving mode.\n");
+            return SCIP_READERROR;
+         }
 
          SCIP_VAR** vars;
          int nvars;
@@ -1178,16 +1236,11 @@ SCIP_RETCODE setObjective(
             assert(vars != NULL);
             assert(nvars > 1);
 
+            /* @todo: reuse equivalent terms */
             /* create auxiliary variable */
             (void)SCIPsnprintf(name, SCIP_MAXSTRLEN, ARTIFICIALVARNAMEPREFIX"obj_%d", t);
-            SCIP_CALL( SCIPcreateVar(scip, &var, name, 0.0, 1.0, termcoefs[t], SCIP_VARTYPE_BINARY,
-                  TRUE, TRUE, NULL, NULL, NULL, NULL, NULL) );
-
-            /* @todo: check if it is better to change the branching priority for the artificial variables */
-#if 1
-            /* change branching priority of artificial variable to -1 */
-            SCIP_CALL( SCIPchgVarBranchPriority(scip, var, -1) );
-#endif
+            SCIP_CALL( SCIPcreateVarImpl(scip, &var, name, 0.0, 1.0, scale * termcoefs[t],
+                  SCIP_VARTYPE_CONTINUOUS, SCIP_IMPLINTTYPE_STRONG, TRUE, TRUE, NULL, NULL, NULL, NULL, NULL) );
 
             /* add auxiliary variable to the problem */
             SCIP_CALL( SCIPaddVar(scip, var) );
@@ -1221,90 +1274,6 @@ SCIP_RETCODE setObjective(
 
             SCIP_CALL( SCIPreleaseVar(scip, &var) );
          }
-#else    /* now the integer variant */
-         SCIP_CONS* pseudocons;
-         SCIP_Real lb;
-         SCIP_Real ub;
-
-         lb = 0.0;
-         ub = 0.0;
-
-         /* add all non linear coefficients up */
-         for( v = 0; v < ntermcoefs; ++v )
-         {
-            if( termcoefs[v] < 0 )
-               lb += termcoefs[v];
-            else
-               ub += termcoefs[v];
-         }
-         /* add all linear coefficients up */
-         for( v = 0; v < ncoefs; ++v )
-         {
-            if( coefs[v] < 0 )
-               lb += coefs[v];
-            else
-               ub += coefs[v];
-         }
-         assert(lb < ub);
-
-         /* create auxiliary variable */
-         (void)SCIPsnprintf(name, SCIP_MAXSTRLEN, "artificial_int_obj");
-         SCIP_CALL( SCIPcreateVar(scip, &var, name, lb, ub, 1.0, SCIP_VARTYPE_INTEGER,
-               TRUE, TRUE, NULL, NULL, NULL, NULL, NULL) );
-
-         /* @todo: check if it is better to change the branching priority for the artificial variables */
-#if 1
-         /* change branching priority of artificial variable to -1 */
-         SCIP_CALL( SCIPchgVarBranchPriority(scip, var, -1) );
-#endif
-         /* add auxiliary variable to the problem */
-         SCIP_CALL( SCIPaddVar(scip, var) );
-
-#ifdef WITH_DEBUG_SOLUTION
-         if( SCIPdebugIsMainscip(scip) )
-         {
-            SCIP_Real artval = 0.0;
-            SCIP_Real val;
-
-            for( t = 0; t < ntermcoefs; ++t )
-            {
-               vars = terms[t];
-               nvars = ntermvars[t];
-               assert(vars != NULL);
-               assert(nvars > 1);
-
-               for( v = nvars - 1; v >= 0; --v )
-               {
-                  SCIP_CALL( SCIPdebugGetSolVal(scip, vars[v], &val) );
-                  assert(SCIPisFeasZero(scip, val) || SCIPisFeasEQ(scip, val, 1.0));
-
-                  if( val < 0.5 )
-                     break;
-               }
-
-               artval += (((val < 0.5) ? 0.0 : 1.0) * termcoefs[t]);
-            }
-            assert(SCIPisFeasLE(scip, lb, artval) && SCIPisFeasGE(scip, ub, artval));
-
-            SCIP_CALL( SCIPdebugAddSolVal(scip, var, artval) );
-         }
-#endif
-
-         /* create artificial objection function constraint containing the artificial integer variable */
-         (void)SCIPsnprintf(name, SCIP_MAXSTRLEN, "artificial_obj_cons");
-         SCIP_CALL( SCIPcreateConsPseudoboolean(scip, &pseudocons, name, linvars, ncoefs, coefs, terms, ntermcoefs,
-               ntermvars, termcoefs, NULL, 0.0, FALSE, var, 0.0, 0.0,
-               TRUE, TRUE, TRUE, TRUE, TRUE,
-               FALSE, FALSE, FALSE, FALSE, FALSE) );
-
-         SCIP_CALL( SCIPaddCons(scip, pseudocons) );
-         SCIPdebugPrintCons(scip, pseudocons, NULL);
-         SCIP_CALL( SCIPreleaseCons(scip, &pseudocons) );
-
-         SCIP_CALL( SCIPreleaseVar(scip, &var) );
-
-         return SCIP_OKAY;
-#endif
       }
       /* set the objective values */
       for( v = 0; v < ncoefs; ++v )
@@ -1312,17 +1281,50 @@ SCIP_RETCODE setObjective(
          assert(linvars != NULL); /* for lint */
          assert(coefs != NULL);
 
-         if( SCIPvarIsNegated(linvars[v]) )
-	 {
-	    SCIP_VAR* negvar = SCIPvarGetNegationVar(linvars[v]);
+         if( SCIPisExact(scip) )
+         {
+            SCIP_RETCODE retcode = SCIP_OKAY;
+            SCIP_RATIONAL* obj;
 
-	    SCIP_CALL( SCIPaddOrigObjoffset(scip, coefs[v]) );
-	    SCIP_CALL( SCIPchgVarObj(scip, negvar, SCIPvarGetObj(negvar) - coefs[v]) );
-	 }
-	 else
-	 {
-	    SCIP_CALL( SCIPchgVarObj(scip, linvars[v], SCIPvarGetObj(linvars[v]) + coefs[v]) );
-	 }
+            SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &obj) );
+
+            if( SCIPvarIsNegated(linvars[v]) )
+            {
+               SCIP_VAR* negvar = SCIPvarGetNegationVar(linvars[v]);
+
+               SCIPrationalSetReal(obj, coefs[v]);
+               SCIP_CALL_TERMINATE( retcode, SCIPaddOrigObjoffsetExact(scip, obj), TERMINATE );
+
+               SCIPrationalMultReal(obj, obj, -scale);
+               SCIPrationalAdd(obj, obj, SCIPvarGetObjExact(negvar));
+               SCIP_CALL_TERMINATE( retcode, SCIPchgVarObjExact(scip, negvar, obj), TERMINATE );
+            }
+            else
+            {
+               SCIPrationalSetReal(obj, coefs[v]);
+               SCIPrationalMultReal(obj, obj, scale);
+               SCIPrationalAdd(obj, obj, SCIPvarGetObjExact(linvars[v]));
+               SCIP_CALL_TERMINATE( retcode, SCIPchgVarObjExact(scip, linvars[v], obj), TERMINATE );
+            }
+
+         TERMINATE:
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &obj);
+            SCIP_CALL( retcode );
+         }
+         else
+         {
+            if( SCIPvarIsNegated(linvars[v]) )
+            {
+               SCIP_VAR* negvar = SCIPvarGetNegationVar(linvars[v]);
+
+               SCIP_CALL( SCIPaddOrigObjoffset(scip, coefs[v]) );
+               SCIP_CALL( SCIPaddVarObj(scip, negvar, -scale * coefs[v]) );
+            }
+            else
+            {
+               SCIP_CALL( SCIPaddVarObj(scip, linvars[v], scale * coefs[v]) );
+            }
+         }
       }
    }
 
@@ -1334,6 +1336,7 @@ static
 SCIP_RETCODE readConstraints(
    SCIP*                 scip,               /**< SCIP data structure */
    OPBINPUT*             opbinput,           /**< OPB reading data */
+   SCIP_Real             objscale,           /**< objective scale */
    int*                  nNonlinearConss     /**< pointer to store number of nonlinear constraints */
    )
 {
@@ -1341,10 +1344,12 @@ SCIP_RETCODE readConstraints(
    SCIP_CONS* cons;
    SCIP_VAR** linvars;
    SCIP_Real* lincoefs;
+   int lincoefssize;
    int nlincoefs;
    SCIP_VAR*** terms;
    SCIP_Real* termcoefs;
    int* ntermvars;
+   int termcoefssize;
    int ntermcoefs;
    OPBSENSE sense;
    SCIP_RETCODE retcode;
@@ -1380,7 +1385,8 @@ SCIP_RETCODE readConstraints(
    retcode = SCIP_OKAY;
 
    /* read the objective coefficients */
-   SCIP_CALL( readCoefficients(scip, opbinput, name, &linvars, &lincoefs, &nlincoefs, &terms, &termcoefs, &ntermvars, &ntermcoefs, &newsection, &isNonlinear, &issoftcons, &weight) );
+   SCIP_CALL( readCoefficients(scip, opbinput, name, &linvars, &lincoefs, &nlincoefs, &lincoefssize, &terms, &termcoefs, &ntermvars, &termcoefssize,
+         &ntermcoefs, &newsection, &isNonlinear, &issoftcons, &weight) );
 
    if( hasError(opbinput) || opbinput->eof )
       goto TERMINATE;
@@ -1395,7 +1401,7 @@ SCIP_RETCODE readConstraints(
          }
 
          /* set objective function  */
-         SCIP_CALL( setObjective(scip, opbinput, name, linvars, lincoefs, nlincoefs, terms, termcoefs, ntermvars, ntermcoefs) );
+         SCIP_CALL_TERMINATE( retcode, setObjective(scip, opbinput, name, objscale, linvars, lincoefs, nlincoefs, terms, termcoefs, ntermvars, ntermcoefs), TERMINATE );
       }
       else if( strcmp(name, "soft") == 0 )
       {
@@ -1475,8 +1481,41 @@ SCIP_RETCODE readConstraints(
    case OPB_SENSE_NOTHING:
    default:
       SCIPerrorMessage("invalid constraint sense <%d>\n", sense);
-      return SCIP_INVALIDDATA;
+      retcode = SCIP_INVALIDDATA;
+      goto TERMINATE;
    }
+
+#ifndef NDEBUG
+   /* check intsize validity for small int instances */
+   if( opbinput->intsize >= 0 && opbinput->intsize <= CHAR_BIT * (int)sizeof(unsigned long long) )
+   {
+      SCIP_Real summand = SCIPceil(scip, ABS(sidevalue));
+      assert(summand <= (SCIP_Real)ULLONG_MAX);
+      unsigned long long presum;
+      unsigned long long intsum = (unsigned long long)summand;
+
+      for( t = 0; t < nlincoefs; ++t )
+      {
+         summand = SCIPceil(scip, ABS(lincoefs[t]));
+         assert(summand <= (SCIP_Real)ULLONG_MAX);
+         presum = intsum;
+         intsum += (unsigned long long)summand;
+         assert(intsum > presum);
+      }
+
+      for( t = 0; t < ntermcoefs; ++t )
+      {
+         summand = SCIPceil(scip, ABS(termcoefs[t]));
+         assert(summand <= (SCIP_Real)ULLONG_MAX);
+         presum = intsum;
+         intsum += (unsigned long long)summand;
+         assert(intsum > presum);
+      }
+
+      intsum >>= opbinput->intsize;
+      assert(intsum == 0);
+   }
+#endif
 
    /* create and add the linear constraint */
    SCIP_CALL( SCIPgetBoolParam(scip, "reading/initialconss", &initialconss) );
@@ -1501,13 +1540,19 @@ SCIP_RETCODE readConstraints(
       SCIP_CALL( createVariable(scip, &indvar, indname) );
 
       assert(!SCIPisInfinity(scip, -weight));
-      SCIP_CALL( SCIPchgVarObj(scip, indvar, weight) );
+      SCIP_CALL( SCIPchgVarObj(scip, indvar, objscale * weight) );
    }
    else
       indvar = NULL;
 
    if( ntermcoefs > 0 || issoftcons )
    {
+      if( SCIPisExact(scip) )
+      {
+         SCIPerrorMessage("Non-linear constraints are not supported in exact solving mode.\n");
+         retcode = SCIP_READERROR;
+         goto TERMINATE;
+      }
 #if GENCONSNAMES == TRUE
       (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "pseudoboolean%d", opbinput->consnumber);
       ++(opbinput->consnumber);
@@ -1515,8 +1560,8 @@ SCIP_RETCODE readConstraints(
       (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "pseudoboolean");
 #endif
       retcode = SCIPcreateConsPseudoboolean(scip, &cons, name, linvars, nlincoefs, lincoefs, terms, ntermcoefs,
-            ntermvars, termcoefs, indvar, weight, issoftcons, NULL, lhs, rhs,
-            initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, FALSE);
+         ntermvars, termcoefs, indvar, weight, issoftcons, lhs, rhs, initial, separate, enforce, check, propagate, /*lint !e644*/
+         local, modifiable, dynamic, removable, FALSE);
       if( retcode != SCIP_OKAY )
          goto TERMINATE;
    }
@@ -1528,8 +1573,31 @@ SCIP_RETCODE readConstraints(
 #else
       (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "linear");
 #endif
-      retcode = SCIPcreateConsLinear(scip, &cons, name, nlincoefs, linvars, lincoefs, lhs, rhs,
+      if( !SCIPisExact(scip) )
+      {
+         retcode = SCIPcreateConsLinear(scip, &cons, name, nlincoefs, linvars, lincoefs, lhs, rhs, /*lint !e644*/
             initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, FALSE);
+      }
+      else
+      {
+         SCIP_RATIONAL** lincoefsrat;
+         SCIP_RATIONAL* lhsrat;
+         SCIP_RATIONAL* rhsrat;
+
+         SCIP_CALL( SCIPrationalCreateBufferArray(SCIPbuffer(scip), &lincoefsrat, nlincoefs) );
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &lhsrat) );
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &rhsrat) );
+         SCIPrationalSetReal(lhsrat, lhs); /*lint !e644*/
+         SCIPrationalSetReal(rhsrat, rhs); /*lint !e644*/
+         for( int i = 0; i < nlincoefs; ++i )
+            SCIPrationalSetReal(lincoefsrat[i], lincoefs[i]);
+         retcode = SCIPcreateConsExactLinear(scip, &cons, name, nlincoefs, linvars, lincoefsrat, lhsrat, rhsrat,
+            initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, FALSE);
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &rhsrat);
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &lhsrat);
+         SCIPrationalFreeBufferArray(SCIPbuffer(scip), &lincoefsrat, nlincoefs);
+      }
+
       if( retcode != SCIP_OKAY )
          goto TERMINATE;
    }
@@ -1548,107 +1616,134 @@ SCIP_RETCODE readConstraints(
    for( t = ntermcoefs - 1; t >= 0; --t )
    {
       assert(terms != NULL);  /* for lint */
-      SCIPfreeBufferArrayNull(scip, &(terms[t]));
+      SCIPfreeBlockMemoryArray(scip, &(terms[t]), ntermvars[t]);
    }
 
-   SCIPfreeBufferArrayNull(scip, &ntermvars);
-   SCIPfreeBufferArrayNull(scip, &termcoefs);
-   SCIPfreeBufferArrayNull(scip, &terms);
-   SCIPfreeBufferArrayNull(scip, &lincoefs);
-   SCIPfreeBufferArrayNull(scip, &linvars);
+   SCIPfreeBlockMemoryArrayNull(scip, &ntermvars, termcoefssize);
+   SCIPfreeBlockMemoryArrayNull(scip, &termcoefs, termcoefssize);
+   SCIPfreeBlockMemoryArrayNull(scip, &terms, termcoefssize);
+   SCIPfreeBlockMemoryArrayNull(scip, &lincoefs, lincoefssize);
+   SCIPfreeBlockMemoryArrayNull(scip, &linvars, lincoefssize);
 
    SCIP_CALL( retcode );
 
    return SCIP_OKAY;
 }
 
-/** tries to read the first comment line which usually contains information about the max size of "and" products */
+/** read the first comment line which usually contains information about (1) the max size of "and" products and (2) the
+ *  "intsize" which represents the number of bits required to represent the sum of the absolute values of all integers
+ *  that appear in any constraint or the objective */
 static
-SCIP_RETCODE getMaxAndConsDim(
+SCIP_RETCODE getCommentLineData(
    SCIP*                 scip,               /**< SCIP data structure */
    OPBINPUT*             opbinput,           /**< OPB reading data */
+   SCIP_Real*            objscale,           /**< pointer to store objective scale */
    SCIP_Real*            objoffset           /**< pointer to store objective offset */
    )
 {
-   SCIP_Bool stop;
-   char* commentstart;
-   char* nproducts;
-   char* str;
-   int i;
-
    assert(scip != NULL);
    assert(opbinput != NULL);
    assert(objoffset != NULL);
 
-   stop = FALSE;
-   commentstart = NULL;
-   nproducts = NULL;
-
+   *objscale = 1.0;
    *objoffset = 0.0;
+   opbinput->linebuf[opbinput->linebufsize - 2] = '\0';
+   opbinput->intsize = -1;
 
-   do
+   while( SCIPfgets(opbinput->linebuf, opbinput->linebufsize, opbinput->file) != NULL )
    {
-      if( SCIPfgets(opbinput->linebuf, opbinput->linebufsize, opbinput->file) == NULL )
+      char* commentstart;
+      char* str;
+
+      /* if line is too long for our buffer reallocate buffer */
+      while( opbinput->linebuf[opbinput->linebufsize - 2] != '\0' )
       {
-         assert( SCIPfeof(opbinput->file) );
-         break;
+         int newsize;
+
+         newsize = SCIPcalcMemGrowSize(scip, opbinput->linebufsize + 1);
+         SCIP_CALL_ABORT( SCIPreallocBlockMemoryArray(scip, &opbinput->linebuf, opbinput->linebufsize, newsize) );
+
+         opbinput->linebuf[newsize-2] = '\0';
+         if ( SCIPfgets(opbinput->linebuf + opbinput->linebufsize - 1, newsize - opbinput->linebufsize + 1, opbinput->file) == NULL )
+            return SCIP_READERROR;
+         opbinput->linebufsize = newsize;
       }
+      opbinput->linebuf[opbinput->linebufsize - 1] = '\0'; /* we want to use lookahead of one char -> we need two \0 at the end */
 
-      /* read characters after comment symbol */
-      for( i = 0; commentchars[i] != '\0'; ++i )
+      /* locate comment character */
+      commentstart = strpbrk(opbinput->linebuf, commentchars);
+
+      /* no comment line */
+      if( commentstart == NULL )
+         break;
+
+#ifdef SCIP_DISABLED_CODE
+      /* search for "#product= xyz" in comment line, where xyz represents the number of and constraints */
+      str = strstr(opbinput->linebuf, "#product= ");
+      if( str != NULL )
       {
-         commentstart = strchr(opbinput->linebuf, commentchars[i]);
+         const char delimchars[] = " \t";
+         char* pos;
 
-         /* found a comment line */
-         if( commentstart != NULL )
+         str += strlen("#product= ");
+
+         pos = strtok(str, delimchars);
+
+         if( pos != NULL )
          {
-            /* search for "#product= xyz" in comment line, where xyz represents the number of and constraints */
-            nproducts = strstr(opbinput->linebuf, "#product= ");
-            if( nproducts != NULL )
+            SCIPdebugMsg(scip, "%d products supposed to be in file.\n", atoi(pos));
+         }
+
+         pos = strtok (NULL, delimchars);
+
+         if( pos != NULL && strcmp(pos, "sizeproduct=") == 0 )
+         {
+            pos = strtok (NULL, delimchars);
+            if( pos != NULL )
             {
-	       const char delimchars[] = " \t";
-               char* pos;
-
-               nproducts += strlen("#product= ");
-
-               pos = strtok(nproducts, delimchars);
-
-               if( pos != NULL )
-               {
-                  SCIPdebugMsg(scip, "%d products supposed to be in file.\n", atoi(pos));
-               }
-
-               pos = strtok (NULL, delimchars);
-
-               if( pos != NULL && strcmp(pos, "sizeproduct=") == 0 )
-               {
-                  pos = strtok (NULL, delimchars);
-                  if( pos != NULL )
-                  {
-                     SCIPdebugMsg(scip, "sizeproducts = %d\n", atoi(pos));
-                  }
-               }
-
-               stop = TRUE;
+               SCIPdebugMsg(scip, "sizeproducts = %d\n", atoi(pos));
             }
-
-            /* search for "Obj. offset      : <number>" in comment line */
-            str = strstr(opbinput->linebuf, "Obj. offset      : ");
-            if( str != NULL )
-            {
-               str += strlen("Obj. offset      : ");
-               *objoffset = atof(str);
-               break;
-            }
-
-            /* make sure that comment vanishes */
-            *commentstart = '\0';
-
-            break;
          }
       }
+#endif
+
+      /* search for "intsize= xyz" in comment line */
+      str = strstr(opbinput->linebuf, "intsize= ");
+      if( str != NULL )
+      {
+         const char delimchars[] = " \t";
+         char* pos;
+
+         str += strlen("intsize= ");
+
+         pos = strtok(str, delimchars);
+
+         if( pos != NULL )
+         {
+            opbinput->intsize = atoi(pos);
+            SCIPdebugMsg(scip, "number of bits required to represent sum of the absolute values of all integers appearing in a constraint or objective function = %d\n", opbinput->intsize);
+         }
+      }
+
+      /* search for "Obj. scale       : <number>" in comment line */
+      str = strstr(opbinput->linebuf, "Obj. scale       : ");
+      if( str != NULL )
+      {
+         str += strlen("Obj. scale       : ");
+         *objscale = atof(str);
+      }
+
+      /* search for "Obj. offset      : <number>" in comment line */
+      str = strstr(opbinput->linebuf, "Obj. offset      : ");
+      if( str != NULL )
+      {
+         str += strlen("Obj. offset      : ");
+         *objoffset = atof(str);
+      }
+
+      /* make sure that comment vanishes */
+      *commentstart = '\0';
    }
-   while(commentstart != NULL && !stop);
 
    return SCIP_OKAY;
 }
@@ -1657,15 +1752,20 @@ SCIP_RETCODE getMaxAndConsDim(
 static
 SCIP_RETCODE readOPBFile(
    SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_READER*          reader,             /**< the file reader itself */
    OPBINPUT*             opbinput,           /**< OPB reading data */
    const char*           filename            /**< name of the input file */
    )
 {
+   SCIP_READERDATA* readerdata = SCIPreaderGetData(reader);
+   SCIP_RETCODE retcode = SCIP_OKAY;
+   SCIP_Real objscale;
    SCIP_Real objoffset;
    int nNonlinearConss;
    int i;
 
    assert(scip != NULL);
+   assert(readerdata != NULL);
    assert(opbinput != NULL);
 
    /* open file */
@@ -1681,34 +1781,45 @@ SCIP_RETCODE readOPBFile(
     * "opbinput.andconss"
     */
 
-   /* tries to read the first comment line which usually contains information about the max size of "and" products */
-   SCIP_CALL( getMaxAndConsDim(scip, opbinput, &objoffset) );
+   /* read the first comment line which contains information about size of products and coefficients */
+   SCIP_CALL_TERMINATE( retcode, getCommentLineData(scip, opbinput, &objscale, &objoffset), TERMINATE2 );
+
+   if( readerdata->maxintsize >= 0 && opbinput->intsize > readerdata->maxintsize )
+   {
+      SCIPinfoMessage(scip, NULL, "Intsize %d exceeds %d maximum.\n", opbinput->intsize, readerdata->maxintsize);
+      retcode = SCIP_INVALIDDATA;
+      goto TERMINATE2;
+   }
 
    /* create problem */
-   SCIP_CALL( SCIPcreateProb(scip, filename, NULL, NULL, NULL, NULL, NULL, NULL, NULL) );
+   SCIP_CALL_TERMINATE( retcode, SCIPcreateProb(scip, filename, NULL, NULL, NULL, NULL, NULL, NULL, NULL), TERMINATE2 );
+
+   /* opb format supports only minimization; therefore, flip objective sense for negative objective scale */
+   if( objscale < 0.0 )
+      opbinput->objsense = (SCIP_OBJSENSE)(-1 * (int)(opbinput->objsense));
 
    if( ! SCIPisZero(scip, objoffset) )
    {
-      SCIP_CALL( SCIPaddOrigObjoffset(scip, objoffset) );
+      SCIP_CALL_TERMINATE( retcode, SCIPaddOrigObjoffset(scip, objscale * objoffset), TERMINATE2 );
    }
 
    nNonlinearConss = 0;
 
    while( !SCIPfeof( opbinput->file ) && !hasError(opbinput) )
    {
-      SCIP_CALL( readConstraints(scip, opbinput, &nNonlinearConss) );
+      SCIP_CALL_TERMINATE( retcode, readConstraints(scip, opbinput, objscale, &nNonlinearConss), TERMINATE2 );
    }
 
    /* if we read a wbo file we need to make sure that the top cost won't be exceeded */
    if( opbinput->wbo )
    {
-      SCIP_VAR** topcostvars;
-      SCIP_Real* topcosts;
       SCIP_VAR** vars;
+      SCIP_VAR** topcostvars;
+      SCIP_CONS* topcostcons;
+      SCIP_Real* topcosts;
+      SCIP_Real topcostrhs;
       int nvars;
       int ntopcostvars;
-      SCIP_Longint topcostrhs;
-      SCIP_CONS* topcostcons;
 
       nvars = SCIPgetNVars(scip);
       vars = SCIPgetVars(scip);
@@ -1719,32 +1830,57 @@ SCIP_RETCODE readOPBFile(
 
       ntopcostvars = 0;
       for( i = nvars - 1; i >= 0; --i )
+      {
          if( !SCIPisZero(scip, SCIPvarGetObj(vars[i])) )
          {
             topcostvars[ntopcostvars] = vars[i];
             topcosts[ntopcostvars] = SCIPvarGetObj(vars[i]);
             ++ntopcostvars;
          }
+      }
+      topcostrhs = SCIPceil(scip, opbinput->topcost - 1.0);
 
-      if( SCIPisIntegral(scip, opbinput->topcost) )
-         topcostrhs = (SCIP_Longint) SCIPfloor(scip, opbinput->topcost - 1);
+      if( !SCIPisExact(scip) )
+      {
+         SCIP_CALL_TERMINATE( retcode, SCIPcreateConsLinear(scip, &topcostcons, TOPCOSTCONSNAME, ntopcostvars, topcostvars, topcosts,
+               -SCIPinfinity(scip), topcostrhs, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE), TERMINATE1 );
+      }
       else
-         topcostrhs = (SCIP_Longint) SCIPfloor(scip, opbinput->topcost);
+      {
+         SCIP_RATIONAL** topcostsrat;
+         SCIP_RATIONAL* lhs;
+         SCIP_RATIONAL* rhs;
 
-      SCIP_CALL( SCIPcreateConsLinear(scip, &topcostcons, TOPCOSTCONSNAME, ntopcostvars, topcostvars, topcosts, -SCIPinfinity(scip),
-            (SCIP_Real) topcostrhs, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE) );
-      SCIP_CALL( SCIPaddCons(scip, topcostcons) );
+         SCIP_CALL( SCIPrationalCreateBufferArray(SCIPbuffer(scip), &topcostsrat, ntopcostvars) );
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &lhs) );
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &rhs) );
+         SCIPrationalSetNegInfinity(lhs);
+         SCIPrationalSetReal(rhs, topcostrhs);
+         for( int j = 0; j < ntopcostvars; ++j )
+            SCIPrationalSetReal(topcostsrat[j], topcosts[j]);
+         retcode = SCIPcreateConsExactLinear(scip, &topcostcons, TOPCOSTCONSNAME, ntopcostvars, topcostvars,
+            topcostsrat, lhs, rhs, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE);
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &rhs);
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &lhs);
+         SCIPrationalFreeBufferArray(SCIPbuffer(scip), &topcostsrat, ntopcostvars);
+         if( retcode != SCIP_OKAY )
+            goto TERMINATE1;
+      }
+
+      SCIP_CALL_TERMINATE( retcode, SCIPaddCons(scip, topcostcons), TERMINATE1 );
       SCIPdebugPrintCons(scip, topcostcons, NULL);
-      SCIP_CALL( SCIPreleaseCons(scip, &topcostcons) );
+      SCIP_CALL_TERMINATE( retcode, SCIPreleaseCons(scip, &topcostcons), TERMINATE1 );
 
+   TERMINATE1:
       SCIPfreeBufferArray(scip, &topcosts);
       SCIPfreeBufferArray(scip, &topcostvars);
    }
 
+ TERMINATE2:
    /* close file */
    SCIPfclose(opbinput->file);
 
-   return SCIP_OKAY;
+   return retcode;
 }
 
 
@@ -1816,14 +1952,15 @@ SCIP_RETCODE getBinVarsRepresentatives(
    return SCIP_OKAY;
 }
 
-/** transforms given variables, scalars, and constant to the corresponding active variables, scalars, and constant */
+/** transforms given variables, real scalars, and real constant to the corresponding active variables, real scalars, and real constant */
 static
 SCIP_RETCODE getActiveVariables(
    SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_VAR**            vars,               /**< vars array to get active variables for */
-   SCIP_Real*            scalars,            /**< scalars a_1, ..., a_n in linear sum a_1*x_1 + ... + a_n*x_n + c */
+   SCIP_VAR***           vars,               /**< vars array to get active variables for */
+   SCIP_Real**           scalars,            /**< real scalars a_1, ..., a_n in linear sum a_1*x_1 + ... + a_n*x_n + c */
    int*                  nvars,              /**< pointer to number of variables and values in vars and vals array */
-   SCIP_Real*            constant,           /**< pointer to constant c in linear sum a_1*x_1 + ... + a_n*x_n + c  */
+   int*                  varssize,           /**< pointer to size of variable array */
+   SCIP_Real*            constant,           /**< pointer to real constant c in linear sum a_1*x_1 + ... + a_n*x_n + c  */
    SCIP_Bool             transformed         /**< transformed constraint? */
    )
 {
@@ -1834,29 +1971,81 @@ SCIP_RETCODE getActiveVariables(
    assert(vars != NULL);
    assert(scalars != NULL);
    assert(nvars != NULL);
+   assert(varssize != NULL);
    assert(constant != NULL);
 
    if( transformed )
    {
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, *nvars, constant, &requiredsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *varssize, constant, &requiredsize) );
 
-      if( requiredsize > *nvars )
+      if( requiredsize > *varssize )
       {
-         SCIP_CALL( SCIPreallocBufferArray(scip, &vars, requiredsize) );
-         SCIP_CALL( SCIPreallocBufferArray(scip, &scalars, requiredsize) );
-
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, requiredsize, constant, &requiredsize, TRUE) );
-         assert( requiredsize <= *nvars );
+         SCIP_CALL( SCIPreallocBufferArray(scip, vars, requiredsize) );
+         SCIP_CALL( SCIPreallocBufferArray(scip, scalars, requiredsize) );
+         *varssize = requiredsize;
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *varssize, constant, &requiredsize) );
       }
+      assert(requiredsize == *nvars);
    }
    else
+   {
       for( v = 0; v < *nvars; ++v )
       {
-         SCIP_CALL( SCIPvarGetOrigvarSum(&vars[v], &scalars[v], constant) );
+         SCIP_CALL( SCIPvarGetOrigvarSum(*vars + v, *scalars + v, constant) );
 
-         if( vars[v] == NULL )
+         if( (*vars)[v] == NULL )
             return SCIP_INVALIDDATA;
       }
+   }
+
+   return SCIP_OKAY;
+}
+
+/** transforms given variables, exact scalars, and exact constant to the corresponding active variables, exact scalars, and exact constant */
+static
+SCIP_RETCODE getActiveVariablesExact(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_VAR***           vars,               /**< vars array to get active variables for */
+   SCIP_RATIONAL***      scalars,            /**< exact scalars a_1, ..., a_n in linear sum a_1*x_1 + ... + a_n*x_n + c */
+   int*                  nvars,              /**< pointer to number of variables and values in vars and vals array */
+   int*                  varssize,           /**< pointer to size of variable array */
+   SCIP_RATIONAL*        constant,           /**< pointer to exact constant c in linear sum a_1*x_1 + ... + a_n*x_n + c  */
+   SCIP_Bool             transformed         /**< transformed constraint? */
+   )
+{
+   int requiredsize;
+   int v;
+
+   assert(scip != NULL);
+   assert(vars != NULL);
+   assert(scalars != NULL);
+   assert(nvars != NULL);
+   assert(varssize != NULL);
+   assert(constant != NULL);
+
+   if( transformed )
+   {
+      SCIP_CALL( SCIPgetProbvarLinearSumExact(scip, *vars, *scalars, nvars, *varssize, constant, &requiredsize, TRUE) );
+
+      if( requiredsize > *varssize )
+      {
+         SCIP_CALL( SCIPreallocBufferArray(scip, vars, requiredsize) );
+         SCIP_CALL( SCIPrationalReallocBufferArray(SCIPbuffer(scip), scalars, *varssize, requiredsize) );
+         *varssize = requiredsize;
+         SCIP_CALL( SCIPgetProbvarLinearSumExact(scip, *vars, *scalars, nvars, *varssize, constant, &requiredsize, TRUE) );
+      }
+      assert(requiredsize == *nvars);
+   }
+   else
+   {
+      for( v = 0; v < *nvars; ++v )
+      {
+         SCIP_CALL( SCIPvarGetOrigvarSumExact(*vars + v, (*scalars)[v], constant) );
+
+         if( (*vars)[v] == NULL )
+            return SCIP_INVALIDDATA;
+      }
+   }
 
    return SCIP_OKAY;
 }
@@ -2043,8 +2232,8 @@ SCIP_RETCODE computeAndConstraintInfos(
 
                /* check same position with new variable, so we do not increase v */
             }
-	    else
-	       ++v;
+            else
+               ++v;
          }
       }
       SCIPfreeBufferArray(scip, &shouldnotbeinand);
@@ -2138,9 +2327,12 @@ SCIP_RETCODE writeOpbObjective(
    SCIP_VAR**const*const andvars,            /**< corresponding array of and-variables */
    int const*const       nandvars,           /**< array of numbers of corresponding and-variables */
    SCIP_OBJSENSE const   objsense,           /**< objective sense */
+   SCIP_Real const       objoffset,          /**< objective offset from bound shifting and fixing */
    SCIP_Real const       objscale,           /**< scalar applied to objective function; external objective value is
                                               *   extobj = objsense * objscale * (intobj + objoffset) */
-   SCIP_Real const       objoffset,          /**< objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*const   objoffsetexact,     /**< exact objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*const   objscaleexact,      /**< exact scalar applied to objective function; external objective value is
+                                              *   extobjexact = objsense * objscaleexact * (intobjexact + objoffsetexact) */
    char const*const      multisymbol,        /**< the multiplication symbol to use between coefficient and variable */
    SCIP_Bool const       existands,          /**< does some and-constraints exist? */
    SCIP_Bool const       transformed         /**< TRUE iff problem is the transformed problem */
@@ -2163,7 +2355,7 @@ SCIP_RETCODE writeOpbObjective(
    assert(multisymbol != NULL);
 
    mult = 1;
-   objective = FALSE;
+   objective = !SCIPisZero(scip, objoffset);
 
    clearBuffer(linebuffer, &linecnt);
 
@@ -2193,91 +2385,100 @@ SCIP_RETCODE writeOpbObjective(
           */
          SCIP_CONSHDLR* conshdlr;
          SCIP_CONS* topcostcons;
-         SCIP_Bool printed;
+         const char* conshdlrname;
+         int written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, "soft: ");
 
-         printed = FALSE;
          topcostcons = SCIPfindCons(scip, TOPCOSTCONSNAME);
 
          if( topcostcons != NULL )
          {
             conshdlr = SCIPconsGetHdlr(topcostcons);
             assert(conshdlr != NULL);
+            conshdlrname = SCIPconshdlrGetName(conshdlr);
+            assert(conshdlrname != NULL);
 
-            if( strcmp(SCIPconshdlrGetName(conshdlr), "linear") == 0 )
-               (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "soft: %g;\n", SCIPgetRhsLinear(scip, topcostcons));
-            else if( strcmp(SCIPconshdlrGetName(conshdlr), "knapsack") == 0 )
-               (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "soft: %" SCIP_LONGINT_FORMAT ";\n",
-                  SCIPgetCapacityKnapsack(scip, topcostcons));
-            else if( strcmp(SCIPconshdlrGetName(conshdlr), "setppc") == 0 )
-               (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "soft: 1;\n");
+            if( strcmp(conshdlrname, "linear") == 0 )
+            {
+               written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "%.15g",
+                     SCIPgetRhsLinear(scip, topcostcons));
+            }
+            else if( strcmp(conshdlrname, "knapsack") == 0 )
+            {
+               written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "%" SCIP_LONGINT_FORMAT,
+                     SCIPgetCapacityKnapsack(scip, topcostcons));
+            }
+            else if( strcmp(conshdlrname, "setppc") == 0 )
+            {
+               written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "1");
+            }
+            else if( strcmp(conshdlrname, "exactlinear") == 0 )
+            {
+               assert(SCIPisExact(scip));
+               written += SCIPrationalToString(SCIPgetRhsExactLinear(scip, topcostcons),
+                     buffer + written, OPB_MAX_LINELEN - written);
+            }
             else
             {
                SCIPABORT();
                return SCIP_INVALIDDATA; /*lint !e527 */
             }
-            appendBuffer(scip, file, linebuffer, &linecnt, buffer);
-            writeBuffer(scip, file, linebuffer, &linecnt);
-            printed = TRUE;
          }
          /* following works only in transformed stage */
          else
          {
+            SCIP_Bool topcostfound = FALSE;
+
             /* first try linear constraints */
-            conshdlr = SCIPfindConshdlr(scip, "linear");
-
-            if( conshdlr != NULL )
             {
-               SCIP_CONS** conss;
-               int nconss;
-               int c;
+               conshdlr = SCIPfindConshdlr(scip, "linear");
 
-               conss = SCIPconshdlrGetConss(conshdlr);
-               nconss = SCIPconshdlrGetNConss(conshdlr);
-
-               assert(conss != NULL || nconss == 0);
-
-               for( c = 0; c < nconss; ++c )
+               if( conshdlr != NULL )
                {
-                  SCIP_VAR** linvars;
-                  int nlinvars;
-                  int w;
-                  SCIP_Bool topcostfound;
-                  SCIP_CONS* cons;
+                  SCIP_CONS** conss;
+                  int nconss;
+                  int c;
 
-                  cons = conss[c]; /*lint !e613 */
-                  assert(cons != NULL);
+                  conss = SCIPconshdlrGetConss(conshdlr);
+                  nconss = SCIPconshdlrGetNConss(conshdlr);
+                  assert(conss != NULL || nconss == 0);
 
-                  linvars = SCIPgetVarsLinear(scip, cons);
-                  nlinvars = SCIPgetNVarsLinear(scip, cons);
-
-                  assert(linvars != NULL || nlinvars == 0);
-                  topcostfound = FALSE;
-
-                  for( w = 0; w < nlinvars; ++w )
+                  for( c = 0; c < nconss; ++c )
                   {
-                     if( strstr(SCIPvarGetName(linvars[w]), INDICATORVARNAME) != NULL ) /*lint !e613 */
-                        topcostfound = TRUE;
-                     else
+                     SCIP_VAR** consvars;
+                     int nconsvars;
+                     int w;
+
+                     topcostcons = conss[c]; /*lint !e613 */
+                     assert(topcostcons != NULL);
+
+                     consvars = SCIPgetVarsLinear(scip, topcostcons);
+                     nconsvars = SCIPgetNVarsLinear(scip, topcostcons);
+                     assert(consvars != NULL || nconsvars == 0);
+
+                     for( w = 0; w < nconsvars; ++w )
                      {
-                        assert(!topcostfound);
-                        topcostfound = FALSE;
+                        if( strstr(SCIPvarGetName(consvars[w]), INDICATORVARNAME) != NULL ) /*lint !e613 */
+                           topcostfound = TRUE;
+                        else
+                        {
+                           assert(!topcostfound);
+                           topcostfound = FALSE;
+                        }
                      }
-                  }
 
-                  if( topcostfound )
-                  {
-                     (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "soft: %g;\n", SCIPgetRhsLinear(scip, cons));
-                     appendBuffer(scip, file, linebuffer, &linecnt, buffer);
-                     writeBuffer(scip, file, linebuffer, &linecnt);
-                     printed = TRUE;
-                     break;
+                     if( topcostfound )
+                     {
+                        written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "%.15g",
+                              SCIPgetRhsLinear(scip, topcostcons));
+                        break;
+                     }
                   }
                }
             }
 
-            if( !printed )
+            /* second try knapsack constraints */
+            if( !topcostfound )
             {
-               /* second try knapsack constraints */
                conshdlr = SCIPfindConshdlr(scip, "knapsack");
 
                if( conshdlr != NULL )
@@ -2288,29 +2489,24 @@ SCIP_RETCODE writeOpbObjective(
 
                   conss = SCIPconshdlrGetConss(conshdlr);
                   nconss = SCIPconshdlrGetNConss(conshdlr);
-
                   assert(conss != NULL || nconss == 0);
 
                   for( c = 0; c < nconss; ++c )
                   {
-                     SCIP_VAR** topvars;
-                     int ntopvars;
+                     SCIP_VAR** consvars;
+                     int nconsvars;
                      int w;
-                     SCIP_Bool topcostfound;
-                     SCIP_CONS* cons;
 
-                     cons = conss[c]; /*lint !e613 */
-                     assert(cons != NULL);
+                     topcostcons = conss[c]; /*lint !e613 */
+                     assert(topcostcons != NULL);
 
-                     topvars = SCIPgetVarsKnapsack(scip, cons);
-                     ntopvars = SCIPgetNVarsKnapsack(scip, cons);
+                     consvars = SCIPgetVarsKnapsack(scip, topcostcons);
+                     nconsvars = SCIPgetNVarsKnapsack(scip, topcostcons);
+                     assert(consvars != NULL || nconsvars == 0);
 
-                     assert(topvars != NULL || ntopvars == 0);
-                     topcostfound = FALSE;
-
-                     for( w = 0; w < ntopvars; ++w )
+                     for( w = 0; w < nconsvars; ++w )
                      {
-                        if( strstr(SCIPvarGetName(topvars[w]), INDICATORVARNAME) != NULL ) /*lint !e613 */
+                        if( strstr(SCIPvarGetName(consvars[w]), INDICATORVARNAME) != NULL ) /*lint !e613 */
                            topcostfound = TRUE;
                         else
                         {
@@ -2321,20 +2517,17 @@ SCIP_RETCODE writeOpbObjective(
 
                      if( topcostfound )
                      {
-                        (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "soft: %" SCIP_LONGINT_FORMAT ";\n",
-                           SCIPgetCapacityKnapsack(scip, cons));
-                        appendBuffer(scip, file, linebuffer, &linecnt, buffer);
-                        writeBuffer(scip, file, linebuffer, &linecnt);
-                        printed = TRUE;
+                        written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "%" SCIP_LONGINT_FORMAT,
+                              SCIPgetCapacityKnapsack(scip, topcostcons));
                         break;
                      }
                   }
                }
             }
 
-            if( !printed )
+            /* third try setppc constraints */
+            if( !topcostfound )
             {
-               /* third try setppc constraints */
                conshdlr = SCIPfindConshdlr(scip, "setppc");
 
                if( conshdlr != NULL )
@@ -2345,29 +2538,24 @@ SCIP_RETCODE writeOpbObjective(
 
                   conss = SCIPconshdlrGetConss(conshdlr);
                   nconss = SCIPconshdlrGetNConss(conshdlr);
-
                   assert(conss != NULL || nconss == 0);
 
                   for( c = 0; c < nconss; ++c )
                   {
-                     SCIP_VAR** topvars;
-                     int ntopvars;
+                     SCIP_VAR** consvars;
+                     int nconsvars;
                      int w;
-                     SCIP_Bool topcostfound;
-                     SCIP_CONS* cons;
 
-                     cons = conss[c]; /*lint !e613 */
-                     assert(cons != NULL);
+                     topcostcons = conss[c]; /*lint !e613 */
+                     assert(topcostcons != NULL);
 
-                     topvars = SCIPgetVarsSetppc(scip, cons);
-                     ntopvars = SCIPgetNVarsSetppc(scip, cons);
+                     consvars = SCIPgetVarsSetppc(scip, topcostcons);
+                     nconsvars = SCIPgetNVarsSetppc(scip, topcostcons);
+                     assert(consvars != NULL || nconsvars == 0);
 
-                     assert(topvars != NULL || ntopvars == 0);
-                     topcostfound = FALSE;
-
-                     for( w = 0; w < ntopvars; ++w )
+                     for( w = 0; w < nconsvars; ++w )
                      {
-                        if( strstr(SCIPvarGetName(topvars[w]), INDICATORVARNAME) != NULL ) /*lint !e613 */
+                        if( strstr(SCIPvarGetName(consvars[w]), INDICATORVARNAME) != NULL ) /*lint !e613 */
                            topcostfound = TRUE;
                         else
                         {
@@ -2378,10 +2566,58 @@ SCIP_RETCODE writeOpbObjective(
 
                      if( topcostfound )
                      {
-                        (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "soft: 1;\n");
-                        appendBuffer(scip, file, linebuffer, &linecnt, buffer);
-                        writeBuffer(scip, file, linebuffer, &linecnt);
-                        printed = TRUE;
+                        written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "1");
+                        break;
+                     }
+                  }
+               }
+            }
+
+            /* try exactlinear constraints */
+            if( !topcostfound )
+            {
+               conshdlr = SCIPfindConshdlr(scip, "exactlinear");
+
+               if( conshdlr != NULL )
+               {
+                  assert(SCIPisExact(scip));
+
+                  SCIP_CONS** conss;
+                  int nconss;
+                  int c;
+
+                  conss = SCIPconshdlrGetConss(conshdlr);
+                  nconss = SCIPconshdlrGetNConss(conshdlr);
+                  assert(conss != NULL || nconss == 0);
+
+                  for( c = 0; c < nconss; ++c )
+                  {
+                     SCIP_VAR** consvars;
+                     int nconsvars;
+                     int w;
+
+                     topcostcons = conss[c]; /*lint !e613 */
+                     assert(topcostcons != NULL);
+
+                     consvars = SCIPgetVarsExactLinear(scip, topcostcons);
+                     nconsvars = SCIPgetNVarsExactLinear(scip, topcostcons);
+                     assert(consvars != NULL || nconsvars == 0);
+
+                     for( w = 0; w < nconsvars; ++w )
+                     {
+                        if( strstr(SCIPvarGetName(consvars[w]), INDICATORVARNAME) != NULL ) /*lint !e613 */
+                           topcostfound = TRUE;
+                        else
+                        {
+                           assert(!topcostfound);
+                           topcostfound = FALSE;
+                        }
+                     }
+
+                     if( topcostfound )
+                     {
+                        written += SCIPrationalToString(SCIPgetRhsExactLinear(scip, topcostcons),
+                              buffer + written, OPB_MAX_LINELEN - written);
                         break;
                      }
                   }
@@ -2389,18 +2625,22 @@ SCIP_RETCODE writeOpbObjective(
             }
          }
 
-         /* no topcost constraint found, so print empty topcost line, which means there is no upper bound on violated soft constraints */
-         if( !printed )
+         /* if no topcost constraint found, print empty topcost line, which means there is no upper bound */
+         written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, ";\n");
+         if( written >= OPB_MAX_LINELEN )
          {
-            (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "soft: ;\n");
-            appendBuffer(scip, file, linebuffer, &linecnt, buffer);
-            writeBuffer(scip, file, linebuffer, &linecnt);
+            SCIPerrorMessage("line bound reached\n");
+            return SCIP_INVALIDDATA;
          }
+         appendBuffer(scip, file, linebuffer, &linecnt, buffer);
+
+         writeBuffer(scip, file, linebuffer, &linecnt);
 
          return SCIP_OKAY;
       }
 
-      if( !SCIPisZero(scip, SCIPvarGetObj(var)) )
+      /**@todo determine exact multiplier */
+      if( !SCIPisExact(scip) && !SCIPisZero(scip, SCIPvarGetObj(var)) )
       {
          objective = TRUE;
          while( !SCIPisIntegral(scip, SCIPvarGetObj(var) * mult) )
@@ -2411,17 +2651,44 @@ SCIP_RETCODE writeOpbObjective(
       }
    }
 
+   /* there exists an objective function */
    if( objective )
    {
-      /* there exist a objective function*/
-      SCIPinfoMessage(scip, file, "*   Obj. scale       : %.15g\n", objscale * mult);
-      SCIPinfoMessage(scip, file, "*   Obj. offset      : %.15g\n", objoffset);
+      /* write exact objective */
+      if( SCIPisExact(scip) )
+      {
+         SCIP_RATIONAL* obj;
+
+         /* opb format supports only minimization; therefore, a maximization problem has to be converted */
+         if( (objsense == SCIP_OBJSENSE_MAXIMIZE) != (SCIPrationalIsNegative(objscaleexact)) )
+            mult *= -1;
+         assert(ABS(mult) == 1);
+
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &obj) );
+
+         SCIPrationalDivReal(obj, objscaleexact, (SCIP_Real)mult);
+         SCIPinfoMessage(scip, file, "*   Obj. scale       : ");
+         SCIPrationalMessage(SCIPgetMessagehdlr(scip), file, obj);
+         SCIPinfoMessage(scip, file, "\n");
+         SCIPrationalMultReal(obj, objoffsetexact, (SCIP_Real)mult);
+         SCIPinfoMessage(scip, file, "*   Obj. offset      : ");
+         SCIPrationalMessage(SCIPgetMessagehdlr(scip), file, obj);
+         SCIPinfoMessage(scip, file, "\n");
+
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &obj);
+      }
+      /* write real objective */
+      else
+      {
+         /* opb format supports only minimization; therefore, a maximization problem has to be converted */
+         if( (objsense == SCIP_OBJSENSE_MAXIMIZE) != (objscale < 0.0) )
+            mult *= -1;
+
+         SCIPinfoMessage(scip, file, "*   Obj. scale       : %.15g\n", objscale / mult);
+         SCIPinfoMessage(scip, file, "*   Obj. offset      : %.15g\n", objoffset * mult);
+      }
 
       clearBuffer(linebuffer, &linecnt);
-
-      /* opb format supports only minimization; therefore, a maximization problem has to be converted */
-      if( objsense == SCIP_OBJSENSE_MAXIMIZE )
-         mult *= -1;
 
       SCIPdebugMsg(scip, "print objective function multiplied with %" SCIP_LONGINT_FORMAT "\n", mult);
 
@@ -2437,7 +2704,7 @@ SCIP_RETCODE writeOpbObjective(
       }
 #endif
 
-      for( v = nvars - 1; v >= 0; --v )
+      for( v = 0; v < nvars; ++v )
       {
          SCIP_Bool negated;
          var = vars[v]; /*lint !e613 */
@@ -2491,45 +2758,51 @@ SCIP_RETCODE writeOpbObjective(
       }
 
       /* and objective function line ends with a ';' */
-      appendBuffer(scip, file, linebuffer, &linecnt, " ;\n");
+      appendBuffer(scip, file, linebuffer, &linecnt, ";\n");
       writeBuffer(scip, file, linebuffer, &linecnt);
    }
 
    return SCIP_OKAY;
 }
 
-/* print maybe non linear row in OPB format to file stream */
+/* print real non-linear row in OPB format to file stream */
 static
 SCIP_RETCODE printNLRow(
    SCIP*const            scip,               /**< SCIP data structure */
    FILE*const            file,               /**< output file (or NULL for standard output) */
-   char const*const      type,               /**< row type ("=" or ">=") */
+   const char*const      type,               /**< row type ("=" or ">=") */
    SCIP_VAR**const       vars,               /**< array of variables */
-   SCIP_Real const*const vals,               /**< array of values */
-   int const             nvars,              /**< number of variables */
-   SCIP_Real             lhs,                /**< left hand side */
-   SCIP_VAR** const      resvars,            /**< array of resultant variables */
-   int const             nresvars,           /**< number of resultant variables */
+   SCIP_Real*const       vals,               /**< array of real values */
+   int                   nvars,              /**< number of variables */
+   SCIP_Real             lhs,                /**< real left hand side */
+   SCIP_VAR**const       resvars,            /**< array of resultant variables */
+   int                   nresvars,           /**< number of resultant variables */
    SCIP_VAR**const*const andvars,            /**< corresponding array of and-variables */
-   int const*const       nandvars,           /**< array of numbers of corresponding and-variables */
-   SCIP_Longint          weight,             /**< if we found a soft constraint this is the weight, otherwise 0 */
-   SCIP_Longint*const    mult,               /**< multiplier for the coefficients */
-   char const*const      multisymbol         /**< the multiplication symbol to use between coefficient and variable */
+   const int*const       nandvars,           /**< array of numbers of corresponding and-variables */
+   SCIP_Longint          weight,             /**< if we found a soft constraint this is the integral weight, otherwise 0 */
+   SCIP_Longint*const    mult,               /**< integral multiplier for the coefficients */
+   const char*const      multisymbol         /**< the multiplication symbol to use between coefficient and variable */
    )
 {
    SCIP_VAR* var;
+   SCIP_Real val;
+   SCIP_Bool negated;
    char buffer[OPB_MAX_LINELEN];
    char linebuffer[OPB_MAX_LINELEN + 1];
-   int v;
-   int pos;
    int linecnt;
+   int pos;
+   int written;
+   int v;
 
    assert(scip != NULL);
    assert(strcmp(type, "=") == 0 || strcmp(type, ">=") == 0);
+   assert(vars != NULL);
+   assert(vals != NULL);
    assert(mult != NULL);
    assert(resvars != NULL);
-   assert(nresvars > 0);
-   assert(andvars != NULL && nandvars != NULL);
+   assert(nresvars >= 1);
+   assert(andvars != NULL);
+   assert(nandvars != NULL);
 
    clearBuffer(linebuffer, &linecnt);
 
@@ -2539,7 +2812,10 @@ SCIP_RETCODE printNLRow(
       while( !SCIPisIntegral(scip, vals[v] * (*mult)) )
       {
          if( ABS(*mult) > ABS(*mult * 10) )
+         {
+            SCIPerrorMessage("failed to scale fractional coefficients to integrality because the required multiplier is too large\n");
             return SCIP_INVALIDDATA;
+         }
          (*mult) *= 10;
       }
    }
@@ -2547,13 +2823,19 @@ SCIP_RETCODE printNLRow(
    while( !SCIPisIntegral(scip, lhs * (*mult)) )
    {
       if( ABS(*mult) > ABS(*mult * 10) )
+      {
+         SCIPerrorMessage("failed to scale fractional coefficients to integrality because the required multiplier is too large\n");
          return SCIP_INVALIDDATA;
+      }
       (*mult) *= 10;
    }
 
    /* print comment line if we have to multiply the coefficients to get integrals */
    if( ABS(*mult) != 1 )
-      SCIPinfoMessage(scip, file, "* the following constraint is multiplied by %" SCIP_LONGINT_FORMAT " to get integral coefficients\n", ABS(*mult) );
+   {
+      SCIPinfoMessage(scip, file, "* the following constraint is multiplied by %" SCIP_LONGINT_FORMAT " to get integral coefficients\n",
+            ABS(*mult));
+   }
 
 #ifndef NDEBUG
    /* check that these variables are sorted */
@@ -2561,69 +2843,94 @@ SCIP_RETCODE printNLRow(
       assert(SCIPvarGetIndex(resvars[v]) >= SCIPvarGetIndex(resvars[v - 1]));
 #endif
 
-   /* if we have a soft constraint print the weight*/
+   /* if we have a soft constraint print the weight */
    if( weight != 0 )
    {
-      (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "[%+" SCIP_LONGINT_FORMAT "] ", weight);
+      written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, "[%+" SCIP_LONGINT_FORMAT "]", weight);
+      if( written >= OPB_MAX_LINELEN )
+      {
+         SCIPerrorMessage("line bound reached\n");
+         return SCIP_INVALIDDATA;
+      }
       appendBuffer(scip, file, linebuffer, &linecnt, buffer);
    }
 
    /* print coefficients */
    for( v = 0; v < nvars; ++v )
    {
-      SCIP_Bool negated;
-
       var = vars[v];
-      assert( var != NULL );
-
+      val = vals[v] * (*mult);
       negated = SCIPvarIsNegated(var);
 
       /* replace and-resultant with corresponding variables */
       if( SCIPsortedvecFindPtr((void**)resvars, SCIPvarComp, var, nresvars, &pos) )
       {
-	 int a;
+         int a;
 
          assert(andvars != NULL);
          assert(nandvars != NULL);
-         assert(pos >= 0 && nandvars[pos] > 0 && andvars[pos] != NULL);
+         assert(pos >= 0);
+         assert(nandvars[pos] >= 1);
+         assert(andvars[pos] != NULL);
          assert(andvars[pos][nandvars[pos] - 1] != NULL);
 
-	 negated = SCIPvarIsNegated(andvars[pos][nandvars[pos] - 1]);
+         negated = SCIPvarIsNegated(andvars[pos][nandvars[pos] - 1]);
 
-         if( vals[v] * (*mult) > (SCIP_Real)SCIP_LONGINT_MAX )
+         if( ABS(val) > (SCIP_Real)SCIP_LONGINT_MAX )
          {
-            SCIPerrorMessage("Integral coefficient to big (mult = %" SCIP_LONGINT_FORMAT ", value = %g, mult*value = %g, printingvalue = %" SCIP_LONGINT_FORMAT ")for printing in opb format.\n", *mult, vals[v], vals[v] * (*mult), (SCIP_Longint) SCIPround(scip, vals[v] * (*mult)));
+            SCIPerrorMessage("integral coefficient too big (mult = %" SCIP_LONGINT_FORMAT ", mult*value = %g, printingvalue = %" SCIP_LONGINT_FORMAT ") for printing in opb format\n",
+                  *mult, val, (SCIP_Longint)SCIPround(scip, val));
          }
 
-	 /* print and-vars */
-	 (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%+" SCIP_LONGINT_FORMAT "%s%s%s",
-	    (SCIP_Longint) SCIPround(scip, vals[v] * (*mult)), multisymbol, negated ? "~" : "",
-	    strstr(SCIPvarGetName(negated ? SCIPvarGetNegationVar(andvars[pos][nandvars[pos] - 1]) : andvars[pos][nandvars[pos] - 1]), "x") );
-	 appendBuffer(scip, file, linebuffer, &linecnt, buffer);
+         written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, " %+" SCIP_LONGINT_FORMAT "%s%s%s",
+               (SCIP_Longint)SCIPround(scip, val), multisymbol, negated ? "~" : "",
+               strstr(SCIPvarGetName(negated ? SCIPvarGetNegatedVar(andvars[pos][nandvars[pos] - 1]) : andvars[pos][nandvars[pos] - 1]), "x"));
+         if( written >= OPB_MAX_LINELEN )
+         {
+            SCIPerrorMessage("line bound reached\n");
+            return SCIP_INVALIDDATA;
+         }
+         appendBuffer(scip, file, linebuffer, &linecnt, buffer);
 
-         for(a = nandvars[pos] - 2; a >= 0; --a )
+         /* print and-vars */
+         for( a = nandvars[pos] - 2; a >= 0; --a )
          {
             negated = SCIPvarIsNegated(andvars[pos][a]);
 
-            (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%s%s%s", multisymbol, negated ? "~" : "", strstr(SCIPvarGetName(negated ? SCIPvarGetNegationVar(andvars[pos][a]) : andvars[pos][a]), "x"));
+            written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%s%s%s", multisymbol, negated ? "~" : "",
+                  strstr(SCIPvarGetName(negated ? SCIPvarGetNegatedVar(andvars[pos][a]) : andvars[pos][a]), "x"));
+            if( written >= OPB_MAX_LINELEN )
+            {
+               SCIPerrorMessage("line bound reached\n");
+               return SCIP_INVALIDDATA;
+            }
             appendBuffer(scip, file, linebuffer, &linecnt, buffer);
          }
-
-         appendBuffer(scip, file, linebuffer, &linecnt, " ");
       }
       else
       {
-         (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%+" SCIP_LONGINT_FORMAT "%s%s%s ",
-            (SCIP_Longint) SCIPround(scip, vals[v] * (*mult)), multisymbol, negated ? "~" : "", strstr(SCIPvarGetName(negated ? SCIPvarGetNegationVar(var) : var), "x"));
+         written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, " %+" SCIP_LONGINT_FORMAT "%s%s%s",
+               (SCIP_Longint)SCIPround(scip, val), multisymbol, negated ? "~" : "",
+               strstr(SCIPvarGetName(negated ? SCIPvarGetNegatedVar(var) : var), "x"));
+         if( written >= OPB_MAX_LINELEN )
+         {
+            SCIPerrorMessage("line bound reached\n");
+            return SCIP_INVALIDDATA;
+         }
          appendBuffer(scip, file, linebuffer, &linecnt, buffer);
       }
    }
 
-   /* print left hand side */
-   if( SCIPisZero(scip, lhs) )
-      lhs = 0.0;
+   /* print scaled left hand side */
+   val = lhs * (*mult);
 
-   (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%s %" SCIP_LONGINT_FORMAT " ;\n", type, (SCIP_Longint) (lhs * (*mult)) );
+   written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, " %s %+" SCIP_LONGINT_FORMAT ";\n", type,
+         (SCIP_Longint)SCIPround(scip, val));
+   if( written >= OPB_MAX_LINELEN )
+   {
+      SCIPerrorMessage("line bound reached\n");
+      return SCIP_INVALIDDATA;
+   }
    appendBuffer(scip, file, linebuffer, &linecnt, buffer);
 
    writeBuffer(scip, file, linebuffer, &linecnt);
@@ -2631,24 +2938,23 @@ SCIP_RETCODE printNLRow(
    return SCIP_OKAY;
 }
 
-
-/** prints given maybe non-linear constraint information in OPB format to file stream */
+/** prints given real non-linear constraint information in OPB format to file stream */
 static
 SCIP_RETCODE printNonLinearCons(
    SCIP*const            scip,               /**< SCIP data structure */
    FILE*const            file,               /**< output file (or NULL for standard output) */
    SCIP_VAR**const       vars,               /**< array of variables */
-   SCIP_Real*const       vals,               /**< array of coefficients values (or NULL if all coefficient values are 1) */
-   int const             nvars,              /**< number of variables */
-   SCIP_Real const       lhs,                /**< left hand side */
-   SCIP_Real const       rhs,                /**< right hand side */
-   SCIP_VAR** const      resvars,            /**< array of resultant variables */
-   int const             nresvars,           /**< number of resultant variables */
+   SCIP_Real*const       vals,               /**< array of real coefficient values (or NULL if all coefficient values are 1) */
+   int                   nvars,              /**< number of variables */
+   SCIP_Real             lhs,                /**< real left hand side */
+   SCIP_Real             rhs,                /**< real right hand side */
+   SCIP_VAR**const       resvars,            /**< array of resultant variables */
+   int                   nresvars,           /**< number of resultant variables */
    SCIP_VAR**const*const andvars,            /**< corresponding array of and-variables */
-   int  const*const      nandvars,           /**< array of numbers of corresponding and-variables */
-   SCIP_Longint          weight,             /**< if we found a soft constraint this is the weight, otherwise 0 */
-   SCIP_Bool const       transformed,        /**< transformed constraint? */
-   char const*const      multisymbol         /**< the multiplication symbol to use between coefficient and variable */
+   const int*const       nandvars,           /**< array of numbers of corresponding and-variables */
+   SCIP_Longint          weight,             /**< if we found a soft constraint this is the integral weight, otherwise 0 */
+   SCIP_Bool             transformed,        /**< transformed constraint? */
+   const char*const      multisymbol         /**< the multiplication symbol to use between coefficient and variable */
    )
 {
    SCIP_VAR** activevars;
@@ -2656,102 +2962,107 @@ SCIP_RETCODE printNonLinearCons(
    SCIP_Real activeconstant;
    SCIP_Longint mult;
    SCIP_RETCODE retcode;
+   int varssize;
    int v;
-   int nactivevars;
 
    assert(scip != NULL);
    assert(vars != NULL);
-   assert(nvars > 0);
-   assert(lhs <= rhs);
    assert(resvars != NULL);
-   assert(nresvars > 0);
-   assert(andvars != NULL && nandvars != NULL);
+   assert(nresvars >= 1);
+   assert(andvars != NULL);
+   assert(nandvars != NULL);
 
    if( SCIPisInfinity(scip, -lhs) && SCIPisInfinity(scip, rhs) )
       return SCIP_OKAY;
 
-   activeconstant = 0.0;
-   nactivevars = nvars;
-
    /* duplicate variable and value array */
-   SCIP_CALL( SCIPduplicateBufferArray(scip, &activevars, vars, nactivevars ) );
+   varssize = nvars;
+   SCIP_CALL( SCIPduplicateBufferArray(scip, &activevars, vars, varssize) );
    if( vals != NULL )
    {
-      SCIP_CALL( SCIPduplicateBufferArray(scip, &activevals, vals, nactivevars ) );
+      SCIP_CALL( SCIPduplicateBufferArray(scip, &activevals, vals, varssize) );
    }
    else
    {
-      SCIP_CALL( SCIPallocBufferArray(scip, &activevals, nactivevars) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &activevals, varssize) );
 
-      for( v = 0; v < nactivevars; ++v )
+      for( v = 0; v < nvars; ++v )
          activevals[v] = 1.0;
    }
 
    /* retransform given variables to active variables */
-   SCIP_CALL( getActiveVariables(scip, activevars, activevals, &nactivevars, &activeconstant, transformed) );
-
-   mult = 1;
-   retcode = SCIP_OKAY;
+   activeconstant = 0.0;
+   SCIP_CALL( getActiveVariables(scip, &activevars, &activevals, &nvars, &varssize, &activeconstant, transformed) );
 
    /* print row(s) in OPB format */
+   retcode = SCIP_OKAY;
    if( SCIPisEQ(scip, lhs, rhs) )
    {
-      assert( !SCIPisInfinity(scip, rhs) );
+      assert(!SCIPisInfinity(scip, rhs));
+      assert(retcode == SCIP_OKAY);
 
       /* equality constraint */
-      retcode = printNLRow(scip, file, "=", activevars, activevals, nactivevars, rhs - activeconstant, resvars,
-         nresvars, andvars, nandvars, weight, &mult, multisymbol);
+      rhs -= activeconstant;
+      mult = 1;
+      retcode = printNLRow(scip, file, "=", activevars, activevals, nvars, rhs, resvars, nresvars, andvars, nandvars,
+            weight, &mult, multisymbol);
    }
    else
    {
       if( !SCIPisInfinity(scip, -lhs) )
       {
          /* print inequality ">=" */
-         retcode = printNLRow(scip, file, ">=", activevars, activevals, nactivevars, lhs - activeconstant, resvars,
-            nresvars, andvars, nandvars, weight, &mult, multisymbol);
+         lhs -= activeconstant;
+         mult = 1;
+         retcode = printNLRow(scip, file, ">=", activevars, activevals, nvars, lhs, resvars, nresvars, andvars, nandvars,
+               weight, &mult, multisymbol);
       }
 
       if( !SCIPisInfinity(scip, rhs) )
       {
-         mult *= -1;
-
          /* print inequality ">=" and multiplying all coefficients by -1 */
-         retcode = printNLRow(scip, file, ">=", activevars, activevals, nactivevars, rhs - activeconstant, resvars,
-            nresvars, andvars, nandvars, weight, &mult, multisymbol);
+         rhs -= activeconstant;
+         mult = -1;
+         retcode = printNLRow(scip, file, ">=", activevars, activevals, nvars, rhs, resvars, nresvars, andvars, nandvars,
+               weight, &mult, multisymbol);
       }
    }
 
    /* free buffer arrays */
-   SCIPfreeBufferArray(scip, &activevars);
    SCIPfreeBufferArray(scip, &activevals);
+   SCIPfreeBufferArray(scip, &activevars);
 
    return retcode;
 }
 
-
-/* print row in OPB format to file stream */
+/* print real row in OPB format to file stream */
 static
 SCIP_RETCODE printRow(
    SCIP*                 scip,               /**< SCIP data structure */
    FILE*                 file,               /**< output file (or NULL for standard output) */
    const char*           type,               /**< row type ("=" or ">=") */
    SCIP_VAR**            vars,               /**< array of variables */
-   SCIP_Real*            vals,               /**< array of values */
+   SCIP_Real*            vals,               /**< array of real values */
    int                   nvars,              /**< number of variables */
-   SCIP_Real             lhs,                /**< left hand side */
-   SCIP_Longint          weight,             /**< if we found a soft constraint this is the weight, otherwise 0 */
-   SCIP_Longint*         mult,               /**< multiplier for the coefficients */
+   SCIP_Real             lhs,                /**< real left hand side */
+   SCIP_Longint          weight,             /**< if we found a soft constraint this is the integral weight, otherwise 0 */
+   SCIP_Longint*         mult,               /**< integral multiplier for the coefficients */
    const char*           multisymbol         /**< the multiplication symbol to use between coefficient and variable */
    )
 {
    SCIP_VAR* var;
+   SCIP_Real val;
+   SCIP_Bool negated;
    char buffer[OPB_MAX_LINELEN];
    char linebuffer[OPB_MAX_LINELEN + 1];
-   int v;
    int linecnt;
+   int written;
+   int v;
 
    assert(scip != NULL);
    assert(strcmp(type, "=") == 0 || strcmp(type, ">=") == 0);
+   assert(vars != NULL || nvars == 0);
+   assert(vals != NULL || nvars == 0);
    assert(mult != NULL);
 
    clearBuffer(linebuffer, &linecnt);
@@ -2768,7 +3079,10 @@ SCIP_RETCODE printRow(
       while( !SCIPisIntegral(scip, vals[v] * (*mult)) )
       {
          if( ABS(*mult) > ABS(*mult * 10) )
+         {
+            SCIPerrorMessage("failed to scale fractional coefficients to integrality because the required multiplier is too large\n");
             return SCIP_INVALIDDATA;
+         }
          (*mult) *= 10;
       }
    }
@@ -2776,46 +3090,66 @@ SCIP_RETCODE printRow(
    while( !SCIPisIntegral(scip, lhs * (*mult)) )
    {
       if( ABS(*mult) > ABS(*mult * 10) )
+      {
+         SCIPerrorMessage("failed to scale fractional coefficients to integrality because the required multiplier is too large\n");
          return SCIP_INVALIDDATA;
+      }
       (*mult) *= 10;
    }
 
    /* print comment line if we have to multiply the coefficients to get integrals */
    if( ABS(*mult) != 1 )
-      SCIPinfoMessage(scip, file, "* the following constraint is multiplied by %" SCIP_LONGINT_FORMAT " to get integral coefficients\n", ABS(*mult) );
+   {
+      SCIPinfoMessage(scip, file, "* the following constraint is multiplied by %" SCIP_LONGINT_FORMAT " to get integral coefficients\n",
+            ABS(*mult));
+   }
 
-   /* if we have a soft constraint print the weight*/
+   /* if we have a soft constraint print the weight */
    if( weight != 0 )
    {
-      (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "[%+" SCIP_LONGINT_FORMAT "] ", weight);
+      written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, "[%+" SCIP_LONGINT_FORMAT "]", weight);
+      if( written >= OPB_MAX_LINELEN )
+      {
+         SCIPerrorMessage("line bound reached\n");
+         return SCIP_INVALIDDATA;
+      }
       appendBuffer(scip, file, linebuffer, &linecnt, buffer);
    }
 
    /* print coefficients */
    for( v = 0; v < nvars; ++v )
    {
-      SCIP_Bool negated;
-
       var = vars[v];
-      assert( var != NULL );
-
+      val = vals[v] * (*mult);
       negated = SCIPvarIsNegated(var);
 
-      if( vals[v] * (*mult) > (SCIP_Real)SCIP_LONGINT_MAX )
+      if( ABS(val) > (SCIP_Real)SCIP_LONGINT_MAX )
       {
-         SCIPerrorMessage("Integral coefficient to big (mult = %" SCIP_LONGINT_FORMAT ", value = %g, mult*value = %g, printingvalue = %" SCIP_LONGINT_FORMAT ")for printing in opb format.\n", *mult, vals[v], vals[v] * (*mult), (SCIP_Longint) SCIPround(scip, vals[v] * (*mult)));
+         SCIPerrorMessage("integral coefficient too big (mult = %" SCIP_LONGINT_FORMAT ", mult*value = %g, printingvalue = %" SCIP_LONGINT_FORMAT ") for printing in opb format\n",
+               *mult, val, (SCIP_Longint)SCIPround(scip, val));
       }
 
-      (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%+" SCIP_LONGINT_FORMAT "%s%s%s ",
-         (SCIP_Longint) SCIPround(scip, vals[v] * (*mult)), multisymbol, negated ? "~" : "", strstr(SCIPvarGetName(negated ? SCIPvarGetNegationVar(var) : var), "x"));
+      written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, " %+" SCIP_LONGINT_FORMAT "%s%s%s",
+            (SCIP_Longint)SCIPround(scip, val), multisymbol, negated ? "~" : "",
+            strstr(SCIPvarGetName(negated ? SCIPvarGetNegatedVar(var) : var), "x"));
+      if( written >= OPB_MAX_LINELEN )
+      {
+         SCIPerrorMessage("line bound reached\n");
+         return SCIP_INVALIDDATA;
+      }
       appendBuffer(scip, file, linebuffer, &linecnt, buffer);
    }
 
-   /* print left hand side */
-   if( SCIPisZero(scip, lhs) )
-      lhs = 0.0;
+   /* print scaled left hand side */
+   val = lhs * (*mult);
 
-   (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%s %" SCIP_LONGINT_FORMAT " ;\n", type, (SCIP_Longint) (lhs * (*mult)) );
+   written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, " %s %+" SCIP_LONGINT_FORMAT ";\n", type,
+         (SCIP_Longint)SCIPround(scip, val));
+   if( written >= OPB_MAX_LINELEN )
+   {
+      SCIPerrorMessage("line bound reached\n");
+      return SCIP_INVALIDDATA;
+   }
    appendBuffer(scip, file, linebuffer, &linecnt, buffer);
 
    writeBuffer(scip, file, linebuffer, &linecnt);
@@ -2823,131 +3157,36 @@ SCIP_RETCODE printRow(
    return SCIP_OKAY;
 }
 
-
-/** prints given linear constraint information in OPB format to file stream */
+/* print exact row in OPB format to file stream */
 static
-SCIP_RETCODE printLinearCons(
+SCIP_RETCODE printRowExact(
    SCIP*                 scip,               /**< SCIP data structure */
    FILE*                 file,               /**< output file (or NULL for standard output) */
-   SCIP_VAR**            vars,               /**< array of variables */
-   SCIP_Real*            vals,               /**< array of coefficients values (or NULL if all coefficient values are 1) */
-   int                   nvars,              /**< number of variables */
-   SCIP_Real             lhs,                /**< left hand side */
-   SCIP_Real             rhs,                /**< right hand side */
-   SCIP_Longint          weight,             /**< if we found a soft constraint this is the weight, otherwise 0 */
-   SCIP_Bool             transformed,        /**< transformed constraint? */
-   const char*           multisymbol         /**< the multiplication symbol to use between coefficient and variable */
-   )
-{
-   SCIP_VAR** activevars;
-   SCIP_Real* activevals;
-   int nactivevars;
-   SCIP_Real activeconstant;
-   SCIP_Longint mult;
-   SCIP_RETCODE retcode;
-   int v;
-
-   assert( scip != NULL );
-   assert( vars != NULL );
-   assert( nvars > 0 );
-   assert( lhs <= rhs );
-
-   if( SCIPisInfinity(scip, -lhs) && SCIPisInfinity(scip, rhs) )
-      return SCIP_OKAY;
-
-   activeconstant = 0.0;
-
-   /* duplicate variable and value array */
-   nactivevars = nvars;
-   SCIP_CALL( SCIPduplicateBufferArray(scip, &activevars, vars, nactivevars ) );
-   if( vals != NULL )
-   {
-      SCIP_CALL( SCIPduplicateBufferArray(scip, &activevals, vals, nactivevars ) );
-   }
-   else
-   {
-      SCIP_CALL( SCIPallocBufferArray(scip, &activevals, nactivevars) );
-
-      for( v = 0; v < nactivevars; ++v )
-         activevals[v] = 1.0;
-   }
-
-   /* retransform given variables to active variables */
-   SCIP_CALL( getActiveVariables(scip, activevars, activevals, &nactivevars, &activeconstant, transformed) );
-
-   mult = 1;
-   retcode = SCIP_OKAY;
-
-   /* print row(s) in OPB format */
-   if( SCIPisEQ(scip, lhs, rhs) )
-   {
-      assert( !SCIPisInfinity(scip, rhs) );
-
-      /* equality constraint */
-      retcode = printRow(scip, file, "=", activevars, activevals, nactivevars, rhs - activeconstant, weight, &mult,
-         multisymbol);
-   }
-   else
-   {
-      if( !SCIPisInfinity(scip, -lhs) )
-      {
-         /* print inequality ">=" */
-         retcode = printRow(scip, file, ">=", activevars, activevals, nactivevars, lhs - activeconstant, weight, &mult,
-            multisymbol);
-      }
-
-      if( !SCIPisInfinity(scip, rhs) )
-      {
-         mult *= -1;
-
-         /* print inequality ">=" and multiplying all coefficients by -1 */
-         retcode = printRow(scip, file, ">=", activevars, activevals, nactivevars, rhs - activeconstant, weight, &mult,
-            multisymbol);
-      }
-   }
-
-   /* free buffer arrays */
-   SCIPfreeBufferArray(scip, &activevars);
-   SCIPfreeBufferArray(scip, &activevals);
-
-   return retcode;
-}
-
-/* print row in OPB format to file stream */
-static
-SCIP_RETCODE printPBRow(
-   SCIP*const            scip,               /**< SCIP data structure */
-   FILE*const            file,               /**< output file (or NULL for standard output) */
    const char*           type,               /**< row type ("=" or ">=") */
-   SCIP_VAR**const       linvars,            /**< array of variables */
-   SCIP_Real*const       linvals,            /**< array of values */
-   int const             nlinvars,           /**< number of variables */
-   SCIP_VAR***const      termvars,           /**< term array with array of variables to print */
-   int*const             ntermvars,          /**< array with number of variables in each term */
-   SCIP_Real*const       termvals,           /**< array of coefficient values for non-linear variables */
-   int const             ntermvals,          /**< number non-linear variables in the problem */
-   SCIP_Bool**const      negatedarrays,      /**< array of arrays to know which variable in a non-linear part is negated */
-   SCIP_VAR*const        indvar,             /**< indicator variable, or NULL */
-   SCIP_Real             lhs,                /**< left hand side */
-   SCIP_Longint*         mult,               /**< multiplier for the coefficients */
+   SCIP_VAR**            vars,               /**< array of variables */
+   SCIP_RATIONAL**       vals,               /**< array of exact values */
+   int                   nvars,              /**< number of variables */
+   SCIP_RATIONAL*        lhs,                /**< exact left hand side */
+   SCIP_RATIONAL*        weight,             /**< if we found a soft constraint this is the exact weight, otherwise 0 */
+   SCIP_RATIONAL*        mult,               /**< exact multiplier for the coefficients */
    const char*           multisymbol         /**< the multiplication symbol to use between coefficient and variable */
    )
 {
    SCIP_VAR* var;
+   SCIP_RATIONAL* val;
+   SCIP_Bool negated;
    char buffer[OPB_MAX_LINELEN];
    char linebuffer[OPB_MAX_LINELEN + 1];
-   int v;
-   int t;
    int linecnt;
+   int written;
+   int v;
 
    assert(scip != NULL);
    assert(strcmp(type, "=") == 0 || strcmp(type, ">=") == 0);
-   assert(linvars != NULL || nlinvars == 0);
-   assert(linvals != NULL || nlinvars == 0);
-   assert(termvars != NULL || ntermvals == 0);
-   assert(ntermvars != NULL || ntermvals == 0);
-   assert(termvals != NULL || ntermvals == 0);
-   assert(negatedarrays != NULL || ntermvals == 0);
+   assert(vars != NULL || nvars == 0);
+   assert(vals != NULL || nvars == 0);
+   assert(lhs != NULL);
+   assert(weight != NULL);
    assert(mult != NULL);
 
    clearBuffer(linebuffer, &linecnt);
@@ -2955,93 +3194,66 @@ SCIP_RETCODE printPBRow(
    /* if we found the topcost linear inequality which gives us the maximal cost which could be violated by our solution,
     * we can stop printing because it is an artificial constraint
     */
-   if( ntermvals == 0 && nlinvars > 0 && strstr(SCIPvarGetName(linvars[0]), INDICATORVARNAME) != NULL ) /*lint !e613 */
+   if( nvars > 0 && strstr(SCIPvarGetName(vars[0]), INDICATORVARNAME) != NULL )
       return SCIP_OKAY;
 
-   /* check if all linear coefficients are internal; if not commentstart multiplier */
-   for( v = 0; v < nlinvars; ++v )
-   {
-      while( !SCIPisIntegral(scip, linvals[v] * (*mult)) ) /*lint !e613 */
-      {
-         if( ABS(*mult) > ABS(*mult * 10) )
-            return SCIP_INVALIDDATA;
-         (*mult) *= 10;
-      }
-   }
+   /**@todo check if all values are integral; if not commentstart multiplier */
+   /**@todo print comment line if we have to multiply the coefficients to get integrals */
 
-   /* check if all non-linear coefficients are internal; if not commentstart multiplier */
-   for( v = 0; v < ntermvals; ++v )
+   /* if we have a soft constraint print the weight */
+   if( !SCIPrationalIsZero(weight) )
    {
-      while( !SCIPisIntegral(scip, termvals[v] * (*mult)) ) /*lint !e613 */
+      written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, "[");
+      if( !SCIPrationalIsNegative(weight) )
+         written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "+");
+      written += SCIPrationalToString(weight, buffer + written, OPB_MAX_LINELEN - written);
+      written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "]");
+      if( written >= OPB_MAX_LINELEN )
       {
-         if( ABS(*mult) > ABS(*mult * 10) )
-            return SCIP_INVALIDDATA;
-         (*mult) *= 10;
-      }
-   }
-
-   while( !SCIPisIntegral(scip, lhs * (*mult)) )
-   {
-      if( ABS(*mult) > ABS(*mult * 10) )
+         SCIPerrorMessage("line bound reached\n");
          return SCIP_INVALIDDATA;
-      (*mult) *= 10;
-   }
-
-   /* print comment line if we have to multiply the coefficients to get integrals */
-   if( ABS(*mult) != 1 )
-      SCIPinfoMessage(scip, file, "* the following constraint is multiplied by %" SCIP_LONGINT_FORMAT " to get integral coefficients\n", ABS(*mult) );
-
-   /* if indicator variable exist we have a soft constraint */
-   if( indvar != NULL )
-   {
-      SCIP_Real weight;
-
-      weight = SCIPvarGetObj(indvar);
-      (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "[%+g] ", weight);
+      }
       appendBuffer(scip, file, linebuffer, &linecnt, buffer);
    }
 
-   /* print linear part */
-   for( v = 0; v < nlinvars; ++v )
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &val) );
+
+   /* print coefficients */
+   for( v = 0; v < nvars; ++v )
    {
-      SCIP_Bool negated;
-
-      var = linvars[v]; /*lint !e613 */
-      assert(var != NULL);
-
+      var = vars[v];
+      SCIPrationalMult(val, vals[v], mult);
       negated = SCIPvarIsNegated(var);
 
-      (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%+" SCIP_LONGINT_FORMAT "%s%s%s ",
-         (SCIP_Longint) SCIPround(scip, linvals[v] * (*mult)), multisymbol, negated ? "~" : "", strstr(SCIPvarGetName(negated ? SCIPvarGetNegationVar(var) : var), "x")); /*lint !e613 */
-      appendBuffer(scip, file, linebuffer, &linecnt, buffer);
-   }
-
-   /* print non-linear part */
-   for( t = 0; t < ntermvals; ++t )
-   {
-      (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%+" SCIP_LONGINT_FORMAT, (SCIP_Longint) SCIPround(scip, termvals[t] * (*mult))); /*lint !e613 */
-      appendBuffer(scip, file, linebuffer, &linecnt, buffer);
-
-      for( v = 0; v < ntermvars[t]; ++v ) /*lint !e613 */
+      written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, " ");
+      if( !SCIPrationalIsNegative(val) )
+         written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "+");
+      written += SCIPrationalToString(val, buffer + written, OPB_MAX_LINELEN - written);
+      written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "%s%s%s", multisymbol, negated ? "~" : "",
+            strstr(SCIPvarGetName(negated ? SCIPvarGetNegatedVar(var) : var), "x"));
+      if( written >= OPB_MAX_LINELEN )
       {
-         SCIP_Bool negated;
-
-         var = termvars[t][v]; /*lint !e613 */
-         assert(var != NULL);
-
-         negated = negatedarrays[t][v]; /*lint !e613 */
-
-         (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%s%s%s", multisymbol, negated ? "~" : "", strstr(SCIPvarGetName(negated ? SCIPvarGetNegationVar(var) : var), "x"));
-         appendBuffer(scip, file, linebuffer, &linecnt, buffer);
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &val);
+         SCIPerrorMessage("line bound reached\n");
+         return SCIP_INVALIDDATA;
       }
-      appendBuffer(scip, file, linebuffer, &linecnt, " ");
+      appendBuffer(scip, file, linebuffer, &linecnt, buffer);
    }
 
-   /* print left hand side */
-   if( SCIPisZero(scip, lhs) )
-      lhs = 0.0;
+   /* print scaled left hand side */
+   SCIPrationalMult(val, lhs, mult);
 
-   (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "%s %" SCIP_LONGINT_FORMAT " ;\n", type, (SCIP_Longint) (lhs * (*mult)) );
+   written = SCIPsnprintf(buffer, OPB_MAX_LINELEN, " %s ", type);
+   if( !SCIPrationalIsNegative(val) )
+      written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, "+");
+   written += SCIPrationalToString(val, buffer + written, OPB_MAX_LINELEN - written);
+   written += SCIPsnprintf(buffer + written, OPB_MAX_LINELEN - written, ";\n");
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &val);
+   if( written >= OPB_MAX_LINELEN )
+   {
+      SCIPerrorMessage("line bound reached\n");
+      return SCIP_INVALIDDATA;
+   }
    appendBuffer(scip, file, linebuffer, &linecnt, buffer);
 
    writeBuffer(scip, file, linebuffer, &linecnt);
@@ -3049,167 +3261,207 @@ SCIP_RETCODE printPBRow(
    return SCIP_OKAY;
 }
 
-
-/** prints given pseudo boolean constraint information in OPB format to file stream */
+/** prints given real linear constraint information in OPB format to file stream */
 static
-SCIP_RETCODE printPseudobooleanCons(
-   SCIP*const            scip,               /**< SCIP data structure */
-   FILE*const            file,               /**< output file, or NULL if standard output should be used */
-   SCIP_VAR**const       linvars,            /**< array with variables of linear part */
-   SCIP_Real*const       linvals,            /**< array of coefficients values of linear part */
-   int const             nlinvars,           /**< number variables in linear part of the problem */
-   SCIP_VAR***const      termvars,           /**< term array with array of variables to print */
-   int*const             ntermvars,          /**< array with number of variables in each term */
-   SCIP_Real*const       termvals,           /**< array of coefficient values for non-linear variables */
-   int const             ntermvals,          /**< number non-linear variables in the problem */
-   SCIP_VAR*const        indvar,             /**< indicator variable, or NULL */
-   SCIP_Real const       lhs,                /**< left hand side of constraint */
-   SCIP_Real const       rhs,                /**< right hand side of constraint */
-   SCIP_Bool             transformed,        /**< should the transformed problem be printed ? */
+SCIP_RETCODE printLinearCons(
+   SCIP*                 scip,               /**< SCIP data structure */
+   FILE*                 file,               /**< output file (or NULL for standard output) */
+   SCIP_VAR**            vars,               /**< array of variables */
+   SCIP_Real*            vals,               /**< array of real coefficient values (or NULL if all coefficient values are 1) */
+   int                   nvars,              /**< number of variables */
+   SCIP_Real             lhs,                /**< real left hand side */
+   SCIP_Real             rhs,                /**< real right hand side */
+   SCIP_Longint          weight,             /**< if we found a soft constraint this is the integral weight, otherwise 0 */
+   SCIP_Bool             transformed,        /**< transformed constraint? */
    const char*           multisymbol         /**< the multiplication symbol to use between coefficient and variable */
    )
 {
-   SCIP_VAR*** activetermvars;
-   SCIP_Bool** negatedarrays;
-   SCIP_VAR** activelinvars;
-   SCIP_Real* activelinvals;
-   int nactivelinvars;
-   SCIP_Real activelinconstant;
+   SCIP_VAR** activevars = NULL;
+   SCIP_Real* activevals = NULL;
+   SCIP_Real activeconstant;
    SCIP_Longint mult;
    SCIP_RETCODE retcode;
+   int varssize;
    int v;
 
    assert(scip != NULL);
-   assert(linvars != NULL || nlinvars == 0);
-   assert(linvals != NULL || nlinvars == 0);
-   assert(termvars != NULL || 0 == ntermvals);
-   assert(ntermvars != NULL || 0 == ntermvals);
-   assert(termvals != NULL || 0 == ntermvals);
-   assert(lhs <= rhs);
+   assert(vars != NULL || nvars == 0);
 
    if( SCIPisInfinity(scip, -lhs) && SCIPisInfinity(scip, rhs) )
       return SCIP_OKAY;
 
-   activelinconstant = 0.0;
-
-   /* duplicate variable and value array for linear part */
-   nactivelinvars = nlinvars;
-   if( nactivelinvars > 0 )
+   /* duplicate variable and value array */
+   varssize = nvars;
+   activeconstant = 0.0;
+   if( nvars >= 1 )
    {
-      SCIP_CALL( SCIPduplicateBufferArray(scip, &activelinvars, linvars, nactivelinvars ) );
-      SCIP_CALL( SCIPduplicateBufferArray(scip, &activelinvals, linvals, nactivelinvars ) );
+      SCIP_CALL( SCIPduplicateBufferArray(scip, &activevars, vars, varssize) );
+      if( vals != NULL )
+      {
+         SCIP_CALL( SCIPduplicateBufferArray(scip, &activevals, vals, varssize) );
+      }
+      else
+      {
+         SCIP_CALL( SCIPallocBufferArray(scip, &activevals, varssize) );
+
+         for( v = 0; v < nvars; ++v )
+            activevals[v] = 1.0;
+      }
 
       /* retransform given variables to active variables */
-      SCIP_CALL( getActiveVariables(scip, activelinvars, activelinvals, &nactivelinvars, &activelinconstant, transformed) );
+      SCIP_CALL( getActiveVariables(scip, &activevars, &activevals, &nvars, &varssize, &activeconstant, transformed) );
    }
-   else
-   {
-      activelinvars = NULL;
-      activelinvals = NULL;
-   }
-
-   /* create non-linear information for printing */
-   if( ntermvals > 0 )
-   {
-      assert(termvars != NULL);
-      assert(ntermvars != NULL);
-      assert(termvals != NULL);
-
-      SCIP_CALL( SCIPallocBufferArray(scip, &activetermvars, ntermvals) );
-      SCIP_CALL( SCIPallocBufferArray(scip, &negatedarrays, ntermvals) );
-      for( v = ntermvals - 1; v >= 0; --v )
-      {
-         assert(ntermvars[v] > 0); /*lint !e613 */
-
-         if( transformed )
-         {
-            SCIP_CALL( SCIPallocBufferArray(scip, &(activetermvars[v]), ntermvars[v]) ); /*lint !e866 */
-            SCIP_CALL( SCIPallocBufferArray(scip, &(negatedarrays[v]), ntermvars[v]) ); /*lint !e866 */
-
-            /* get binary representatives of binary variables in non-linear terms */
-            SCIP_CALL( SCIPgetBinvarRepresentatives(scip, ntermvars[v], termvars[v], activetermvars[v], negatedarrays[v]) );
-         }
-         else
-         {
-            SCIP_CALL( SCIPduplicateBufferArray(scip, &(activetermvars[v]), termvars[v], ntermvars[v]) ); /*lint !e866 */
-            SCIP_CALL( SCIPallocBufferArray(scip, &(negatedarrays[v]), ntermvars[v]) ); /*lint !e866 */
-            BMSclearMemoryArray(negatedarrays[v], ntermvars[v]); /*lint !e866 */
-         }
-      }
-   }
-   else
-   {
-      activetermvars = NULL;
-      negatedarrays = NULL;
-   }
-
-   mult = 1;
-   retcode = SCIP_OKAY;
 
    /* print row(s) in OPB format */
+   retcode = SCIP_OKAY;
    if( SCIPisEQ(scip, lhs, rhs) )
    {
-      assert( !SCIPisInfinity(scip, rhs) );
+      assert(!SCIPisInfinity(scip, rhs));
+      assert(retcode == SCIP_OKAY);
 
       /* equality constraint */
-      retcode = printPBRow(scip, file, "=", activelinvars, activelinvals, nactivelinvars, activetermvars,
-         ntermvars, termvals, ntermvals, negatedarrays, indvar, rhs - activelinconstant, &mult, multisymbol);
+      rhs -= activeconstant;
+      mult = 1;
+      retcode = printRow(scip, file, "=", activevars, activevals, nvars, rhs, weight, &mult, multisymbol);
    }
    else
    {
       if( !SCIPisInfinity(scip, -lhs) )
       {
+         assert(retcode == SCIP_OKAY);
+
          /* print inequality ">=" */
-         retcode = printPBRow(scip, file, ">=", activelinvars, activelinvals, nactivelinvars, activetermvars,
-            ntermvars, termvals, ntermvals, negatedarrays, indvar, lhs - activelinconstant, &mult, multisymbol);
+         lhs -= activeconstant;
+         mult = 1;
+         retcode = printRow(scip, file, ">=", activevars, activevals, nvars, lhs, weight, &mult, multisymbol);
       }
 
-      if( !SCIPisInfinity(scip, rhs) )
+      if( retcode == SCIP_OKAY && !SCIPisInfinity(scip, rhs) )
       {
-         mult *= -1;
-
          /* print inequality ">=" and multiplying all coefficients by -1 */
-         /* coverity[var_deref_model] */
-         retcode = printPBRow(scip, file, ">=", activelinvars, activelinvals, nactivelinvars, activetermvars,
-            ntermvars, termvals, ntermvals, negatedarrays, indvar, rhs - activelinconstant, &mult, multisymbol);
+         rhs -= activeconstant;
+         mult = -1;
+         retcode = printRow(scip, file, ">=", activevars, activevals, nvars, rhs, weight, &mult, multisymbol);
       }
    }
 
-   /* free buffers for non-linear arrays */
-   if( ntermvals > 0 )
-   {
-      assert(negatedarrays != NULL);
-      assert(activetermvars != NULL);
-
-      for( v = 0; v < ntermvals; ++v )
-      {
-	 assert(negatedarrays[v] != NULL);
-	 assert(activetermvars[v] != NULL);
-         SCIPfreeBufferArray(scip, &(negatedarrays[v]));
-         SCIPfreeBufferArray(scip, &(activetermvars[v]));
-      }
-      SCIPfreeBufferArray(scip, &negatedarrays);
-      SCIPfreeBufferArray(scip, &activetermvars);
-   }
-
-   /* free buffer for linear arrays */
-   if( nactivelinvars > 0 )
-   {
-      SCIPfreeBufferArray(scip, &activelinvars);
-      SCIPfreeBufferArray(scip, &activelinvals);
-   }
+   /* free buffer arrays */
+   SCIPfreeBufferArrayNull(scip, &activevals);
+   SCIPfreeBufferArrayNull(scip, &activevars);
 
    return retcode;
 }
 
-/** determine total number of linear constraints split into lhs/rhs */
+/** prints given exact linear constraint information in OPB format to file stream */
+static
+SCIP_RETCODE printLinearConsExact(
+   SCIP*                 scip,               /**< SCIP data structure */
+   FILE*                 file,               /**< output file (or NULL for standard output) */
+   SCIP_VAR**            vars,               /**< array of variables */
+   SCIP_RATIONAL**       vals,               /**< array of exact coefficient values (or NULL if all coefficient values are 1) */
+   int                   nvars,              /**< number of variables */
+   SCIP_RATIONAL*        lhs,                /**< exact left hand side */
+   SCIP_RATIONAL*        rhs,                /**< exact right hand side */
+   SCIP_RATIONAL*        weight,             /**< if we found a soft constraint this is the exact weight, otherwise 0 */
+   SCIP_Bool             transformed,        /**< transformed constraint? */
+   const char*           multisymbol         /**< the multiplication symbol to use between coefficient and variable */
+   )
+{
+   SCIP_VAR** activevars = NULL;
+   SCIP_RATIONAL** activevals = NULL;
+   SCIP_RATIONAL* activeconstant;
+   SCIP_RATIONAL* activeside;
+   SCIP_RATIONAL* mult;
+   SCIP_RETCODE retcode;
+   int varssize;
+   int v;
+
+   assert(scip != NULL);
+   assert(vars != NULL || nvars == 0);
+   assert(lhs != NULL);
+   assert(rhs != NULL);
+   assert(weight != NULL);
+
+   if( SCIPrationalIsNegInfinity(lhs) && SCIPrationalIsInfinity(rhs) )
+      return SCIP_OKAY;
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &activeconstant) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &activeside) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &mult) );
+
+   /* duplicate variable and value array */
+   varssize = nvars;
+   SCIPrationalSetReal(activeconstant, 0.0);
+   if( nvars >= 1 )
+   {
+      SCIP_CALL( SCIPduplicateBufferArray(scip, &activevars, vars, varssize) );
+      if( vals != NULL )
+      {
+         SCIP_CALL( SCIPrationalCopyBufferArray(SCIPbuffer(scip), &activevals, vals, varssize) );
+      }
+      else
+      {
+         SCIP_CALL( SCIPrationalCreateBufferArray(SCIPbuffer(scip), &activevals, varssize) );
+
+         for( v = 0; v < nvars; ++v )
+            SCIPrationalSetReal(activevals[v], 1.0);
+      }
+
+      /* retransform given variables to active variables */
+      SCIP_CALL( getActiveVariablesExact(scip, &activevars, &activevals, &nvars, &varssize, activeconstant, transformed) );
+   }
+
+   /* print row(s) in OPB format */
+   retcode = SCIP_OKAY;
+   if( SCIPrationalIsEQ(lhs, rhs) )
+   {
+      assert(!SCIPrationalIsInfinity(rhs));
+      assert(retcode == SCIP_OKAY);
+
+      /* equality constraint */
+      SCIPrationalDiff(activeside, rhs, activeconstant);
+      SCIPrationalSetReal(mult, 1.0);
+      retcode = printRowExact(scip, file, "=", activevars, activevals, nvars, activeside, weight, mult, multisymbol);
+   }
+   else
+   {
+      if( !SCIPrationalIsNegInfinity(lhs) )
+      {
+         assert(retcode == SCIP_OKAY);
+
+         /* print inequality ">=" */
+         SCIPrationalDiff(activeside, lhs, activeconstant);
+         SCIPrationalSetReal(mult, 1.0);
+         retcode = printRowExact(scip, file, ">=", activevars, activevals, nvars, activeside, weight, mult, multisymbol);
+      }
+
+      if( retcode == SCIP_OKAY && !SCIPrationalIsInfinity(rhs) )
+      {
+         /* print inequality ">=" and multiplying all coefficients by -1 */
+         SCIPrationalDiff(activeside, rhs, activeconstant);
+         SCIPrationalSetReal(mult, -1.0);
+         retcode = printRowExact(scip, file, ">=", activevars, activevals, nvars, activeside, weight, mult, multisymbol);
+      }
+   }
+
+   if( activevals != NULL )
+      SCIPrationalFreeBufferArray(SCIPbuffer(scip), &activevals, varssize);
+   SCIPfreeBufferArrayNull(scip, &activevars);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &mult);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &activeside);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &activeconstant);
+
+   return retcode;
+}
+
+/** determine total number of split linear and indicator constraints */
 static
 void determineTotalNumberLinearConss(
    SCIP*const            scip,               /**< SCIP data structure */
    SCIP_CONS**const      conss,              /**< array with constraints of the problem */
    int const             nconss,             /**< number of constraints in the problem */
-   int*                  nlinearconss,       /**< pointer to store the total number of linear constraints */
-   int*                  nsplitlinearconss   /**< pointer to store the total number of linear constraints split into lhs/rhs */
+   int*                  nlinearconss,       /**< pointer to store the total number of split linear constraints */
+   int*                  nindicatorconss     /**< pointer to store the total number of indicator constraints */
    )
 {
    SCIP_CONSHDLR* conshdlr;
@@ -3220,14 +3472,16 @@ void determineTotalNumberLinearConss(
    assert(scip != NULL);
    assert(conss != NULL || nconss == 0);
    assert(nlinearconss != NULL);
-   assert(nsplitlinearconss != NULL);
+   assert(nindicatorconss != NULL);
 
    *nlinearconss = 0;
-   *nsplitlinearconss = 0;
+   *nindicatorconss = 0;
 
    /* loop over all constraints */
    for( c = 0; c < nconss; ++c )
    {
+      SCIP_Bool success;
+
       cons = conss[c];
       assert(cons != NULL);
       conshdlr = SCIPconsGetHdlr(cons); /*lint !e613*/
@@ -3235,26 +3489,75 @@ void determineTotalNumberLinearConss(
 
       conshdlrname = SCIPconshdlrGetName(conshdlr);
 
-      if( strcmp(conshdlrname, "linear") == 0 )
+      if( strcmp(conshdlrname, "and") == 0 )
+         continue;
+
+      if( strcmp(conshdlrname, "pseudoboolean") == 0 )
       {
-         if( ! SCIPisInfinity(scip, SCIPgetLhsLinear(scip, cons)) )
-            ++(*nsplitlinearconss);
+         if( SCIPgetIndVarPseudoboolean(scip, cons) != NULL )
+            ++(*nindicatorconss);
 
-         if( ! SCIPisInfinity(scip, SCIPgetRhsLinear(scip, cons)) )
-            ++(*nsplitlinearconss);
-
-         ++(*nlinearconss);
+         continue;
       }
 
-      if( strcmp(conshdlrname, "varbound") == 0 )
+      if( strcmp(conshdlrname, "indicator") == 0 )
       {
-         if( ! SCIPisInfinity(scip, SCIPgetLhsVarbound(scip, cons)) )
-            ++(*nsplitlinearconss);
+         ++(*nindicatorconss);
 
-         if( ! SCIPisInfinity(scip, SCIPgetRhsVarbound(scip, cons)) )
-            ++(*nsplitlinearconss);
+         continue;
+      }
 
-         ++(*nlinearconss);
+      if( SCIPisExact(scip) )
+      {
+         SCIP_RATIONAL* lhs;
+         SCIP_RATIONAL* rhs;
+
+         lhs = SCIPconsGetLhsExact(scip, cons, &success);
+
+         if( !success )
+            continue;
+
+         rhs = SCIPconsGetRhsExact(scip, cons, &success);
+
+         if( !success )
+            continue;
+
+         if( SCIPrationalIsEQ(lhs, rhs) )
+            ++(*nlinearconss);
+         else
+         {
+            if( !SCIPrationalIsNegInfinity(lhs) )
+               ++(*nlinearconss);
+
+            if( !SCIPrationalIsInfinity(rhs) )
+               ++(*nlinearconss);
+         }
+      }
+      else
+      {
+         SCIP_Real lhs;
+         SCIP_Real rhs;
+
+         lhs = SCIPconsGetLhs(scip, cons, &success);
+
+         if( !success )
+            continue;
+
+         rhs = SCIPconsGetRhs(scip, cons, &success);
+
+         if( !success )
+            continue;
+
+         if( SCIPisEQ(scip, lhs, rhs) )
+            ++(*nlinearconss);
+         else
+         {
+            if( !SCIPisInfinity(scip, -lhs) )
+               ++(*nlinearconss);
+
+            if( !SCIPisInfinity(scip, rhs) )
+               ++(*nlinearconss);
+         }
       }
    }
 }
@@ -3280,14 +3583,17 @@ SCIP_RETCODE writeOpbConstraints(
 {
    SCIP_CONSHDLR* conshdlr;
    const char* conshdlrname;
-   SCIP_CONS* cons;
+   SCIP_CONS* cons = NULL;
    SCIP_VAR** consvars;
    SCIP_Real* consvals;
-   SCIP_RETCODE retcode;
+   SCIP_Bool topcostfound = FALSE;
+   SCIP_RETCODE retcode = SCIP_OKAY;
    int nconsvars;
    int v, c;
    SCIP_HASHMAP* linconssofindicatorsmap = NULL;
    SCIP_HASHMAP* linconssofpbsmap = NULL;
+   SCIP_RATIONAL* weightexact = NULL;
+   SCIP_Longint weight = 0LL;
 
    assert(scip != NULL);
    assert(file != NULL);
@@ -3297,6 +3603,11 @@ SCIP_RETCODE writeOpbConstraints(
    assert(andvars != NULL || nandvars == 0);
    assert(multisymbol != NULL);
 
+   if( SCIPisExact(scip) )
+   {
+      SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &weightexact) );
+   }
+
    if( transformed )
    {
       conshdlr = SCIPfindConshdlr(scip, "indicator");
@@ -3304,31 +3615,31 @@ SCIP_RETCODE writeOpbConstraints(
       /* find artificial linear constraints which correspond to indicator constraints to avoid double printing */
       if( conshdlr != NULL )
       {
-	 SCIP_CONS** indconss;
-	 int nindconss;
+         SCIP_CONS** indconss;
+         int nindconss;
 
-	 indconss = SCIPconshdlrGetConss(conshdlr);
-	 nindconss = SCIPconshdlrGetNConss(conshdlr);
-	 assert(indconss != NULL || nindconss == 0);
+         indconss = SCIPconshdlrGetConss(conshdlr);
+         nindconss = SCIPconshdlrGetNConss(conshdlr);
+         assert(indconss != NULL || nindconss == 0);
 
-	 if( nindconss > 0 )
-	 {
-	    SCIP_CONS* lincons;
+         if( nindconss > 0 )
+         {
+            SCIP_CONS* lincons;
 
-	    /* create the linear constraint of indicator constraints hash map */
-	    SCIP_CALL( SCIPhashmapCreate(&linconssofindicatorsmap, SCIPblkmem(scip), nindconss) );
-	    assert(indconss != NULL);
+            /* create the linear constraint of indicator constraints hash map */
+            SCIP_CALL( SCIPhashmapCreate(&linconssofindicatorsmap, SCIPblkmem(scip), nindconss) );
+            assert(indconss != NULL);
 
-	    for( c = 0; c < nindconss; ++c )
-	    {
-	       assert(indconss[c] != NULL);
-	       lincons = SCIPgetLinearConsIndicator(indconss[c]);
-	       assert(lincons != NULL);
+            for( c = 0; c < nindconss; ++c )
+            {
+               assert(indconss[c] != NULL);
+               lincons = SCIPgetLinearConsIndicator(indconss[c]);
+               assert(lincons != NULL);
 
-	       /* insert constraint into mapping between */
-	       SCIP_CALL( SCIPhashmapInsert(linconssofindicatorsmap, (void*)lincons, (void*)lincons) );
-	    }
-	 }
+               /* insert constraints into mapping */
+               SCIP_CALL( SCIPhashmapInsert(linconssofindicatorsmap, (void*)lincons, (void*)indconss[c]) );
+            }
+         }
       }
 
       conshdlr = SCIPfindConshdlr(scip, "pseudoboolean");
@@ -3336,34 +3647,34 @@ SCIP_RETCODE writeOpbConstraints(
       /* find artifical linear constraints which correspond to indicator constraints to avoid double printing */
       if( conshdlr != NULL )
       {
-	 SCIP_CONS** pbconss;
-	 int npbconss;
+         SCIP_CONS** pbconss;
+         int npbconss;
 
-	 pbconss = SCIPconshdlrGetConss(conshdlr);
-	 npbconss = SCIPconshdlrGetNConss(conshdlr);
-	 assert(pbconss != NULL || npbconss == 0);
+         pbconss = SCIPconshdlrGetConss(conshdlr);
+         npbconss = SCIPconshdlrGetNConss(conshdlr);
+         assert(pbconss != NULL || npbconss == 0);
 
-	 if( npbconss > 0 )
-	 {
-	    SCIP_CONS* lincons;
+         if( npbconss > 0 )
+         {
+            SCIP_CONS* lincons;
 
-	    /* create the linear constraint of indicator constraints hash map */
-	    SCIP_CALL( SCIPhashmapCreate(&linconssofpbsmap, SCIPblkmem(scip), npbconss) );
+            /* create the linear constraint of indicator constraints hash map */
+            SCIP_CALL( SCIPhashmapCreate(&linconssofpbsmap, SCIPblkmem(scip), npbconss) );
 
-	    for( c = 0; c < npbconss; ++c )
-	    {
-	       assert(pbconss[c] != NULL); /*lint !e613*/
-	       lincons = SCIPgetLinearConsPseudoboolean(scip, pbconss[c]); /*lint !e613*/
-	       assert(lincons != NULL);
+            for( c = 0; c < npbconss; ++c )
+            {
+               assert(pbconss[c] != NULL); /*lint !e613*/
+               lincons = SCIPgetLinearConsPseudoboolean(scip, pbconss[c]); /*lint !e613*/
+               assert(lincons != NULL);
 
-	       /* insert constraint into mapping between */
-	       SCIP_CALL( SCIPhashmapInsert(linconssofpbsmap, (void*)lincons, (void*)lincons) );
-	    }
-	 }
+               /* insert constraints into mapping */
+               SCIP_CALL( SCIPhashmapInsert(linconssofpbsmap, (void*)lincons, (void*)pbconss[c]) );
+            }
+         }
       }
    }
    /* in original space we cannot ask the constraint handler for its constraints, therefore we have to loop over all
-    * original to check for artificial linear once
+    * original constraints to check for artificial linear constraints
     */
    else
    {
@@ -3374,53 +3685,49 @@ SCIP_RETCODE writeOpbConstraints(
       /* loop over all constraint for printing */
       for( c = 0; c < nconss; ++c )
       {
-	 conshdlr = SCIPconsGetHdlr(conss[c]); /*lint !e613*/
-	 assert(conshdlr != NULL);
+         conshdlr = SCIPconsGetHdlr(conss[c]); /*lint !e613*/
+         assert(conshdlr != NULL);
 
-	 conshdlrname = SCIPconshdlrGetName(conshdlr);
+         conshdlrname = SCIPconshdlrGetName(conshdlr);
 
-	 if( strcmp(conshdlrname, "pseudoboolean") == 0 )
-	 {
-	    if( !pbhashmapcreated )
-	    {
-	       /* create the linear constraint of indicator constraints hash map */
-	       SCIP_CALL( SCIPhashmapCreate(&linconssofpbsmap, SCIPblkmem(scip), nconss) );
-	       pbhashmapcreated = TRUE;
-	    }
+         if( strcmp(conshdlrname, "pseudoboolean") == 0 )
+         {
+            if( !pbhashmapcreated )
+            {
+               /* create the linear constraint of indicator constraints hash map */
+               SCIP_CALL( SCIPhashmapCreate(&linconssofpbsmap, SCIPblkmem(scip), nconss) );
+               pbhashmapcreated = TRUE;
+            }
 
-	    lincons = SCIPgetLinearConsPseudoboolean(scip, conss[c]); /*lint !e613*/
-	    assert(lincons != NULL);
+            lincons = SCIPgetLinearConsPseudoboolean(scip, conss[c]); /*lint !e613*/
+            assert(lincons != NULL);
 
-	    /* insert constraint into mapping between */
-	    SCIP_CALL( SCIPhashmapInsert(linconssofpbsmap, (void*)lincons, (void*)lincons) );
-	 }
-	 else if( strcmp(conshdlrname, "indicator") == 0 )
-	 {
-	    if( !indhashmapcreated )
-	    {
-	       /* create the linear constraint of indicator constraints hash map */
-	       SCIP_CALL( SCIPhashmapCreate(&linconssofindicatorsmap, SCIPblkmem(scip), nconss) );
-	       indhashmapcreated = TRUE;
-	    }
+            /* insert constraints into mapping */
+            SCIP_CALL( SCIPhashmapInsert(linconssofpbsmap, (void*)lincons, (void*)conss[c]) );
+         }
+         else if( strcmp(conshdlrname, "indicator") == 0 )
+         {
+            if( !indhashmapcreated )
+            {
+               /* create the linear constraint of indicator constraints hash map */
+               SCIP_CALL( SCIPhashmapCreate(&linconssofindicatorsmap, SCIPblkmem(scip), nconss) );
+               indhashmapcreated = TRUE;
+            }
 
-	    lincons = SCIPgetLinearConsIndicator(conss[c]); /*lint !e613*/
-	    assert(lincons != NULL);
+            lincons = SCIPgetLinearConsIndicator(conss[c]); /*lint !e613*/
+            assert(lincons != NULL);
 
-	    /* insert constraint into mapping between */
-	    SCIP_CALL( SCIPhashmapInsert(linconssofindicatorsmap, (void*)lincons, (void*)lincons) );
-	 }
+            /* insert constraint into mapping */
+            SCIP_CALL( SCIPhashmapInsert(linconssofindicatorsmap, (void*)lincons, (void*)conss[c]) );
+         }
       }
    }
-
-   retcode = SCIP_OKAY;
-   cons = NULL;
 
    /* loop over all constraint for printing */
    for( c = 0; c < nconss && retcode == SCIP_OKAY; ++c )
    {
-      SCIP_CONS* artcons;
-
-      artcons = NULL;
+      SCIP_CONS* artcons = NULL;
+      SCIP_VAR* indvar = NULL;
 
       cons = conss[c]; /*lint !e613 */
       assert(cons != NULL);
@@ -3431,362 +3738,367 @@ SCIP_RETCODE writeOpbConstraints(
       conshdlrname = SCIPconshdlrGetName(conshdlr);
       assert(transformed == SCIPconsIsTransformed(cons));
 
-      /* in case the transformed is written only constraint are posted which are enabled in the current node */
+      /* in case the transformed problem is written only constraints are posted which are enabled in the current node */
       assert(!transformed || SCIPconsIsEnabled(cons));
 
-      if( linconssofpbsmap != NULL )
-	 artcons = (SCIP_CONS*) SCIPhashmapGetImage(linconssofpbsmap, (void*)cons);
-      if( artcons == NULL && linconssofindicatorsmap != NULL )
-	 artcons = (SCIP_CONS*) SCIPhashmapGetImage(linconssofindicatorsmap, (void*)cons);
-
-      if( artcons == NULL )
+      if( linconssofindicatorsmap != NULL )
       {
-	 if( strcmp(conshdlrname, "linear") == 0 )
-	 {
-	    if( SCIPgetNVarsLinear(scip, cons) == 0 )
-	    {
-	       if( SCIPisGT(scip, SCIPgetLhsLinear(scip, cons), SCIPgetRhsLinear(scip, cons)) )
-	       {
-		  SCIPerrorMessage("Cannot print empty violated constraint %s, %g <= %g is not fulfilled\n",
-		     SCIPconsGetName(cons), SCIPgetLhsLinear(scip, cons), SCIPgetRhsLinear(scip, cons));
-	       }
-	       continue;
-	    }
+         artcons = (SCIP_CONS*)SCIPhashmapGetImage(linconssofindicatorsmap, (void*)cons);
 
-	    if( existands )
-	    {
-	       retcode = printNonLinearCons(scip, file,
+         if( artcons != NULL )
+            continue;
+      }
+
+      if( weightexact != NULL )
+         SCIPrationalSetReal(weightexact, 0.0);
+      else
+         weight = 0LL;
+
+      if( linconssofpbsmap != NULL )
+      {
+         artcons = (SCIP_CONS*)SCIPhashmapGetImage(linconssofpbsmap, (void*)cons);
+
+         if( artcons != NULL )
+         {
+            indvar = SCIPgetIndVarPseudoboolean(scip, artcons);
+
+            if( indvar != NULL )
+            {
+               SCIP_Bool isweightzero;
+
+               if( weightexact != NULL )
+               {
+                  SCIPrationalSetRational(weightexact, SCIPvarGetObjExact(indvar));
+                  isweightzero = SCIPrationalIsZero(weightexact);
+               }
+               else
+               {
+                  weight = (SCIP_Longint)SCIPround(scip, SCIPvarGetObj(indvar));
+                  isweightzero = (weight == 0LL);
+               }
+
+               if( isweightzero )
+               {
+                  /* pseudoboolean constraint not printed because weight of this soft constraint is zero */
+                  SCIPinfoMessage(scip, file, "* ");
+                  SCIP_CALL( SCIPprintCons(scip, artcons, file) );
+                  SCIPinfoMessage(scip, file, ";\n");
+                  continue;
+               }
+            }
+         }
+      }
+
+      /* if we found the topcost linear inequality which gives us the maximal cost which could be violated,
+       * we can stop printing because it is an artificial constraint
+       */
+      if( strstr(SCIPconsGetName(cons), TOPCOSTCONSNAME) != NULL )
+      {
+         if( topcostfound )
+            SCIPwarningMessage(scip, "further topcost constraint <%s> will be considered as hard constraint\n", SCIPconsGetName(cons));
+         else
+         {
+            topcostfound = TRUE;
+
+            continue;
+         }
+      }
+
+      if( strcmp(conshdlrname, "linear") == 0 )
+      {
+         if( existands )
+         {
+            retcode = printNonLinearCons(scip, file,
                   SCIPgetVarsLinear(scip, cons), SCIPgetValsLinear(scip, cons), SCIPgetNVarsLinear(scip, cons),
-                  SCIPgetLhsLinear(scip, cons),  SCIPgetRhsLinear(scip, cons), resvars, nresvars, andvars, nandvars,
-                  0LL, transformed, multisymbol);
-	    }
-	    else
-	    {
-	       retcode = printLinearCons(scip, file,
+                  SCIPgetLhsLinear(scip, cons), SCIPgetRhsLinear(scip, cons), resvars, nresvars, andvars, nandvars,
+                  weight, transformed, multisymbol);
+         }
+         else
+         {
+            retcode = printLinearCons(scip, file,
                   SCIPgetVarsLinear(scip, cons), SCIPgetValsLinear(scip, cons), SCIPgetNVarsLinear(scip, cons),
-                  SCIPgetLhsLinear(scip, cons),  SCIPgetRhsLinear(scip, cons), 0LL, transformed, multisymbol);
-	    }
-	 }
-	 else if( strcmp(conshdlrname, "setppc") == 0 )
-	 {
-	    consvars = SCIPgetVarsSetppc(scip, cons);
-	    nconsvars = SCIPgetNVarsSetppc(scip, cons);
+                  SCIPgetLhsLinear(scip, cons), SCIPgetRhsLinear(scip, cons), weight, transformed, multisymbol);
+         }
+      }
+      else if( strcmp(conshdlrname, "setppc") == 0 )
+      {
+         consvars = SCIPgetVarsSetppc(scip, cons);
+         nconsvars = SCIPgetNVarsSetppc(scip, cons);
 
-	    if( nconsvars == 0 )
-	       continue;
-
-	    switch( SCIPgetTypeSetppc(scip, cons) )
-	    {
-	    case SCIP_SETPPCTYPE_PARTITIONING :
-	       if( existands )
-	       {
-		  retcode = printNonLinearCons(scip, file, consvars, NULL, nconsvars, 1.0, 1.0, resvars, nresvars,
-                     andvars, nandvars, 0LL, transformed, multisymbol);
-	       }
-	       else
-	       {
-		  retcode = printLinearCons(scip, file,
-                     consvars, NULL, nconsvars, 1.0, 1.0, 0LL, transformed, multisymbol);
-	       }
-	       break;
-	    case SCIP_SETPPCTYPE_PACKING :
-	       if( existands )
-	       {
-		  retcode = printNonLinearCons(scip, file,
+         switch( SCIPgetTypeSetppc(scip, cons) )
+         {
+         case SCIP_SETPPCTYPE_PARTITIONING :
+            if( existands )
+            {
+               retcode = printNonLinearCons(scip, file, consvars, NULL, nconsvars, 1.0, 1.0, resvars, nresvars,
+                     andvars, nandvars, weight, transformed, multisymbol);
+            }
+            else
+            {
+               retcode = printLinearCons(scip, file,
+                     consvars, NULL, nconsvars, 1.0, 1.0, weight, transformed, multisymbol);
+            }
+            break;
+         case SCIP_SETPPCTYPE_PACKING :
+            if( existands )
+            {
+               retcode = printNonLinearCons(scip, file,
                      consvars, NULL, nconsvars, -SCIPinfinity(scip), 1.0, resvars, nresvars, andvars, nandvars,
-                     0LL, transformed, multisymbol);
-	       }
-	       else
-	       {
-		  retcode = printLinearCons(scip, file,
-                     consvars, NULL, nconsvars, -SCIPinfinity(scip), 1.0, 0LL, transformed, multisymbol);
-	       }
-	       break;
-	    case SCIP_SETPPCTYPE_COVERING :
-	       if( existands )
-	       {
-		  retcode = printNonLinearCons(scip, file,
+                     weight, transformed, multisymbol);
+            }
+            else
+            {
+               retcode = printLinearCons(scip, file,
+                     consvars, NULL, nconsvars, -SCIPinfinity(scip), 1.0, weight, transformed, multisymbol);
+            }
+            break;
+         case SCIP_SETPPCTYPE_COVERING :
+            if( existands )
+            {
+               retcode = printNonLinearCons(scip, file,
                      consvars, NULL, nconsvars, 1.0, SCIPinfinity(scip), resvars, nresvars, andvars, nandvars,
-                     0LL, transformed, multisymbol);
-	       }
-	       else
-	       {
-		  retcode = printLinearCons(scip, file,
-                     consvars, NULL, nconsvars, 1.0, SCIPinfinity(scip), 0LL, transformed, multisymbol);
-	       }
-	       break;
-	    }
-	 }
-	 else if( strcmp(conshdlrname, "logicor") == 0 )
-	 {
-	    if( SCIPgetNVarsLogicor(scip, cons) == 0 )
-	       continue;
-
-	    if( existands )
-	    {
-	       retcode = printNonLinearCons(scip, file,
+                     weight, transformed, multisymbol);
+            }
+            else
+            {
+               retcode = printLinearCons(scip, file,
+                     consvars, NULL, nconsvars, 1.0, SCIPinfinity(scip), weight, transformed, multisymbol);
+            }
+            break;
+         }
+      }
+      else if( strcmp(conshdlrname, "logicor") == 0 )
+      {
+         if( existands )
+         {
+            retcode = printNonLinearCons(scip, file,
                   SCIPgetVarsLogicor(scip, cons), NULL, SCIPgetNVarsLogicor(scip, cons), 1.0, SCIPinfinity(scip),
-                  resvars, nresvars, andvars, nandvars, 0LL, transformed, multisymbol);
-	    }
-	    else
-	    {
-	       retcode = printLinearCons(scip, file,
+                  resvars, nresvars, andvars, nandvars, weight, transformed, multisymbol);
+         }
+         else
+         {
+            retcode = printLinearCons(scip, file,
                   SCIPgetVarsLogicor(scip, cons), NULL, SCIPgetNVarsLogicor(scip, cons),
-                  1.0, SCIPinfinity(scip), 0LL, transformed, multisymbol);
-	    }
-	 }
-	 else if( strcmp(conshdlrname, "knapsack") == 0 )
-	 {
-	    SCIP_Longint* weights;
+                  1.0, SCIPinfinity(scip), weight, transformed, multisymbol);
+         }
+      }
+      else if( strcmp(conshdlrname, "knapsack") == 0 )
+      {
+         SCIP_Longint* weights;
 
-	    consvars = SCIPgetVarsKnapsack(scip, cons);
-	    nconsvars = SCIPgetNVarsKnapsack(scip, cons);
+         consvars = SCIPgetVarsKnapsack(scip, cons);
+         nconsvars = SCIPgetNVarsKnapsack(scip, cons);
 
-	    if( nconsvars == 0 )
-	       continue;
+         /* copy Longint array to SCIP_Real array */
+         weights = SCIPgetWeightsKnapsack(scip, cons);
+         SCIP_CALL( SCIPallocBufferArray(scip, &consvals, nconsvars) );
+         for( v = 0; v < nconsvars; ++v )
+            consvals[v] = (SCIP_Real)weights[v];
 
-	    /* copy Longint array to SCIP_Real array */
-	    weights = SCIPgetWeightsKnapsack(scip, cons);
-	    SCIP_CALL( SCIPallocBufferArray(scip, &consvals, nconsvars) );
-	    for( v = 0; v < nconsvars; ++v )
-	       consvals[v] = (SCIP_Real)weights[v];
-
-	    if( existands )
-	    {
-	       retcode = printNonLinearCons(scip, file, consvars, consvals, nconsvars, -SCIPinfinity(scip),
+         if( existands )
+         {
+            retcode = printNonLinearCons(scip, file, consvars, consvals, nconsvars, -SCIPinfinity(scip),
                   (SCIP_Real) SCIPgetCapacityKnapsack(scip, cons), resvars, nresvars, andvars, nandvars,
-                  0LL, transformed, multisymbol);
-	    }
-	    else
-	    {
-	       retcode = printLinearCons(scip, file, consvars, consvals, nconsvars, -SCIPinfinity(scip),
-                  (SCIP_Real) SCIPgetCapacityKnapsack(scip, cons), 0LL, transformed, multisymbol);
-	    }
+                  weight, transformed, multisymbol);
+         }
+         else
+         {
+            retcode = printLinearCons(scip, file, consvars, consvals, nconsvars, -SCIPinfinity(scip),
+                  (SCIP_Real) SCIPgetCapacityKnapsack(scip, cons), weight, transformed, multisymbol);
+         }
 
-	    SCIPfreeBufferArray(scip, &consvals);
-	 }
-	 else if( strcmp(conshdlrname, "varbound") == 0 )
-	 {
-	    SCIP_CALL( SCIPallocBufferArray(scip, &consvars, 2) );
-	    SCIP_CALL( SCIPallocBufferArray(scip, &consvals, 2) );
+         SCIPfreeBufferArray(scip, &consvals);
+      }
+      else if( strcmp(conshdlrname, "varbound") == 0 )
+      {
+         SCIP_CALL( SCIPallocBufferArray(scip, &consvars, 2) );
+         SCIP_CALL( SCIPallocBufferArray(scip, &consvals, 2) );
 
-	    consvars[0] = SCIPgetVarVarbound(scip, cons);
-	    consvars[1] = SCIPgetVbdvarVarbound(scip, cons);
+         consvars[0] = SCIPgetVarVarbound(scip, cons);
+         consvars[1] = SCIPgetVbdvarVarbound(scip, cons);
 
-	    consvals[0] = 1.0;
-	    consvals[1] = SCIPgetVbdcoefVarbound(scip, cons);
+         consvals[0] = 1.0;
+         consvals[1] = SCIPgetVbdcoefVarbound(scip, cons);
 
-	    if( existands )
-	    {
-	       retcode = printNonLinearCons(scip, file, consvars, consvals, 2, SCIPgetLhsVarbound(scip, cons),
-                  SCIPgetRhsVarbound(scip, cons), resvars, nresvars, andvars, nandvars, 0LL, transformed, multisymbol);
-	    }
-	    else
-	    {
-	       retcode = printLinearCons(scip, file, consvars, consvals, 2, SCIPgetLhsVarbound(scip, cons),
-		     SCIPgetRhsVarbound(scip, cons), 0LL, transformed, multisymbol);
-	    }
+         if( existands )
+         {
+            retcode = printNonLinearCons(scip, file, consvars, consvals, 2, SCIPgetLhsVarbound(scip, cons),
+                  SCIPgetRhsVarbound(scip, cons), resvars, nresvars, andvars, nandvars, weight, transformed, multisymbol);
+         }
+         else
+         {
+            retcode = printLinearCons(scip, file, consvars, consvals, 2, SCIPgetLhsVarbound(scip, cons),
+               SCIPgetRhsVarbound(scip, cons), weight, transformed, multisymbol);
+         }
 
-	    SCIPfreeBufferArray(scip, &consvars);
-	    SCIPfreeBufferArray(scip, &consvals);
-	 }
-	 else if( strcmp(conshdlrname, "pseudoboolean") == 0 )
-	 {
-	    SCIP_VAR*** termvars;
-	    int* ntermvars;
-	    int termvarssize;
-	    SCIP_CONS** andconss;
-	    SCIP_Real* andcoefs ;
-	    SCIP_VAR** linvars;
-	    SCIP_Real* lincoefs ;
-	    int nlinvars;
-	    int t;
+         SCIPfreeBufferArray(scip, &consvals);
+         SCIPfreeBufferArray(scip, &consvars);
+      }
+      else if( strcmp(conshdlrname, "exactlinear") == 0 )
+      {
+         assert(SCIPisExact(scip));
 
-	    /* get the required array size for the variables array and for the number of variables in each variable array */
-	    termvarssize = SCIPgetNAndsPseudoboolean(scip, cons);
-	    assert(termvarssize >= 0);
+         /**@todo add printNonLinearConsExact() for printing exact pseudoboolean */
+         if( existands )
+            retcode = SCIP_INVALIDDATA;
+         else
+         {
+            retcode = printLinearConsExact(scip, file,
+                  SCIPgetVarsExactLinear(scip, cons), SCIPgetValsExactLinear(scip, cons),
+                  SCIPgetNVarsExactLinear(scip, cons), SCIPgetLhsExactLinear(scip, cons),
+                  SCIPgetRhsExactLinear(scip, cons), weightexact, transformed, multisymbol);
+         }
+      }
+      else if( strcmp(conshdlrname, "indicator") == 0 )
+      {
+         SCIP_CONS* lincons;
+         SCIP_VAR* slackvar;
 
-	    /* allocate temporary memory */
-	    SCIP_CALL( SCIPallocBufferArray(scip, &andconss, termvarssize) );
-	    SCIP_CALL( SCIPallocBufferArray(scip, &termvars, termvarssize) );
-	    SCIP_CALL( SCIPallocBufferArray(scip, &andcoefs, termvarssize) );
-	    SCIP_CALL( SCIPallocBufferArray(scip, &ntermvars, termvarssize) );
+         /* get artificial binary indicator variables */
+         indvar = SCIPgetBinaryVarIndicator(cons);
+         assert(indvar != NULL);
 
-	    /* get all corresponding and-constraints and therefor all variables */
-	    SCIP_CALL( SCIPgetAndDatasPseudoboolean(scip, cons, andconss, andcoefs, &termvarssize) );
-	    for( t = termvarssize - 1; t >= 0; --t )
-	    {
-	       termvars[t] = SCIPgetVarsAnd(scip, andconss[t]);
-	       ntermvars[t] = SCIPgetNVarsAnd(scip, andconss[t]);
-	    }
+         if( SCIPvarGetStatus(indvar) == SCIP_VARSTATUS_NEGATED )
+         {
+            indvar = SCIPvarGetNegationVar(indvar);
+            assert(indvar != NULL);
+            assert(SCIPvarGetStatus(indvar) != SCIP_VARSTATUS_AGGREGATED && SCIPvarGetStatus(indvar) != SCIP_VARSTATUS_MULTAGGR);
 
-	    /* gets number of linear variables without artificial terms variables of pseudoboolean constraint */
-	    nlinvars = SCIPgetNLinVarsWithoutAndPseudoboolean(scip, cons);
+            /* get the soft cost of this constraint */
+            weight = (SCIP_Longint)SCIPround(scip, SCIPvarGetObj(indvar));
+         }
+         else
+         {
+            assert(SCIPvarGetStatus(indvar) != SCIP_VARSTATUS_AGGREGATED && SCIPvarGetStatus(indvar) != SCIP_VARSTATUS_MULTAGGR);
 
-	    /* allocate temporary memory */
-	    SCIP_CALL( SCIPallocBufferArray(scip, &linvars, nlinvars) );
-	    SCIP_CALL( SCIPallocBufferArray(scip, &lincoefs, nlinvars) );
+            /* get the soft cost of this constraint */
+            weight = (SCIP_Longint)SCIPround(scip, -SCIPvarGetObj(indvar));
+         }
 
-	    /* gets linear constraint of pseudoboolean constraint */
-	    SCIP_CALL( SCIPgetLinDatasWithoutAndPseudoboolean(scip, cons, linvars, lincoefs, &nlinvars) );
+         /* get artificial slack variable */
+         slackvar = SCIPgetSlackVarIndicator(cons);
+         assert(slackvar != NULL);
 
-	    retcode = printPseudobooleanCons(scip, file, linvars, lincoefs, nlinvars,
-               termvars, ntermvars, andcoefs, termvarssize, SCIPgetIndVarPseudoboolean(scip, cons),
-               SCIPgetLhsPseudoboolean(scip, cons), SCIPgetRhsPseudoboolean(scip, cons), transformed, multisymbol);
+         /* only need to print indicator constraints with weights on their indicator variable */
+         if( weight != 0 )
+         {
+            SCIP_VAR** scipvarslinear;
+            SCIP_Real* scipvalslinear;
+            SCIP_Bool cont;
+            int nonbinarypos;
 
-	    /* free temporary memory */
-	    SCIPfreeBufferArray(scip, &lincoefs);
-	    SCIPfreeBufferArray(scip, &linvars);
-	    SCIPfreeBufferArray(scip, &ntermvars);
-	    SCIPfreeBufferArray(scip, &andcoefs);
-	    SCIPfreeBufferArray(scip, &termvars);
-	    SCIPfreeBufferArray(scip, &andconss);
-	 }
-	 else if( strcmp(conshdlrname, "indicator") == 0 )
-	 {
-	    SCIP_CONS* lincons;
-	    SCIP_VAR* indvar;
-	    SCIP_VAR* slackvar;
-	    SCIP_Longint weight;
+            lincons = SCIPgetLinearConsIndicator(cons);
+            assert(lincons != NULL);
 
-	    /* get artificial binary indicator variables */
-	    indvar = SCIPgetBinaryVarIndicator(cons);
-	    assert(indvar != NULL);
+            nconsvars = SCIPgetNVarsLinear(scip, lincons);
+            scipvarslinear = SCIPgetVarsLinear(scip, lincons);
+            scipvalslinear = SCIPgetValsLinear(scip, lincons);
 
-	    if( SCIPvarGetStatus(indvar) == SCIP_VARSTATUS_NEGATED )
-	    {
-	       indvar = SCIPvarGetNegationVar(indvar);
-	       assert(indvar != NULL);
-	       assert(SCIPvarGetStatus(indvar) != SCIP_VARSTATUS_AGGREGATED && SCIPvarGetStatus(indvar) != SCIP_VARSTATUS_MULTAGGR);
+            /* allocate temporary memory */
+            SCIP_CALL( SCIPduplicateBufferArray(scip, &consvars, scipvarslinear, nconsvars) );
+            SCIP_CALL( SCIPduplicateBufferArray(scip, &consvals, scipvalslinear, nconsvars) );
 
-	       /* get the soft cost of this constraint */
-	       weight = (SCIP_Longint) SCIPvarGetObj(indvar);
-	    }
-	    else
-	    {
-	       assert(SCIPvarGetStatus(indvar) != SCIP_VARSTATUS_AGGREGATED && SCIPvarGetStatus(indvar) != SCIP_VARSTATUS_MULTAGGR);
+            nonbinarypos = -1;
+            cont = FALSE;
 
-	       /* get the soft cost of this constraint */
-	       weight = -(SCIP_Longint) SCIPvarGetObj(indvar);
-	    }
+            /* find non-binary variable */
+            for( v = 0; v < nconsvars; ++v )
+            {
+               if( SCIPvarGetType(consvars[v]) == SCIP_VARTYPE_CONTINUOUS )
+               {
+                  if( consvars[v] == slackvar )
+                  {
+                     assert(nonbinarypos == -1);
+                     nonbinarypos = v;
+                  }
+                  else
+                  {
+                     SCIPwarningMessage(scip, "cannot print linear constraint <%s> of indicator constraint <%s> because it has more than one non-binary variable\n", SCIPconsGetName(lincons), SCIPconsGetName(cons) );
+                     SCIPinfoMessage(scip, file, "* ");
+                     SCIP_CALL( SCIPprintCons(scip, cons, file) );
+                     SCIPinfoMessage(scip, file, ";\n");
+                     cont = TRUE;
+                     break;
+                  }
+               }
+            }
 
-	    /* get artificial slack variable */
-	    slackvar = SCIPgetSlackVarIndicator(cons);
-	    assert(slackvar != NULL);
+            /* if we have not found any non-binary variable we do not print the constraint, maybe we should ??? */
+            if( nonbinarypos == -1 )
+            {
+               SCIPwarningMessage(scip, "cannot print linear constraint <%s> of indicator constraint <%s> because it has no slack variable\n", SCIPconsGetName(lincons), SCIPconsGetName(cons) );
+               SCIPinfoMessage(scip, file, "* ");
+               SCIP_CALL( SCIPprintCons(scip, cons, file) );
+               SCIPinfoMessage(scip, file, ";\n");
 
-	    /* only need to print indicator constraints with weights on their indicator variable */
-	    if( weight != 0 )
-	    {
-	       SCIP_VAR** scipvarslinear;
-	       SCIP_Real* scipvalslinear;
-	       SCIP_Bool cont;
-	       int nonbinarypos;
+               /* free temporary memory */
+               SCIPfreeBufferArray(scip, &consvals);
+               SCIPfreeBufferArray(scip, &consvars);
+               continue;
+            }
 
-	       lincons = SCIPgetLinearConsIndicator(cons);
-	       assert(lincons != NULL);
+            /* if the constraint has more than two non-binary variables is not printable and we go to the next */
+            if( cont )
+            {
+               /* free temporary memory */
+               SCIPfreeBufferArray(scip, &consvals);
+               SCIPfreeBufferArray(scip, &consvars);
+               continue;
+            }
 
-	       nconsvars = SCIPgetNVarsLinear(scip, lincons);
-	       scipvarslinear = SCIPgetVarsLinear(scip, lincons);
-	       scipvalslinear = SCIPgetValsLinear(scip, lincons);
+            assert(0 <= nonbinarypos && nonbinarypos < nconsvars);
 
-	       /* allocate temporary memory */
-	       SCIP_CALL( SCIPduplicateBufferArray(scip, &consvars, scipvarslinear, nconsvars) );
-	       SCIP_CALL( SCIPduplicateBufferArray(scip, &consvals, scipvalslinear, nconsvars) );
+            /* remove slackvariable in linear constraint for printing */
+            --nconsvars;
+            consvars[nonbinarypos] = consvars[nconsvars];
+            consvals[nonbinarypos] = consvals[nconsvars];
 
-	       nonbinarypos = -1;
-	       cont = FALSE;
-
-	       /* find non-binary variable */
-	       for( v = 0; v < nconsvars; ++v )
-	       {
-		  if( SCIPvarGetType(consvars[v]) != SCIP_VARTYPE_BINARY )
-		  {
-		     if( consvars[v] == slackvar )
-		     {
-			assert(nonbinarypos == -1);
-			nonbinarypos = v;
-		     }
-		     else
-		     {
-			SCIPwarningMessage(scip, "cannot print linear constraint <%s> of indicator constraint <%s> because it has more than one non-binary variable\n", SCIPconsGetName(lincons), SCIPconsGetName(cons) );
-			SCIPinfoMessage(scip, file, "* ");
-			SCIP_CALL( SCIPprintCons(scip, cons, file) );
-			SCIPinfoMessage(scip, file, ";\n");
-			cont = TRUE;
-			break;
-		     }
-		  }
-	       }
-
-	       /* if we have not found any non-binary variable we do not print the constraint, maybe we should ??? */
-	       if( nonbinarypos == -1 )
-	       {
-		  SCIPwarningMessage(scip, "cannot print linear constraint <%s> of indicator constraint <%s> because it has no slack variable\n", SCIPconsGetName(lincons), SCIPconsGetName(cons) );
-		  SCIPinfoMessage(scip, file, "* ");
-		  SCIP_CALL( SCIPprintCons(scip, cons, file) );
-		  SCIPinfoMessage(scip, file, ";\n");
-
-		  /* free temporary memory */
-		  SCIPfreeBufferArray(scip, &consvals);
-		  SCIPfreeBufferArray(scip, &consvars);
-		  continue;
-	       }
-
-	       /* if the constraint has more than two non-binary variables is not printable and we go to the next */
-	       if( cont )
-	       {
-		  /* free temporary memory */
-		  SCIPfreeBufferArray(scip, &consvals);
-		  SCIPfreeBufferArray(scip, &consvars);
-		  continue;
-	       }
-
-	       assert(0 <= nonbinarypos && nonbinarypos < nconsvars);
-
-	       /* remove slackvariable in linear constraint for printing */
-	       --nconsvars;
-	       consvars[nonbinarypos] = consvars[nconsvars];
-	       consvals[nonbinarypos] = consvals[nconsvars];
-
-	       if( existands )
-	       {
-		  retcode = printNonLinearCons(scip, file,
+            if( existands )
+            {
+               retcode = printNonLinearCons(scip, file,
                      consvars, consvals, nconsvars, SCIPgetLhsLinear(scip, lincons),  SCIPgetRhsLinear(scip, lincons),
                      resvars, nresvars, andvars, nandvars,
                      weight, transformed, multisymbol);
-	       }
-	       else
-	       {
-		  retcode = printLinearCons(scip, file,
+            }
+            else
+            {
+               retcode = printLinearCons(scip, file,
                      consvars, consvals, nconsvars, SCIPgetLhsLinear(scip, lincons), SCIPgetRhsLinear(scip, lincons),
                      weight, transformed, multisymbol);
-	       }
+            }
 
-	       /* free temporary memory */
-	       SCIPfreeBufferArray(scip, &consvals);
-	       SCIPfreeBufferArray(scip, &consvars);
-	    }
-	    else
-	    {
-	       SCIPwarningMessage(scip, "indicator constraint <%s> will not be printed because the indicator variable has no objective value(= weight of this soft constraint)\n", SCIPconsGetName(cons) );
-	       SCIPinfoMessage(scip, file, "* ");
-	       SCIP_CALL( SCIPprintCons(scip, cons, file) );
-	       SCIPinfoMessage(scip, file, ";\n");
-	    }
-	 }
-	 else if( strcmp(conshdlrname, "and") == 0 )
-	 {
-	    /* all resultants of the and constraint will be replaced by all corresponding variables of this constraint,
-	     * so no and-constraint will be printed directly */
-	    assert(existandconshdlr);
-	 }
-	 else
-	 {
-	    SCIPwarningMessage(scip, "constraint handler <%s> cannot print requested format\n", conshdlrname );
-	    SCIPinfoMessage(scip, file, "* ");
-	    SCIP_CALL( SCIPprintCons(scip, cons, file) );
-	    SCIPinfoMessage(scip, file, ";\n");
-	 }
+            /* free temporary memory */
+            SCIPfreeBufferArray(scip, &consvals);
+            SCIPfreeBufferArray(scip, &consvars);
+         }
+         else
+         {
+            SCIPwarningMessage(scip, "indicator constraint <%s> will not be printed because the indicator variable has no objective value(= weight of this soft constraint)\n", SCIPconsGetName(cons) );
+            SCIPinfoMessage(scip, file, "* ");
+            SCIP_CALL( SCIPprintCons(scip, cons, file) );
+            SCIPinfoMessage(scip, file, ";\n");
+         }
+      }
+      else if( strcmp(conshdlrname, "and") == 0 )
+      {
+         /* all resultants of the and constraint will be replaced by all corresponding variables of this constraint,
+          * so no and-constraint will be printed directly
+          */
+         assert(existandconshdlr);
+      }
+      else if( strcmp(conshdlrname, "pseudoboolean") == 0 )
+      {
+         /* all and-resultants in linear constraints will be replaced by the corresponding variable products,
+          * so no pseudoboolean constraint will be printed directly
+          */
+         assert(existands);
+      }
+      else
+      {
+         SCIPwarningMessage(scip, "constraint handler <%s> cannot print requested format\n", conshdlrname );
+         SCIPinfoMessage(scip, file, "* ");
+         SCIP_CALL( SCIPprintCons(scip, cons, file) );
+         SCIPinfoMessage(scip, file, ";\n");
       }
    }
 
@@ -3795,21 +4107,17 @@ SCIP_RETCODE writeOpbConstraints(
       assert(cons != NULL);
 
       SCIPerrorMessage("Cannot print constraint %s with non-integral coefficient or sides in opb-format\n",
-         SCIPconsGetName(cons));
+            SCIPconsGetName(cons));
       SCIP_CALL( SCIPprintCons(scip, cons, stderr) );
       SCIPinfoMessage(scip, file, ";\n");
    }
 
    if( linconssofpbsmap != NULL )
-   {
-      /* free hash map */
       SCIPhashmapFree(&linconssofpbsmap);
-   }
    if( linconssofindicatorsmap != NULL )
-   {
-      /* free hash map */
       SCIPhashmapFree(&linconssofindicatorsmap);
-   }
+   if( weightexact != NULL )
+      SCIPrationalFreeBuffer(SCIPbuffer(scip), &weightexact);
 
    return retcode;
 }
@@ -3875,7 +4183,7 @@ SCIP_RETCODE writeOpbFixedVars(
          if( SCIPhashtableExists(printedfixing, (void*)var) )
             continue;
 
-         (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "+1%s%s%s = %g ;\n", multisymbol, neg ? "~" : "", strstr(SCIPvarGetName(neg ? SCIPvarGetNegationVar(var) : var), "x"), lb);
+         (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "+1%s%s%s = %.15g ;\n", multisymbol, neg ? "~" : "", strstr(SCIPvarGetName(neg ? SCIPvarGetNegationVar(var) : var), "x"), lb);
          appendBuffer(scip, file, linebuffer, &linecnt, buffer);
 
          /* add variable to the hashmap */
@@ -3949,7 +4257,7 @@ SCIP_RETCODE writeOpbRelevantAnds(
          SCIP_CALL( SCIPgetBinvarRepresentative(scip, resvar, &var, &neg) );
 
          assert(SCIPisFeasIntegral(scip, lb));
-         (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "+1%s%s%s = %g ;\n", multisymbol, neg ? "~" : "", strstr(SCIPvarGetName(neg ? SCIPvarGetNegationVar(var) : var), "x"), lb);
+         (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, " +1%s%s%s = %.15g;\n", multisymbol, neg ? "~" : "", strstr(SCIPvarGetName(neg ? SCIPvarGetNegationVar(var) : var), "x"), lb);
          appendBuffer(scip, file, linebuffer, &linecnt, buffer);
 
          /* add variable to the hashmap */
@@ -3963,7 +4271,7 @@ SCIP_RETCODE writeOpbRelevantAnds(
       for( v = nandvars[r] - 1; v >= 0; --v ) /*lint !e613 */
       {
          assert( andvars[r] != NULL );
-	 assert( andvars[r][v] != NULL );
+         assert( andvars[r][v] != NULL );
 
          if( transformed )
          {
@@ -3982,7 +4290,7 @@ SCIP_RETCODE writeOpbRelevantAnds(
             SCIP_CALL( SCIPgetBinvarRepresentative(scip, andvars[r][v], &var, &neg) ); /*lint !e613 */
 
             assert(SCIPisFeasIntegral(scip, lb));
-            (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, "+1%s%s%s = %g ;\n", multisymbol, neg ? "~" : "", strstr(SCIPvarGetName(neg ? SCIPvarGetNegationVar(var) : var), "x"), lb);
+            (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, " +1%s%s%s = %.15g;\n", multisymbol, neg ? "~" : "", strstr(SCIPvarGetName(neg ? SCIPvarGetNegationVar(var) : var), "x"), lb);
             appendBuffer(scip, file, linebuffer, &linecnt, buffer);
 
             /* add variable to the hashmap */
@@ -4014,16 +4322,16 @@ SCIP_RETCODE writeOpbRelevantAnds(
           * constraint because all other variables are free
           */
          for( v = nandvars[r] - 1; v >= 0; --v ) /*lint !e613 */
-	 {
+         {
             assert( andvars[r] != NULL );
-	    assert( andvars[r][v] != NULL );
+            assert( andvars[r][v] != NULL );
 
             if( SCIPvarGetUbLocal(andvars[r][v]) < 0.5 ) /*lint !e613 */
             {
                cont = TRUE;
                break;
             }
-	 }
+         }
 
          if( cont )
             continue;
@@ -4040,16 +4348,16 @@ SCIP_RETCODE writeOpbRelevantAnds(
 
          /* if all variables are already fixed to one, we do not need to print this and constraint */
          for( v = nandvars[r] - 1; v >= 0; --v )
-	 {
+         {
             assert( andvars[r] != NULL );
-	    assert( andvars[r][v] != NULL );
+            assert( andvars[r][v] != NULL );
 
             if( SCIPvarGetLbLocal(andvars[r][v]) < 0.5 ) /*lint !e613 */
             {
                cont = FALSE;
                break;
-	    }
-	 }
+            }
+         }
 
          if( cont )
             continue;
@@ -4143,7 +4451,7 @@ SCIP_RETCODE writeOpbRelevantAnds(
          }
 
          /* print rhslhs */
-         (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, " = %" SCIP_LONGINT_FORMAT " ;\n", rhslhs);
+         (void) SCIPsnprintf(buffer, OPB_MAX_LINELEN, " = %+" SCIP_LONGINT_FORMAT ";\n", rhslhs);
          appendBuffer(scip, file, linebuffer, &linecnt, buffer);
 
          writeBuffer(scip, file, linebuffer, &linecnt);
@@ -4161,9 +4469,12 @@ SCIP_RETCODE writeOpb(
    const char*           name,               /**< problem name */
    SCIP_Bool             transformed,        /**< TRUE iff problem is the transformed problem */
    SCIP_OBJSENSE         objsense,           /**< objective sense */
+   SCIP_Real             objoffset,          /**< objective offset from bound shifting and fixing */
    SCIP_Real             objscale,           /**< scalar applied to objective function; external objective value is
                                               *   extobj = objsense * objscale * (intobj + objoffset) */
-   SCIP_Real             objoffset,          /**< objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*        objoffsetexact,     /**< exact objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*        objscaleexact,      /**< exact scalar applied to objective function; external objective value is
+                                              *   extobjexact = objsense * objscaleexact * (intobjexact + objoffsetexact) */
    SCIP_VAR**            vars,               /**< array with active (binary) variables */
    int                   nvars,              /**< number of active variables in the problem */
    SCIP_CONS**           conss,              /**< array with constraints of the problem */
@@ -4182,7 +4493,7 @@ SCIP_RETCODE writeOpb(
    SCIP_Bool usesymbol;
    SCIP_RETCODE retcode;
    int nlinearconss;
-   int nsplitlinearconss;
+   int nindicatorconss;
 
    assert( scip != NULL );
    assert( vars != NULL || nvars == 0 );
@@ -4193,14 +4504,14 @@ SCIP_RETCODE writeOpb(
    SCIP_CALL( SCIPgetBoolParam(scip, "reading/" READER_NAME "/multisymbol", &usesymbol) );
    (void) SCIPsnprintf(multisymbol, OPB_MAX_LINELEN, "%s", usesymbol ? " * " : " ");
 
-   /* determine how many linear constraints are split */
-   determineTotalNumberLinearConss(scip, conss, nconss, &nlinearconss, &nsplitlinearconss);
+   /* determine how many split linear and indicator constraints exist */
+   determineTotalNumberLinearConss(scip, conss, nconss, &nlinearconss, &nindicatorconss);
 
    /* print statistics as comment to file */
    SCIPinfoMessage(scip, file, "* SCIP STATISTICS\n");
    SCIPinfoMessage(scip, file, "*   Problem name     : %s\n", name);
-   SCIPinfoMessage(scip, file, "*   Variables        : %d (all binary)\n", nvars);
-   SCIPinfoMessage(scip, file, "*   Constraints      : %d\n", nconss - nlinearconss + nsplitlinearconss);
+   SCIPinfoMessage(scip, file, "*   Variables        : %d\n", nvars - nresvars - nindicatorconss);
+   SCIPinfoMessage(scip, file, "*   Constraints      : %d\n", nlinearconss);
 
    /* create a hash table */
    SCIP_CALL( SCIPhashtableCreate(&printedfixing, SCIPblkmem(scip), nvars,
@@ -4208,7 +4519,7 @@ SCIP_RETCODE writeOpb(
 
    /* write objective function */
    SCIP_CALL( writeOpbObjective(scip, file, vars, nvars, resvars, nresvars, andvars, nandvars,
-         objsense, objscale, objoffset, multisymbol, existands, transformed) );
+         objsense, objoffset, objscale, objoffsetexact, objscaleexact, multisymbol, existands, transformed) );
 
    /* write constraints */
    retcode = writeOpbConstraints(scip, file, conss, nconss, vars, nvars, resvars, nresvars, andvars, nandvars,
@@ -4250,19 +4561,22 @@ SCIP_RETCODE SCIPreadOpb(
 
    assert(scip != NULL);  /* for lint */
    assert(reader != NULL);
+   assert(result != NULL);
 
-   /* initialize OPB input data */
+   *result = SCIP_DIDNOTRUN;
+
+   /* initialize OPB input data (use block memory because order can change during execution) */
    opbinput.file = NULL;
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, &opbinput.linebuf, OPB_MAX_LINELEN) );
    opbinput.linebuf[0] = '\0';
    opbinput.linebufsize = OPB_MAX_LINELEN;
-   SCIP_CALL( SCIPallocBufferArray(scip, &opbinput.token, OPB_MAX_LINELEN) );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &opbinput.token, OPB_MAX_LINELEN) );
    opbinput.token[0] = '\0';
-   SCIP_CALL( SCIPallocBufferArray(scip, &opbinput.tokenbuf, OPB_MAX_LINELEN) );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &opbinput.tokenbuf, OPB_MAX_LINELEN) );
    opbinput.tokenbuf[0] = '\0';
    for( i = 0; i < OPB_MAX_PUSHEDTOKENS; ++i )
    {
-      SCIP_CALL( SCIPallocBufferArray(scip, &(opbinput.pushedtokens[i]), OPB_MAX_LINELEN) ); /*lint !e866 */
+      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(opbinput.pushedtokens[i]), OPB_MAX_LINELEN) ); /*lint !e866 */
    }
 
    opbinput.npushedtokens = 0;
@@ -4280,18 +4594,18 @@ SCIP_RETCODE SCIPreadOpb(
 #endif
 
    /* read the file */
-   retcode = readOPBFile(scip, &opbinput, filename);
+   retcode = readOPBFile(scip, reader, &opbinput, filename);
 
    /* free dynamically allocated memory */
    for( i = OPB_MAX_PUSHEDTOKENS - 1; i >= 0; --i )
    {
-      SCIPfreeBufferArrayNull(scip, &(opbinput.pushedtokens[i]));
+      SCIPfreeBlockMemoryArray(scip, &(opbinput.pushedtokens[i]), OPB_MAX_LINELEN);
    }
-   SCIPfreeBufferArrayNull(scip, &opbinput.tokenbuf);
-   SCIPfreeBufferArrayNull(scip, &opbinput.token);
+   SCIPfreeBlockMemoryArray(scip, &opbinput.tokenbuf, OPB_MAX_LINELEN);
+   SCIPfreeBlockMemoryArray(scip, &opbinput.token, OPB_MAX_LINELEN);
    SCIPfreeBlockMemoryArray(scip, &opbinput.linebuf, opbinput.linebufsize);
 
-   if( retcode == SCIP_PLUGINNOTFOUND )
+   if( retcode == SCIP_PLUGINNOTFOUND || retcode == SCIP_INVALIDDATA )
       retcode = SCIP_READERROR;
 
    SCIP_CALL( retcode );
@@ -4321,9 +4635,12 @@ SCIP_RETCODE SCIPwriteOpb(
    const char*           name,               /**< problem name */
    SCIP_Bool             transformed,        /**< TRUE iff problem is the transformed problem */
    SCIP_OBJSENSE         objsense,           /**< objective sense */
+   SCIP_Real             objoffset,          /**< objective offset from bound shifting and fixing */
    SCIP_Real             objscale,           /**< scalar applied to objective function; external objective value is
                                               *   extobj = objsense * objscale * (intobj + objoffset) */
-   SCIP_Real             objoffset,          /**< objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*        objoffsetexact,     /**< exact objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*        objscaleexact,      /**< exact scalar applied to objective function; external objective value is
+                                              *   extobjexact = objsense * objscaleexact * (intobjexact + objoffsetexact) */
    SCIP_VAR**            vars,               /**< array with active variables ordered binary, integer, implicit, continuous */
    int                   nvars,              /**< number of active variables in the problem */
    int                   nbinvars,           /**< number of binary variables */
@@ -4336,26 +4653,32 @@ SCIP_RETCODE SCIPwriteOpb(
    int                   nconss,             /**< number of constraints in the problem */
    SCIP_Bool             genericnames,       /**< should generic variable and constraint names be used */
    SCIP_RESULT*          result              /**< pointer to store the result of the file writing call */
-   )
+   ) /*lint --e{715}*/
 {  /*lint --e{715}*/
+   SCIP_VAR*** andvars;
+   SCIP_VAR** resvars;
+   SCIP_CONSHDLR* indicatorhdlr = SCIPfindConshdlr(scip, "indicator");
+   SCIP_Bool existands;
+   SCIP_Bool existandconshdlr;
+   SCIP_Bool ispseudoboolean;
    SCIP_RETCODE retcode = SCIP_OKAY;
+   int* nandvars;
+   int nintegralvars = nvars - ncontvars;
+   int nindicatorconss = indicatorhdlr != NULL ? SCIPconshdlrGetNConss(indicatorhdlr) : 0;
+   int nresvars;
+   int v;
 
-   if( nvars != nbinvars && (nintvars > 0 || SCIPfindConshdlr(scip, "indicator") != NULL
-         || ncontvars + nimplvars != SCIPconshdlrGetNConss(SCIPfindConshdlr(scip, "indicator"))) )
+   /* check whether problem is pseudoboolean */
+   ispseudoboolean = (ncontvars <= nindicatorconss);
+   for( v = nbinvars; v < nintegralvars && ispseudoboolean; ++v )
    {
-      SCIPwarningMessage(scip, "only binary problems can be written in OPB format.\n");
-      *result = SCIP_DIDNOTRUN;
+      if( !SCIPvarIsBinary(vars[v])
+         && ( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_INTEGER || ++ncontvars > nindicatorconss ) )
+         ispseudoboolean = FALSE;
    }
-   else
-   {
-      SCIP_VAR*** andvars;
-      SCIP_VAR** resvars;
-      int* nandvars;
-      SCIP_Bool existands;
-      SCIP_Bool existandconshdlr;
-      int nresvars;
-      int v;
 
+   if( ispseudoboolean )
+   {
       /* computes all and-resultants and their corresponding constraint variables */
       /* coverity[leaked_storage] */
       SCIP_CALL( computeAndConstraintInfos(scip, transformed, &resvars, &nresvars, &andvars, &nandvars, &existandconshdlr, &existands) );
@@ -4376,11 +4699,11 @@ SCIP_RETCODE SCIPwriteOpb(
                   continue;
             }
 
-            assert(sscanf(SCIPvarGetName(vars[v]), "x%d", &idx) == 1);
+            assert(sscanf(SCIPvarGetName(vars[v]), "x%d", &idx) == 1);  /* cppcheck-suppress assertWithSideEffect */
          }
 #endif
-         retcode = writeOpb(scip, file, name, transformed, objsense, objscale, objoffset, vars,
-               nvars, conss, nconss, resvars, nresvars, andvars, nandvars, existandconshdlr, existands, result);
+         retcode = writeOpb(scip, file, name, transformed, objsense, objoffset, objscale, objoffsetexact, objscaleexact,
+               vars, nvars, conss, nconss, resvars, nresvars, andvars, nandvars, existandconshdlr, existands, result);
       }
       else
       {
@@ -4455,11 +4778,11 @@ SCIP_RETCODE SCIPwriteOpb(
                      continue;
                }
 
-               assert(sscanf(SCIPvarGetName(vars[v]), transformed ? "t_x%d" : "x%d", &idx) == 1 || strstr(SCIPvarGetName(vars[v]), INDICATORVARNAME) != NULL || strstr(SCIPvarGetName(vars[v]), INDICATORSLACKVARNAME) != NULL );
+               assert(sscanf(SCIPvarGetName(vars[v]), transformed ? "t_x%d" : "x%d", &idx) == 1 || strstr(SCIPvarGetName(vars[v]), INDICATORVARNAME) != NULL || strstr(SCIPvarGetName(vars[v]), INDICATORSLACKVARNAME) != NULL );  /* cppcheck-suppress assertWithSideEffect */
             }
 #endif
-            retcode = writeOpb(scip, file, name, transformed, objsense, objscale, objoffset, vars,
-               nvars, conss, nconss, resvars, nresvars, andvars, nandvars, existandconshdlr, existands, result);
+            retcode = writeOpb(scip, file, name, transformed, objsense, objoffset, objscale, objoffsetexact, objscaleexact,
+               vars, nvars, conss, nconss, resvars, nresvars, andvars, nandvars, existandconshdlr, existands, result);
          }
       }
 
@@ -4475,12 +4798,18 @@ SCIP_RETCODE SCIPwriteOpb(
             assert(andvars[v] != NULL);
             SCIPfreeMemoryArray(scip, &andvars[v]);
          }
+
          SCIPfreeMemoryArray(scip, &nandvars);
          SCIPfreeMemoryArray(scip, &andvars);
          SCIPfreeMemoryArray(scip, &resvars);
       }
 
       *result = SCIP_SUCCESS;
+   }
+   else
+   {
+      SCIPwarningMessage(scip, "only binary problems can be written in OPB format.\n");
+      *result = SCIP_DIDNOTRUN;
    }
 
    if( retcode == SCIP_INVALIDDATA )
@@ -4499,10 +4828,26 @@ SCIP_DECL_READERCOPY(readerCopyOpb)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderOpb(scip) );
+
+   return SCIP_OKAY;
+}
+
+
+/** destructor of reader to free user data (called when SCIP is exiting) */
+static
+SCIP_DECL_READERFREE(readerFreeOpb)
+{
+   SCIP_READERDATA* readerdata;
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   readerdata = SCIPreaderGetData(reader);
+   SCIPfreeBlockMemory(scip, &readerdata);
 
    return SCIP_OKAY;
 }
@@ -4523,9 +4868,18 @@ SCIP_DECL_READERREAD(readerReadOpb)
 static
 SCIP_DECL_READERWRITE(readerWriteOpb)
 {  /*lint --e{715}*/
+   assert(reader != NULL);
 
-   SCIP_CALL( SCIPwriteOpb(scip, file, name, transformed, objsense, objscale, objoffset, vars,
-         nvars, nbinvars, nintvars, nimplvars, ncontvars, fixedvars, nfixedvars, conss, nconss, genericnames, result) );
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   if( SCIPisExact(scip) )
+   {
+      SCIPerrorMessage("OPB reader cannot yet write problems in exact solving mode\n");
+      return SCIP_WRITEERROR;
+   }
+
+   SCIP_CALL( SCIPwriteOpb(scip, file, name, transformed, objsense, objoffset, objscale, objoffsetexact, objscaleexact,
+         vars, nvars, nbinvars, nintvars, nimplvars, ncontvars, fixedvars, nfixedvars, conss, nconss, genericnames, result) );
 
    return SCIP_OKAY;
 }
@@ -4539,13 +4893,21 @@ SCIP_RETCODE SCIPincludeReaderOpb(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
+   SCIP_READERDATA* readerdata;
    SCIP_READER* reader;
 
+   /* create reader data */
+   SCIP_CALL( SCIPallocBlockMemory(scip, &readerdata) );
+
    /* include reader */
-   SCIP_CALL( SCIPincludeReaderBasic(scip, &reader, READER_NAME, READER_DESC, READER_EXTENSION, NULL) );
+   SCIP_CALL( SCIPincludeReaderBasic(scip, &reader, READER_NAME, READER_DESC, READER_EXTENSION, readerdata) );
+
+   /* reader is safe to use in exact solving mode, but exact writing still needs to be implemented */
+   SCIPreaderMarkExact(reader);
 
    /* set non fundamental callbacks via setter functions */
    SCIP_CALL( SCIPsetReaderCopy(scip, reader, readerCopyOpb) );
+   SCIP_CALL( SCIPsetReaderFree(scip, reader, readerFreeOpb) );
    SCIP_CALL( SCIPsetReaderRead(scip, reader, readerReadOpb) );
    SCIP_CALL( SCIPsetReaderWrite(scip, reader, readerWriteOpb) );
 
@@ -4556,6 +4918,10 @@ SCIP_RETCODE SCIPincludeReaderOpb(
    SCIP_CALL( SCIPaddBoolParam(scip,
          "reading/" READER_NAME "/multisymbol", "use '*' between coefficients and variables by writing to problem?",
          NULL, TRUE, FALSE, NULL, NULL) );
+   SCIP_CALL( SCIPaddIntParam(scip, "reading/" READER_NAME "/maxintsize", "maximum allowed 'intsize' (i.e. the number of "
+         "bits required to represent the sum of absolute values of all integers that appear in a constraint or "
+         "objective function) or -1 for unlimited",
+         &readerdata->maxintsize, TRUE, OPB_MAX_INTSIZE, -1, INT_MAX, NULL, NULL) );
 
    return SCIP_OKAY;
 }

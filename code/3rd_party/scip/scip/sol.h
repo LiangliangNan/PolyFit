@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -42,6 +42,7 @@
 #include "scip/type_set.h"
 #include "scip/type_stat.h"
 #include "scip/type_lp.h"
+#include "scip/type_lpexact.h"
 #include "scip/type_nlp.h"
 #include "scip/type_var.h"
 #include "scip/type_prob.h"
@@ -66,8 +67,31 @@ SCIP_RETCODE SCIPsolCreate(
    SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
    );
 
+/** creates primal CIP solution with exact rational values, initialized to zero */
+SCIP_RETCODE SCIPsolCreateExact(
+   SCIP_SOL**            sol,                /**< pointer to primal CIP solution */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
+   );
+
 /** creates primal CIP solution in original problem space, initialized to the offset in the original problem */
 SCIP_RETCODE SCIPsolCreateOriginal(
+   SCIP_SOL**            sol,                /**< pointer to primal CIP solution */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            origprob,           /**< original problem data */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
+   );
+
+/** creates exact primal CIP solution in original problem space, initialized to the offset in the original problem */
+SCIP_RETCODE SCIPsolCreateOriginalExact(
    SCIP_SOL**            sol,                /**< pointer to primal CIP solution */
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_SET*             set,                /**< global SCIP settings */
@@ -99,8 +123,8 @@ SCIP_RETCODE SCIPsolTransform(
    SCIP_PRIMAL*          primal              /**< primal data */
    );
 
-/** adjusts solution values of implicit integer variables in handed solution. Solution objective value is not
- *  deteriorated by this method.
+/** adjusts solution values of implied integral variables in handed solution, solution objective value is not
+ *  deteriorated by this method
  */
 SCIP_RETCODE SCIPsolAdjustImplicitSolVals(
    SCIP_SOL*             sol,                /**< primal CIP solution */
@@ -121,6 +145,18 @@ SCIP_RETCODE SCIPsolCreateLPSol(
    SCIP_PRIMAL*          primal,             /**< primal data */
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_LP*              lp,                 /**< current LP data */
+   SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
+   );
+
+/** creates primal CIP solution with exact rational values, initialized to the current LP solution */
+SCIP_RETCODE SCIPsolCreateLPSolExact(
+   SCIP_SOL**            sol,                /**< pointer to primal CIP solution */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_LPEXACT*         lp,                 /**< current LP data */
    SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
    );
 
@@ -161,6 +197,18 @@ SCIP_RETCODE SCIPsolCreatePseudoSol(
    SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
    );
 
+/** creates primal CIP solution, initialized to the current exact pseudo solution */
+SCIP_RETCODE SCIPsolCreatePseudoSolExact(
+   SCIP_SOL**            sol,                /**< pointer to primal CIP solution */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_TREE*            tree,               /**< branch and bound tree, or NULL */
+   SCIP_LPEXACT*         lp,                 /**< current LP data */
+   SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
+   );
+
 /** creates primal CIP solution, initialized to the current solution */
 SCIP_RETCODE SCIPsolCreateCurrentSol(
    SCIP_SOL**            sol,                /**< pointer to primal CIP solution */
@@ -171,6 +219,18 @@ SCIP_RETCODE SCIPsolCreateCurrentSol(
    SCIP_PRIMAL*          primal,             /**< primal data */
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_LP*              lp,                 /**< current LP data */
+   SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
+   );
+
+/** creates primal CIP solution with exact rational values, initialized to the current solution */
+SCIP_RETCODE SCIPsolCreateCurrentSolExact(
+   SCIP_SOL**            sol,                /**< pointer to primal CIP solution */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_LPEXACT*         lp,                 /**< current LP data */
    SCIP_HEUR*            heur                /**< heuristic that found the solution (or NULL if it's from the tree) */
    );
 
@@ -212,6 +272,13 @@ SCIP_RETCODE SCIPsolLinkLPSol(
    SCIP_LP*              lp                  /**< current LP data */
    );
 
+/** copies current exact LP solution into CIP solution by linking */
+SCIP_RETCODE SCIPsolLinkLPSolExact(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_LPEXACT*         lp                  /**< current LP data */
+   );
+
 /** copies current NLP solution into CIP solution by linking */
 SCIP_RETCODE SCIPsolLinkNLPSol(
    SCIP_SOL*             sol,                /**< primal CIP solution */
@@ -237,6 +304,13 @@ SCIP_RETCODE SCIPsolLinkPseudoSol(
    SCIP_PROB*            prob,               /**< transformed problem data */
    SCIP_TREE*            tree,               /**< branch and bound tree, or NULL */
    SCIP_LP*              lp                  /**< current LP data */
+   );
+
+/** copies current pseudo solution into CIP solution by linking */
+SCIP_RETCODE SCIPsolLinkPseudoSolExact(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_LPEXACT*         lp                  /**< current LP data */
    );
 
 /** copies current solution (LP or pseudo solution) into CIP solution by linking */
@@ -270,6 +344,13 @@ SCIP_RETCODE SCIPsolUnlink(
    SCIP_PROB*            prob                /**< transformed problem data */
    );
 
+/** stores solution values of variables in solution's own array */
+SCIP_RETCODE SCIPsolUnlinkExact(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_PROB*            prob                /**< transformed problem data */
+   );
+
 /** sets value of variable in primal CIP solution */
 SCIP_RETCODE SCIPsolSetVal(
    SCIP_SOL*             sol,                /**< primal CIP solution */
@@ -278,6 +359,16 @@ SCIP_RETCODE SCIPsolSetVal(
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_VAR*             var,                /**< variable to add to solution */
    SCIP_Real             val                 /**< solution value of variable */
+   );
+
+/** sets value of variable in primal CIP solution */
+SCIP_RETCODE SCIPsolSetValExact(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_TREE*            tree,               /**< branch and bound tree, or NULL */
+   SCIP_VAR*             var,                /**< variable to add to solution */
+   SCIP_RATIONAL*        val                 /**< solution value of variable */
    );
 
 /** increases value of variable in primal CIP solution */
@@ -292,6 +383,15 @@ SCIP_RETCODE SCIPsolIncVal(
 
 /** returns value of variable in primal CIP solution */
 SCIP_Real SCIPsolGetVal(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_VAR*             var                 /**< variable to get value for */
+   );
+
+/** returns value of variable in primal CIP solution */
+void SCIPsolGetValExact(
+   SCIP_RATIONAL*        res,
    SCIP_SOL*             sol,                /**< primal CIP solution */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
@@ -315,6 +415,15 @@ SCIP_Real SCIPsolGetObj(
    SCIP_PROB*            origprob            /**< original problem data */
    );
 
+/** gets objective value of primal CIP solution in transformed problem */
+void SCIPsolGetObjExact(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_PROB*            transprob,          /**< tranformed problem data */
+   SCIP_PROB*            origprob,           /**< original problem data */
+   SCIP_RATIONAL*        objval              /**< store the result here */
+   );
+
 /** updates primal solutions after a change in a variable's objective value */
 void SCIPsolUpdateVarObj(
    SCIP_SOL*             sol,                /**< primal CIP solution */
@@ -330,6 +439,28 @@ SCIP_RETCODE SCIPsolMarkPartial(
    SCIP_STAT*            stat,               /**< problem statistics */
    SCIP_VAR**            vars,               /**< problem variables */
    int                   nvars               /**< number of problem variables */
+   );
+
+/** checks solution for feasibility in original problem without adding it to the solution store
+ *
+ *  We first check the variable bounds. Then we loop over all constraint handlers and constraints, checking each in the
+ *  order of their check priority.
+ */
+SCIP_RETCODE SCIPsolCheckOrig(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_STAT*            stat,               /**< problem statistics */
+   SCIP_PROB*            prob,               /**< transformed problem data */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_Bool             printreason,        /**< Should the reason for the violation be printed? */
+   SCIP_Bool             completely,         /**< Should all violations be checked if printreason is true? */
+   SCIP_Bool             checkbounds,        /**< Should the bounds of the variables be checked? */
+   SCIP_Bool             checkintegrality,   /**< Has integrality to be checked? */
+   SCIP_Bool             checklprows,        /**< Do constraints represented by rows in the current LP have to be checked? */
+   SCIP_Bool             checkmodifiable,    /**< have modifiable constraint to be checked? */
+   SCIP_Bool*            feasible            /**< stores whether given solution is feasible */
    );
 
 /** checks primal CIP solution for feasibility
@@ -363,6 +494,24 @@ SCIP_RETCODE SCIPsolRound(
    SCIP_Bool*            success             /**< pointer to store whether rounding was successful */
    );
 
+/** copies the real values to the exact arrays of the solution */
+SCIP_RETCODE SCIPsolMakeExact(
+   SCIP_SOL*             sol,                /**< primal solution */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            prob                /**< transformed problem data */
+   );
+
+/** approximates and copies the exact values to the real arrays of the solution and frees the exact data */
+SCIP_RETCODE SCIPsolMakeReal(
+   SCIP_SOL*             sol,                /**< primal solution */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            prob                /**< transformed problem data */
+   );
+
 /** updates the solution value sums in variables by adding the value in the given solution */
 void SCIPsolUpdateVarsum(
    SCIP_SOL*             sol,                /**< primal CIP solution */
@@ -382,6 +531,16 @@ SCIP_RETCODE SCIPsolRetransform(
    SCIP_Bool*            hasinfval           /**< pointer to store whether the solution has infinite values */
    );
 
+/** retransforms exact part of solution to original problem space */
+SCIP_RETCODE SCIPsolRetransformExact(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            origprob,           /**< original problem */
+   SCIP_PROB*            transprob,          /**< transformed problem */
+   SCIP_Bool*            hasinfval           /**< pointer to store whether the solution has infinite values */
+   );
+
 /** recomputes the objective value of an original solution, e.g., when transferring solutions
  *  from the solution pool (objective coefficients might have changed in the meantime)
  */
@@ -392,6 +551,13 @@ void SCIPsolRecomputeObj(
    SCIP_PROB*            origprob            /**< original problem */
    );
 
+/** recomputes the objective value of an exact solution, e.g., when initialized from a real solution */
+void SCIPsolRecomputeInternObjExact(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            prob                /**< scip problem */
+   );
 
 /** returns whether the given solutions in transformed space are equal */
 SCIP_Bool SCIPsolsAreEqual(
@@ -416,6 +582,19 @@ SCIP_RETCODE SCIPsolPrint(
    SCIP_Bool             printzeros          /**< should variables set to zero be printed? */
    );
 
+/** outputs non-zero elements of solution to file stream */
+SCIP_RETCODE SCIPsolPrintExact(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            prob,               /**< problem data (original or transformed) */
+   SCIP_PROB*            transprob,          /**< transformed problem data or NULL (to display priced variables) */
+   FILE*                 file,               /**< output file (or NULL for standard output) */
+   SCIP_Bool             mipstart,           /**< should only discrete variables be printed? */
+   SCIP_Bool             printzeros          /**< should variables set to zero be printed? */
+   );
+
 /** outputs non-zero elements of solution representing a ray to file stream */
 SCIP_RETCODE SCIPsolPrintRay(
    SCIP_SOL*             sol,                /**< primal CIP solution */
@@ -428,6 +607,11 @@ SCIP_RETCODE SCIPsolPrintRay(
    SCIP_Bool             printzeros          /**< should variables set to zero be printed? */
    );
 
+/** set new origin type for a solution */
+void SCIPsolSetOrigin(
+   SCIP_SOL*             sol,                /**< primal CIP solution */
+   SCIP_SOLORIGIN        origin              /**< new origin type of the solution */
+   );
 
 /** reset violations of a solution */
 void SCIPsolResetViolations(
@@ -468,7 +652,27 @@ void SCIPsolUpdateLPConsViolation(
    SCIP_Real             relviol             /**< relative violation of constraint */
    );
 
+/** gets objective value of primal CIP solution which lives in the original problem space */
+SCIP_RATIONAL* SCIPsolGetOrigObjExact(
+   SCIP_SOL*             sol                 /**< primal CIP solution */
+   );
 
+/** overwrite FP solution with exact values */
+SCIP_RETCODE SCIPsolOverwriteFPSolWithExact(
+   SCIP_SOL*             sol,                /**< exact primal CIP solution */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            origprob,           /**< problem data */
+   SCIP_PROB*            transprob,          /**< problem data */
+   SCIP_TREE*            tree                /**< branch and bound tree, or NULL */
+   );
+
+/** creates a copy of a primal CIP solution */
+SCIP_RETCODE SCIPvalsExactCopy(
+   SCIP_VALSEXACT**      valsexact,          /**< pointer to store the copy of the primal CIP solution */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_VALSEXACT*       sourcevals          /**< primal CIP solution to copy */
+   );
 
 /* In debug mode, the following methods are implemented as function calls to ensure
  * type validity.

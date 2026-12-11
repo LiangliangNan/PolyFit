@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -63,7 +63,6 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
 #include "scip/sepa_disjunctive.h"
-#include <string.h>
 
 
 #define SEPA_NAME              "disjunctive"
@@ -421,7 +420,7 @@ SCIP_RETCODE generateDisjCutSOS1(
       if( depth == 0 )
       {
          maxdnom = 100;
-	      maxscale = 100.0;
+         maxscale = 100.0;
       }
       else
       {
@@ -446,7 +445,8 @@ SCIP_DECL_SEPACOPY(sepaCopyDisjunctive)
 {
    assert( scip != NULL );
    assert( sepa != NULL );
-   assert( strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaDisjunctive(scip) );
@@ -461,7 +461,7 @@ SCIP_DECL_SEPAFREE(sepaFreeDisjunctive)/*lint --e{715}*/
 {
    SCIP_SEPADATA* sepadata;
 
-   assert( strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0 );
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* free separator data */
    sepadata = SCIPsepaGetData(sepa);
@@ -526,9 +526,10 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpDisjunctive)
    int i;
 
    assert( sepa != NULL );
-   assert( strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0 );
    assert( scip != NULL );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 

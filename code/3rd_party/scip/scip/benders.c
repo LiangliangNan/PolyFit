@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -30,9 +30,6 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <assert.h>
-#include <string.h>
-
 #include "scip/def.h"
 #include "scip/set.h"
 #include "scip/clock.h"
@@ -44,6 +41,7 @@
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include "scip/benders.h"
+#include "scip/pub_benders.h"
 #include "scip/pub_message.h"
 #include "scip/pub_misc.h"
 #include "scip/cons_linear.h"
@@ -70,15 +68,18 @@
 #define SCIP_DEFAULT_STRENGTHENPERTURB    1e-06  /** the amount by which the cut strengthening solution is perturbed */
 #define SCIP_DEFAULT_STRENGTHENENABLED    FALSE  /** enable the core point cut strengthening approach */
 #define SCIP_DEFAULT_STRENGTHENINTPOINT     'r'  /** where should the strengthening interior point be sourced from ('l'p relaxation, 'f'irst solution, 'i'ncumbent solution, 'r'elative interior point, vector of 'o'nes, vector of 'z'eros) */
+#ifdef SCIP_DISABLED_CODE /* temporarily disabling support for multiple threads in Benders' decomposition */
 #define SCIP_DEFAULT_NUMTHREADS               1  /** the number of parallel threads to use when solving the subproblems */
+#endif
 #define SCIP_DEFAULT_EXECFEASPHASE        FALSE  /** should a feasibility phase be executed during the root node processing */
 #define SCIP_DEFAULT_SLACKVARCOEF          1e+6  /** the initial objective coefficient of the slack variables in the subproblem */
 #define SCIP_DEFAULT_MAXSLACKVARCOEF       1e+9  /** the maximal objective coefficient of the slack variables in the subproblem */
 #define SCIP_DEFAULT_CHECKCONSCONVEXITY    TRUE  /** should the constraints of the subproblem be checked for convexity? */
+#define SCIP_DEFAULT_NLPITERLIMIT         10000  /** iteration limit for NLP solver */
 
 #define BENDERS_MAXPSEUDOSOLS                 5  /** the maximum number of pseudo solutions checked before suggesting
                                                   *  merge candidates */
-
+#define BENDERS_MASTERVARARRAYSIZE 100     /**< the initial size of the submastervars arrays */
 #define BENDERS_ARRAYSIZE        1000    /**< the initial size of the added constraints/cuts arrays */
 
 #define AUXILIARYVAR_NAME     "##bendersauxiliaryvar" /** the name for the Benders' auxiliary variables in the master problem */
@@ -145,7 +146,7 @@ SCIP_RETCODE initsolEventhandler(
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
 
-   SCIP_CALL(SCIPcatchEvent(scip, eventtype, eventhdlr, NULL, &eventhdlrdata->filterpos));
+   SCIP_CALL( SCIPcatchEvent(scip, eventtype, eventhdlr, NULL, &eventhdlrdata->filterpos) );
 
    return SCIP_OKAY;
 }
@@ -167,7 +168,7 @@ SCIP_RETCODE exitsolEventhandler(
 
    if( eventhdlrdata->filterpos >= 0 )
    {
-      SCIP_CALL(SCIPdropEvent(scip, eventtype, eventhdlr, NULL, eventhdlrdata->filterpos));
+      SCIP_CALL( SCIPdropEvent(scip, eventtype, eventhdlr, NULL, eventhdlrdata->filterpos) );
       eventhdlrdata->filterpos = -1;
    }
 
@@ -228,7 +229,8 @@ SCIP_DECL_EVENTEXEC(eventExecBendersNodefocus)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
 
@@ -236,7 +238,7 @@ SCIP_DECL_EVENTEXEC(eventExecBendersNodefocus)
     * This will ensure the SCIP stage is SCIP_STAGE_SOLVING, allowing the use of probing mode. */
    SCIP_CALL( SCIPinterruptSolve(scip) );
 
-   SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, eventhdlrdata->filterpos));
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, eventhdlrdata->filterpos) );
    eventhdlrdata->filterpos = -1;
 
    return SCIP_OKAY;
@@ -248,7 +250,8 @@ SCIP_DECL_EVENTINITSOL(eventInitsolBendersNodefocus)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( initsolEventhandler(scip, eventhdlr, SCIP_EVENTTYPE_NODEFOCUSED) );
 
@@ -261,7 +264,8 @@ SCIP_DECL_EVENTEXITSOL(eventExitsolBendersNodefocus)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( exitsolEventhandler(scip, eventhdlr, SCIP_EVENTTYPE_NODEFOCUSED) );
 
@@ -274,7 +278,8 @@ SCIP_DECL_EVENTEXIT(eventExitBendersNodefocus)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( exitEventhandler(scip, eventhdlr) );
 
@@ -287,7 +292,8 @@ SCIP_DECL_EVENTFREE(eventFreeBendersNodefocus)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), NODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( freeEventhandler(scip, eventhdlr) );
 
@@ -305,7 +311,8 @@ SCIP_DECL_EVENTEXEC(eventExecBendersMipnodefocus)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
 
@@ -315,7 +322,7 @@ SCIP_DECL_EVENTEXEC(eventExecBendersMipnodefocus)
       SCIP_CALL( SCIPinterruptSolve(scip) );
    }
 
-   SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, eventhdlrdata->filterpos));
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, eventhdlrdata->filterpos) );
    eventhdlrdata->filterpos = -1;
 
    eventhdlrdata->numruns++;
@@ -329,7 +336,8 @@ SCIP_DECL_EVENTINITSOL(eventInitsolBendersMipnodefocus)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( initsolEventhandler(scip, eventhdlr, SCIP_EVENTTYPE_NODEFOCUSED) );
 
@@ -342,7 +350,8 @@ SCIP_DECL_EVENTEXITSOL(eventExitsolBendersMipnodefocus)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( exitsolEventhandler(scip, eventhdlr, SCIP_EVENTTYPE_NODEFOCUSED) );
 
@@ -355,7 +364,8 @@ SCIP_DECL_EVENTEXIT(eventExitBendersMipnodefocus)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( exitEventhandler(scip, eventhdlr) );
 
@@ -368,7 +378,8 @@ SCIP_DECL_EVENTFREE(eventFreeBendersMipnodefocus)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), MIPNODEFOCUS_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( freeEventhandler(scip, eventhdlr) );
 
@@ -386,7 +397,8 @@ SCIP_DECL_EVENTEXEC(eventExecBendersUpperbound)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    eventhdlrdata = SCIPeventhdlrGetData(eventhdlr);
    assert(eventhdlrdata != NULL);
@@ -407,7 +419,8 @@ SCIP_DECL_EVENTINITSOL(eventInitsolBendersUpperbound)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( initsolEventhandler(scip, eventhdlr, SCIP_EVENTTYPE_BESTSOLFOUND) );
 
@@ -420,7 +433,8 @@ SCIP_DECL_EVENTEXITSOL(eventExitsolBendersUpperbound)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( exitsolEventhandler(scip, eventhdlr, SCIP_EVENTTYPE_BESTSOLFOUND) );
 
@@ -433,7 +447,8 @@ SCIP_DECL_EVENTEXIT(eventExitBendersUpperbound)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( exitEventhandler(scip, eventhdlr) );
 
@@ -446,7 +461,8 @@ SCIP_DECL_EVENTFREE(eventFreeBendersUpperbound)
 {
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), UPPERBOUND_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( freeEventhandler(scip, eventhdlr) );
 
@@ -557,7 +573,8 @@ SCIP_DECL_EVENTEXEC(eventExecBendersNodesolved)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), NODESOLVED_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), NODESOLVED_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    benders = (SCIP_BENDERS*)SCIPeventhdlrGetData(eventhdlr);   /*lint !e826*/
 
@@ -580,7 +597,8 @@ SCIP_DECL_EVENTINITSOL(eventInitsolBendersNodesolved)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), NODESOLVED_EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), NODESOLVED_EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    /* getting the Benders' decomposition data structure */
    benders = (SCIP_BENDERS*)SCIPeventhdlrGetData(eventhdlr);   /*lint !e826*/
@@ -679,9 +697,12 @@ SCIP_RETCODE addAuxiliaryVariablesToMaster(
 {
    SCIP_BENDERS* topbenders;        /* the highest priority Benders' decomposition */
    SCIP_VAR* auxiliaryvar;
+   SCIP_CONS* cons;
    SCIP_VARDATA* vardata;
    char varname[SCIP_MAXSTRLEN];    /* the name of the auxiliary variable */
+   char consname[SCIP_MAXSTRLEN];   /* the name of the auxiliary variable constraint */
    SCIP_Bool shareauxvars;
+   SCIP_Bool allsubprobintegralobj;
    int i;
 
    /* this is a workaround for GCG. GCG expects that the variable has vardata when added. So a dummy vardata is created */
@@ -698,34 +719,92 @@ SCIP_RETCODE addAuxiliaryVariablesToMaster(
    if( topbenders != benders && SCIPbendersShareAuxVars(benders) )
       shareauxvars = TRUE;
 
+   /* creating the auxiliary variable objective sum constraint. If the auxiliary variables are shared, then the constraint
+    * is only added to the top Benders. Otherwise, it is created for each Benders implementation. */
+   if( benders->objectivetype == SCIP_BENDERSOBJTYPE_SUM )
+   {
+      if( shareauxvars )
+      {
+         benders->auxiliaryvarcons = topbenders->auxiliaryvarcons;
+      }
+      else
+      {
+         (void) SCIPsnprintf(consname, SCIP_MAXSTRLEN, "%s_%s", AUXILIARYVAR_NAME, SCIPbendersGetName(benders) );
+         SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, consname, 0, NULL, NULL, 0.0, 0.0) );
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+
+         benders->auxiliaryvarcons[0] = cons;
+      }
+   }
+
+   /* sharing or creating the master auxiliary variable */
+   if( shareauxvars )
+   {
+      benders->masterauxvar = topbenders->masterauxvar;
+
+      SCIP_CALL( SCIPcaptureVar(scip, topbenders->masterauxvar) );
+   }
+   else
+   {
+      (void) SCIPsnprintf(varname, SCIP_MAXSTRLEN, "master_%s_%s", AUXILIARYVAR_NAME, SCIPbendersGetName(benders) );
+      SCIP_CALL( SCIPcreateVarBasic(scip, &benders->masterauxvar, varname, -SCIPinfinity(scip), SCIPinfinity(scip),
+            1.0, SCIP_VARTYPE_CONTINUOUS) );
+
+      SCIPvarSetData(benders->masterauxvar, vardata);
+
+      SCIP_CALL( SCIPaddVar(scip, benders->masterauxvar) );
+
+      /* adding the down lock for the Benders' decomposition constraint handler */
+      SCIP_CALL( SCIPaddVarLocksType(scip, benders->masterauxvar, SCIP_LOCKTYPE_MODEL, 1, 0) );
+
+      /* adding the master auxiliary variable to the summation constraint */
+      if( benders->objectivetype == SCIP_BENDERSOBJTYPE_SUM )
+      {
+         SCIP_CALL( SCIPaddCoefLinear(scip, benders->auxiliaryvarcons[0], benders->masterauxvar, 1.0) );
+      }
+   }
+
+   allsubprobintegralobj = TRUE;
+
    for( i = 0; i < SCIPbendersGetNSubproblems(benders); i++ )
    {
       /* if the auxiliary variables are shared, then a pointer to the variable is retrieved from topbenders,
-       * otherwise the auxiliaryvariable is created. */
+       * otherwise the auxiliaryvariable is created. The auxiliary variable constraint is also copied from the
+       * topbenders if the auxiliary variables are shared. */
       if( shareauxvars )
       {
          auxiliaryvar = SCIPbendersGetAuxiliaryVar(topbenders, i);
 
          SCIP_CALL( SCIPcaptureVar(scip, auxiliaryvar) );
+
+         if( benders->objectivetype == SCIP_BENDERSOBJTYPE_MAX )
+         {
+            benders->auxiliaryvarcons[i] = topbenders->auxiliaryvarcons[i];
+
+            SCIP_CALL( SCIPcaptureCons(scip, topbenders->auxiliaryvarcons[i]) );
+         }
       }
       else
       {
-         SCIP_VARTYPE vartype;
+         SCIP_IMPLINTTYPE impltype;
 
-         /* set the variable type of the auxiliary variables to implied integer if the objective function of the
-          * subproblem is guaranteed to be integer. This behaviour is controlled through a user parameter.
+         /* declare an auxiliary variable implied integral if the objective function of the
+          * subproblem is guaranteed to be integral and this is desired
           * NOTE: It is only possible to determine if the objective function is integral if the subproblem is defined as
           * a SCIP instance, i.e. not NULL.
           */
          if( benders->auxvarsimplint && SCIPbendersSubproblem(benders, i) != NULL
             && SCIPisObjIntegral(SCIPbendersSubproblem(benders, i)) )
-            vartype = SCIP_VARTYPE_IMPLINT;
+            impltype = SCIP_IMPLINTTYPE_WEAK;
          else
-            vartype = SCIP_VARTYPE_CONTINUOUS;
+         {
+            impltype = SCIP_IMPLINTTYPE_NONE;
+            allsubprobintegralobj = FALSE;
+         }
 
          (void) SCIPsnprintf(varname, SCIP_MAXSTRLEN, "%s_%d_%s", AUXILIARYVAR_NAME, i, SCIPbendersGetName(benders) );
-         SCIP_CALL( SCIPcreateVarBasic(scip, &auxiliaryvar, varname, benders->subproblowerbound[i], SCIPinfinity(scip),
-               1.0, vartype) );
+         SCIP_CALL( SCIPcreateVarImpl(scip, &auxiliaryvar, varname, benders->subproblowerbound[i], SCIPinfinity(scip), 0.0,
+               SCIP_VARTYPE_CONTINUOUS, impltype, TRUE, FALSE, NULL, NULL, NULL, NULL, NULL) );
 
          SCIPvarSetData(auxiliaryvar, vardata);
 
@@ -733,14 +812,97 @@ SCIP_RETCODE addAuxiliaryVariablesToMaster(
 
          /* adding the down lock for the Benders' decomposition constraint handler */
          SCIP_CALL( SCIPaddVarLocksType(scip, auxiliaryvar, SCIP_LOCKTYPE_MODEL, 1, 0) );
+
+         /* if the objective type is minimax, then we need to create the auxiliary variable constraints and add the
+          * auxiliary variable to them. If the objective type is sum, then the auxiliary variables are added to the
+          * objective constraint.
+          */
+         if( benders->objectivetype == SCIP_BENDERSOBJTYPE_MAX )
+         {
+            (void) SCIPsnprintf(consname, SCIP_MAXSTRLEN, "%s_%d_%s", AUXILIARYVAR_NAME, i, SCIPbendersGetName(benders) );
+            SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, consname, 0, NULL, NULL, 0.0, SCIPinfinity(scip)) );
+            SCIP_CALL( SCIPaddCons(scip, cons) );
+
+            /* adding the coefficients to the constraint */
+            SCIP_CALL( SCIPaddCoefLinear(scip, cons, benders->masterauxvar, 1.0) );
+            SCIP_CALL( SCIPaddCoefLinear(scip, cons, auxiliaryvar, -1.0) );
+
+            benders->auxiliaryvarcons[i] = cons;
+         }
+         else
+         {
+            assert(benders->objectivetype == SCIP_BENDERSOBJTYPE_SUM);
+
+            SCIP_CALL( SCIPaddCoefLinear(scip, benders->auxiliaryvarcons[0], auxiliaryvar, -1.0) );
+         }
       }
 
       benders->auxiliaryvars[i] = auxiliaryvar;
    }
 
+   if( !shareauxvars && allsubprobintegralobj )
+   {
+      SCIP_Bool infeasible;
+      SCIP_CALL( SCIPchgVarImplType(scip, benders->masterauxvar, SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+      assert(!infeasible);
+   }
+
    SCIPfreeBlockMemory(scip, &vardata);
 
    return SCIP_OKAY;
+}
+
+
+/** finds the Benders' auxiliary variable for a given sub-SCIP. If probnumber is -1, then the master auxiliary variable
+ * is returned.
+ */
+static
+void findAuxiliaryVar(
+   SCIP*                 scip,               /**< SCIP data structure, the target scip */
+   SCIP_BENDERS*         benders,            /**< the Benders' decomposition that the variable belongs to */
+   SCIP_VAR**            targetvar,          /**< the variable that will be returned */
+   int                   subscipdepth,       /**< the depth of the current sub-SCIP */
+   int                   probnumber          /**< the number of the subproblem, or -1 for the master auxiliary variable */
+   )
+{
+   char varname[SCIP_MAXSTRLEN];    /* the name of the auxiliary variable */
+   char prefix[SCIP_MAXSTRLEN];
+   char tmpprefix[SCIP_MAXSTRLEN];
+   int len = 1;
+   int i;
+
+   assert(targetvar != NULL);
+   i = 0;
+   (*targetvar) = NULL;
+
+   /* the prefix for the variable names is required for UG, since we don't know how many copies have been made. To
+    * find the target variable, we start with an empty prefix. Then t_ is prepended until the target variable is
+    * found
+    */
+   prefix[0] = '\0';
+   while( i <= subscipdepth )
+   {
+      /* when probnumber == -1, we are searching for the master auxiliary variable. Otherwise, we are searching for the
+       * subproblem auxiliary variable.
+       */
+      if( probnumber == -1 )
+         (void) SCIPsnprintf(varname, SCIP_MAXSTRLEN, "%smaster_%s_%s", prefix, AUXILIARYVAR_NAME, SCIPbendersGetName(benders));
+      else
+         (void) SCIPsnprintf(varname, SCIP_MAXSTRLEN, "%s%s_%d_%s", prefix, AUXILIARYVAR_NAME, probnumber, SCIPbendersGetName(benders));
+
+      /* finding the variable in the copied problem that has the same name as the auxiliary variable */
+      (*targetvar) = SCIPfindVar(scip, varname);
+
+      /* if the target variable is found, then we can exit the method */
+      if( (*targetvar) != NULL )
+         return;
+
+      (void) SCIPsnprintf(tmpprefix, len, "t_%s", prefix);
+      len += 2;
+      (void) strncpy(prefix, tmpprefix, len); /*lint !e732*/
+
+      i++;
+   }
 }
 
 /** assigns the copied auxiliary variables in the target SCIP to the target Benders' decomposition data */
@@ -753,11 +915,9 @@ SCIP_RETCODE assignAuxiliaryVariables(
    SCIP_BENDERS* topbenders;        /* the highest priority Benders' decomposition */
    SCIP_VAR* targetvar;
    SCIP_VARDATA* vardata;
-   char varname[SCIP_MAXSTRLEN];    /* the name of the auxiliary variable */
    SCIP_Bool shareauxvars;
    int subscipdepth;
    int i;
-   int j;
 
    assert(scip != NULL);
    assert(benders != NULL);
@@ -777,36 +937,24 @@ SCIP_RETCODE assignAuxiliaryVariables(
 
    subscipdepth = SCIPgetSubscipDepth(scip);
 
+   /* storing the master auxiliary variable in the target Benders' implementation */
+   findAuxiliaryVar(scip, shareauxvars ? topbenders : benders, &targetvar, subscipdepth, -1);
+
+   if( targetvar != NULL )
+   {
+      SCIPvarSetData(targetvar, vardata);
+
+      benders->masterauxvar = SCIPvarGetTransVar(targetvar);
+
+      SCIP_CALL( SCIPcaptureVar(scip, benders->masterauxvar) );
+   }
+   else
+      benders->masterauxvar = NULL;
+
+   /* storing the auxiliary variable in the target Benders' implementation */
    for( i = 0; i < SCIPbendersGetNSubproblems(benders); i++ )
    {
-      char prefix[SCIP_MAXSTRLEN];
-      char tmpprefix[SCIP_MAXSTRLEN];
-      int len = 1;
-
-      j = 0;
-      targetvar = NULL;
-
-      /* the prefix for the variable names is required for UG, since we don't know how many copies have been made. To
-       * find the target variable, we start with an empty prefix. Then t_ is prepended until the target variable is
-       * found
-       */
-      prefix[0] = '\0';
-      while( targetvar == NULL && j <= subscipdepth )
-      {
-         if( shareauxvars )
-            (void) SCIPsnprintf(varname, SCIP_MAXSTRLEN, "%s%s_%d_%s", prefix, AUXILIARYVAR_NAME, i, SCIPbendersGetName(topbenders));
-         else
-            (void) SCIPsnprintf(varname, SCIP_MAXSTRLEN, "%s%s_%d_%s", prefix, AUXILIARYVAR_NAME, i, SCIPbendersGetName(benders));
-
-         /* finding the variable in the copied problem that has the same name as the auxiliary variable */
-         targetvar = SCIPfindVar(scip, varname);
-
-         (void) SCIPsnprintf(tmpprefix, len, "t_%s", prefix);
-         len += 2;
-         (void) strncpy(prefix, tmpprefix, len); /*lint !e732*/
-
-         j++;
-      }
+      findAuxiliaryVar(scip, shareauxvars ? topbenders : benders, &targetvar, subscipdepth, i);
 
       if( targetvar != NULL )
       {
@@ -855,7 +1003,7 @@ void resetSubproblemObjectiveValue(
    }
 }
 
-/** compares two Benders' decompositions w. r. to their priority */
+/** compares two Benders' decompositions w.r.t. their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPbendersComp)
 {  /*lint --e{715}*/
    return ((SCIP_BENDERS*)elem2)->priority - ((SCIP_BENDERS*)elem1)->priority;
@@ -1065,9 +1213,11 @@ SCIP_RETCODE doBendersCreate(
    (*benders)->benderssolvesub = benderssolvesub;
    (*benders)->benderspostsolve = benderspostsolve;
    (*benders)->bendersfreesub = bendersfreesub;
+   (*benders)->objectivetype = SCIP_BENDERSOBJTYPE_SUM;
    (*benders)->bendersdata = bendersdata;
    SCIP_CALL( SCIPclockCreate(&(*benders)->setuptime, SCIP_CLOCKTYPE_DEFAULT) );
    SCIP_CALL( SCIPclockCreate(&(*benders)->bendersclock, SCIP_CLOCKTYPE_DEFAULT) );
+   (*benders)->nlpparam = SCIP_NLPPARAM_DEFAULT(set->scip);  /*lint !e446*/
 
    /* add parameters */
    (void) SCIPsnprintf(paramname, SCIP_MAXSTRLEN, "benders/%s/priority", name);
@@ -1133,7 +1283,7 @@ SCIP_RETCODE doBendersCreate(
 
    (void) SCIPsnprintf(paramname, SCIP_MAXSTRLEN, "benders/%s/auxvarsimplint", name);
    SCIP_CALL( SCIPsetAddBoolParam(set, messagehdlr, blkmem, paramname,
-         "if the subproblem objective is integer, then define the auxiliary variables as implied integers?",
+         "if the subproblem objective is integer, then define the auxiliary variables as implicit integers?",
          &(*benders)->auxvarsimplint, FALSE, SCIP_DEFAULT_AUXVARSIMPLINT, NULL, NULL) ); /*lint !e740*/
 
    (void) SCIPsnprintf(paramname, SCIP_MAXSTRLEN, "benders/%s/cutcheck", name);
@@ -1166,10 +1316,12 @@ SCIP_RETCODE doBendersCreate(
          "where should the strengthening interior point be sourced from ('l'p relaxation, 'f'irst solution, 'i'ncumbent solution, 'r'elative interior point, vector of 'o'nes, vector of 'z'eros)",
          &(*benders)->strengthenintpoint, FALSE, SCIP_DEFAULT_STRENGTHENINTPOINT, "lfiroz", NULL, NULL) ); /*lint !e740*/
 
+#ifdef SCIP_DISABLED_CODE /* temporarily disabling support for multiple threads in Benders' decomposition */
    (void) SCIPsnprintf(paramname, SCIP_MAXSTRLEN, "benders/%s/numthreads", name);
    SCIP_CALL( SCIPsetAddIntParam(set, messagehdlr, blkmem, paramname,
          "the number of threads to use when solving the subproblems", &(*benders)->numthreads, TRUE,
          SCIP_DEFAULT_NUMTHREADS, 1, INT_MAX, NULL, NULL) );
+#endif
 
    (void) SCIPsnprintf(paramname, SCIP_MAXSTRLEN, "benders/%s/execfeasphase", name);
    SCIP_CALL( SCIPsetAddBoolParam(set, messagehdlr, blkmem, paramname,
@@ -1190,6 +1342,11 @@ SCIP_RETCODE doBendersCreate(
    SCIP_CALL( SCIPsetAddBoolParam(set, messagehdlr, blkmem, paramname,
          "should the constraints of the subproblems be checked for convexity?", &(*benders)->checkconsconvexity, FALSE,
          SCIP_DEFAULT_CHECKCONSCONVEXITY, NULL, NULL) ); /*lint !e740*/
+
+   (void) SCIPsnprintf(paramname, SCIP_MAXSTRLEN, "benders/%s/nlpiterlimit", name);
+   SCIP_CALL( SCIPsetAddIntParam(set, messagehdlr, blkmem, paramname,
+         "iteration limit for NLP solver", &(*benders)->nlpparam.iterlimit, FALSE,
+         SCIP_DEFAULT_NLPITERLIMIT, 0, INT_MAX, NULL, NULL) ); /*lint !e740*/
 
    return SCIP_OKAY;
 }
@@ -1320,6 +1477,81 @@ SCIP_RETCODE SCIPbendersFree(
    return SCIP_OKAY;
 }
 
+static
+SCIP_RETCODE storeSubproblemMasterVar(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_VAR*             var,                /**< the variable to be added to the store */
+   int                   probnumber          /**< the subproblem number */
+   )
+{
+   assert(benders != NULL);
+   assert(set != NULL);
+   assert(var != NULL);
+   assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
+
+   /* if the number of stored variables equals the size, then we need to extend the storage */
+   if( benders->submastervarssize[probnumber] < benders->nsubmastervars[probnumber] + 1 )
+   {
+      int newsize;
+
+      newsize = SCIPsetCalcMemGrowSize(set, benders->nsubmastervars[probnumber] + 1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&benders->submastervars[probnumber], newsize) ); /*lint !e866*/
+
+      benders->submastervarssize[probnumber] = newsize;
+   }
+
+   benders->submastervars[probnumber][benders->nsubmastervars[probnumber]] = var;
+   benders->nsubmastervars[probnumber]++;
+
+   /* capturing the variable, so that it is not released before  */
+
+   /* getting the variable type and updating the statistics */
+   if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY )
+      benders->nsubmasterbinvars[probnumber]++;
+   else if( SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER )
+      benders->nsubmasterintvars[probnumber]++;
+
+   return SCIP_OKAY;
+}
+
+static
+SCIP_RETCODE storeSubproblemMasterVars(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   int                   probnumber          /**< the subproblem number */
+   )
+{
+   SCIP* subproblem;
+   SCIP_VAR** vars;
+   SCIP_VAR* mastervar;
+   int nvars;
+   int i;
+
+   assert(benders != NULL);
+   assert(set != NULL);
+   assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
+
+   subproblem = SCIPbendersSubproblem(benders, probnumber);
+
+   /* getting the variables of the subproblem to store the master problem variables */
+   SCIP_CALL( SCIPgetVarsData(subproblem, &vars, &nvars, NULL, NULL, NULL, NULL) );
+
+   for( i = 0; i < nvars; i++ )
+   {
+      /* retrieving the master problem variable */
+      SCIP_CALL( SCIPbendersGetVar(benders, set, vars[i], &mastervar, -1) );
+
+      /* if mastervar is not NULL, then the subproblem variable has a corresponding master problem variable */
+      if( mastervar != NULL )
+      {
+         SCIP_CALL( storeSubproblemMasterVar(benders, set, mastervar, probnumber) );
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
 /* adds a slack variable to the given constraint */
 static
 SCIP_RETCODE addSlackVars(
@@ -1443,7 +1675,9 @@ SCIP_RETCODE addSlackVarsToConstraints(
    SCIP* subproblem;
    SCIP_CONSHDLR* linearconshdlrs[NLINEARCONSHDLRS];
    SCIP_CONSHDLR* nlconshdlr;
+   SCIP_CONS** origconss;
    SCIP_CONS* cons;
+   int norgiconss;
    int i;
 
    assert(benders != NULL);
@@ -1461,9 +1695,11 @@ SCIP_RETCODE addSlackVarsToConstraints(
 
    nlconshdlr = SCIPfindConshdlr(subproblem, "nonlinear");
 
-   for( i = 0; i < SCIPgetNOrigConss(subproblem); ++i )
+   origconss = SCIPgetOrigConss(subproblem);
+   norgiconss = SCIPgetNOrigConss(subproblem);
+   for( i = 0; i < norgiconss; ++i )
    {
-      cons = SCIPgetOrigConss(subproblem)[i];
+      cons = origconss[i];
 
       /* adding the slack variables to the constraint */
       SCIP_CALL( addSlackVars(subproblem, benders, cons, linearconshdlrs, nlconshdlr, NLINEARCONSHDLRS) );
@@ -1484,18 +1720,19 @@ SCIP_RETCODE initialiseSubproblem(
    SCIP_BENDERS*         benders,            /**< Benders' decomposition */
    SCIP_SET*             set,                /**< global SCIP settings */
    int                   probnumber,         /**< the subproblem number */
+   SCIP_Bool*            infeasible,         /**< pointer to store whether the lp is detected as infeasible */
    SCIP_Bool*            success             /**< was the initialisation process successful */
    )
 {
    SCIP* subproblem;
    SCIP_STATUS solvestatus;
-   SCIP_Bool cutoff;
 
    assert(benders != NULL);
    assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
    assert(success != NULL);
 
    (*success) = FALSE;
+   (*infeasible) = FALSE;
 
    subproblem = SCIPbendersSubproblem(benders, probnumber);
    assert(subproblem != NULL);
@@ -1509,8 +1746,9 @@ SCIP_RETCODE initialiseSubproblem(
    {
       assert(SCIPgetStage(subproblem) == SCIP_STAGE_SOLVING);
 
-      SCIP_CALL( SCIPconstructLP(subproblem, &cutoff) );
-      (*success) = TRUE;
+      SCIP_CALL( SCIPconstructLP(subproblem, infeasible) );
+
+      (*success) = !(*infeasible);
    }
 
    return SCIP_OKAY;
@@ -1524,7 +1762,8 @@ static
 SCIP_RETCODE initialiseLPSubproblem(
    SCIP_BENDERS*         benders,            /**< Benders' decomposition */
    SCIP_SET*             set,                /**< global SCIP settings */
-   int                   probnumber          /**< the subproblem number */
+   int                   probnumber,         /**< the subproblem number */
+   SCIP_Bool*            infeasible          /**< pointer to store whether the lp is detected as infeasible */
    )
 {
    SCIP* subproblem;
@@ -1534,6 +1773,7 @@ SCIP_RETCODE initialiseLPSubproblem(
 
    assert(benders != NULL);
    assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
+   assert(infeasible != NULL);
 
    subproblem = SCIPbendersSubproblem(benders, probnumber);
    assert(subproblem != NULL);
@@ -1552,7 +1792,7 @@ SCIP_RETCODE initialiseLPSubproblem(
    assert(eventhdlr != NULL);
 
    /* calling an initial solve to put the problem into probing mode */
-   SCIP_CALL( initialiseSubproblem(benders, set, probnumber, &success) );
+   SCIP_CALL( initialiseSubproblem(benders, set, probnumber, infeasible, &success) );
 
    return SCIP_OKAY; /*lint !e438*/
 }
@@ -1611,7 +1851,7 @@ SCIP_RETCODE checkSubproblemConvexity(
    /* getting the number of integer and binary variables to determine the problem type */
    SCIP_CALL( SCIPgetVarsData(subproblem, &vars, &nvars, &nbinvars, &nintvars, &nimplintvars, NULL) );
 
-   /* if there are any binary, integer or implied integer variables, then the subproblems is marked as non-convex */
+   /* if there are any binary, integer or implicit integer variables, then the subproblems is marked as non-convex */
    if( nbinvars != 0 || nintvars != 0 || nimplintvars != 0 )
    {
       discretevar = TRUE;
@@ -1756,18 +1996,16 @@ TERMINATE:
          SCIPbendersSetSubproblemType(benders, probnumber, SCIP_BENDERSSUBTYPE_NONCONVEXDIS);
       else
          SCIPABORT();
-   }
 
-   /* setting the non-linear subproblem flag */
-   if( probnumber >= 0 )
+      /* setting the non-linear subproblem flag */
       SCIPbendersSetSubproblemIsNonlinear(benders, probnumber, isnonlinear);
-   else
-      SCIPbendersSetMasterIsNonlinear(benders, isnonlinear);
 
-   if( probnumber >= 0 )
-   {
       SCIPsetDebugMsg(set, "subproblem <%s> has been found to be of type %d\n", SCIPgetProbName(subproblem),
          SCIPbendersGetSubproblemType(benders, probnumber));
+   }
+   else
+   {
+      SCIPbendersSetMasterIsNonlinear(benders, isnonlinear);
    }
 
    /* releasing the fixed variable hashmap */
@@ -1821,6 +2059,11 @@ SCIP_RETCODE createSubproblems(
        */
       if( subproblem != NULL )
       {
+         /* stores the master problem variables that are in the subproblem. This is helpful for all instances where the
+          * master problem variable needs to extracted from the subproblem
+          */
+         SCIP_CALL( storeSubproblemMasterVars(benders, set, i) );
+
          /* setting global limits for the subproblems. This overwrites the limits set by the user */
          SCIP_CALL( SCIPsetIntParam(subproblem, "limits/maxorigsol", 0) );
 
@@ -1848,7 +2091,7 @@ SCIP_RETCODE createSubproblems(
                SCIP_CALL( SCIPbendersGetVar(benders, set, vars[j], &mastervar, -1) );
 
                /* if mastervar is not NULL, then the subproblem variable has a corresponding master problem variable */
-               if( mastervar != NULL && !SCIPisZero(subproblem, SCIPvarGetObj(vars[j])) )
+               if( mastervar != NULL && SCIPvarGetObj(vars[j]) != 0.0 )
                {
                   SCIPverbMessage(subproblem, SCIP_VERBLEVEL_FULL, NULL, "Benders' decomposition: Changing the objective "
                      "coefficient of copy of master problem variable <%s> in subproblem %d to zero.\n",
@@ -1862,8 +2105,8 @@ SCIP_RETCODE createSubproblems(
 
             if( objchanged )
             {
-               SCIPverbMessage(subproblem, SCIP_VERBLEVEL_HIGH, NULL, "Benders' decomposition: Objective coefficients of "
-                  "copied of master problem variables has been changed to zero.\n");
+               SCIPverbMessage(subproblem, SCIP_VERBLEVEL_FULL, NULL, "Benders' decomposition: Objective coefficients of "
+                  "copy of master problem variables in a subproblem have been changed to zero.\n");
             }
          }
 
@@ -1908,7 +2151,15 @@ SCIP_RETCODE createSubproblems(
             if( benders->benderssolvesubconvex == NULL && benders->benderssolvesub == NULL
                && SCIPgetStage(subproblem) <= SCIP_STAGE_PROBLEM )
             {
-               SCIP_CALL( initialiseLPSubproblem(benders, set, i) );
+               SCIP_Bool infeasible;
+               SCIP_CALL( initialiseLPSubproblem(benders, set, i, &infeasible) );
+
+               /* if the initialisation process indicates that the LP is infeasible, then the complete problem is
+                * infeasible. The subprobsinfeasible flag is set so that SCIP can be informed at the correct point
+                * during the solving process.
+                */
+               if( infeasible )
+                  SCIPbendersSetSubproblemsAreInfeasible(benders, set);
             }
          }
          else
@@ -2262,13 +2513,18 @@ SCIP_RETCODE SCIPbendersExit(
    benders->storedcutssize = 0;
    benders->nstoredcuts = 0;
 
-   /* releasing all of the auxiliary variables */
+   /* releasing all of the auxiliary variables and constraints */
    nsubproblems = SCIPbendersGetNSubproblems(benders);
    for( i = 0; i < nsubproblems; i++ )
    {
       /* it is possible that the master problem is not solved. As such, the auxiliary variables will not be created. So
-       * we don't need to release the variables
+       * we don't need to release the variables or the constraints
        */
+      if( benders->objectivetype == SCIP_BENDERSOBJTYPE_MAX && benders->auxiliaryvarcons[i] != NULL )
+      {
+         SCIP_CALL( SCIPreleaseCons(set->scip, &benders->auxiliaryvarcons[i]) );
+      }
+
       if( benders->auxiliaryvars[i] != NULL )
       {
          /* we need to remove the locks from the auxiliary variables. This will be called always for the highest priority
@@ -2280,6 +2536,26 @@ SCIP_RETCODE SCIPbendersExit(
          SCIP_CALL( SCIPreleaseVar(set->scip, &benders->auxiliaryvars[i]) );
       }
    }
+
+   if( benders->objectivetype == SCIP_BENDERSOBJTYPE_SUM && benders->auxiliaryvarcons[0] != NULL )
+   {
+      SCIP_CALL( SCIPreleaseCons(set->scip, &benders->auxiliaryvarcons[0]) );
+   }
+
+   if( benders->masterauxvar != NULL )
+   {
+      /* we need to remove the locks from the auxiliary variables. This will be called always for the highest priority
+       * Benders' plugin and others if the auxiliary variables are not shared
+       */
+      if( !benders->iscopy && SCIPvarGetNLocksDown(benders->masterauxvar) > 0 )
+      {
+         SCIP_CALL( SCIPaddVarLocksType(set->scip, benders->masterauxvar, SCIP_LOCKTYPE_MODEL, -1, 0) );
+      }
+
+      SCIP_CALL( SCIPreleaseVar(set->scip, &benders->masterauxvar) );
+   }
+
+   BMSfreeMemoryArrayNull(&benders->auxiliaryvarcons);
 
    /* if a corepoint has been used for cut strengthening, then this needs to be freed */
    if( benders->corepoint != NULL )
@@ -2326,15 +2602,13 @@ SCIP_RETCODE checkSubproblemIndependence(
    /* looping over all subproblems to check whether there exists at least one master problem variable */
    for( i = 0; i < nsubproblems; i++ )
    {
-      SCIP_Bool independent = FALSE;
-
       /* if there are user defined solving or freeing functions, then it is not possible to declare the independence of
        * the subproblems.
        */
       if( benders->benderssolvesubconvex == NULL && benders->benderssolvesub == NULL
          && benders->bendersfreesub == NULL )
       {
-         independent = TRUE;
+         SCIP_Bool independent = TRUE;
 
          for( j = 0; j < nvars; j++ )
          {
@@ -2369,6 +2643,21 @@ SCIP_RETCODE SCIPbendersInitpre(
    assert(benders != NULL);
    assert(set != NULL);
    assert(stat != NULL);
+
+   /* the arrays for the auxiliary variables and constraints are not allocated at the activate stage. This is because
+    * SCIPbendersActivate can be called during SCIP_STAGE_PROBLEM. As such, the user may still change the objective type
+    * after the Benders' decomposition has been activated. The memory allocation occurs immediately before the variables
+    * are created, then freed in SCIPbendersExit.
+    */
+   if( benders->objectivetype == SCIP_BENDERSOBJTYPE_SUM )
+   {
+      SCIP_ALLOC( BMSallocClearMemoryArray(&benders->auxiliaryvarcons, 1) );
+   }
+   else
+   {
+      assert(benders->objectivetype == SCIP_BENDERSOBJTYPE_MAX);
+      SCIP_ALLOC( BMSallocClearMemoryArray(&benders->auxiliaryvarcons, benders->nsubproblems) );
+   }
 
    /* if the Benders' decomposition is the original, then the auxiliary variables need to be created. If the Benders'
     * decomposition is a copy, then the auxiliary variables already exist. The assignment of the auxiliary variables
@@ -2546,6 +2835,11 @@ SCIP_RETCODE SCIPbendersActivate(
       /* allocating memory for the subproblems arrays */
       SCIP_ALLOC( BMSallocMemoryArray(&benders->subproblems, benders->nsubproblems) );
       SCIP_ALLOC( BMSallocMemoryArray(&benders->auxiliaryvars, benders->nsubproblems) );
+      SCIP_ALLOC( BMSallocClearMemoryArray(&benders->submastervars, benders->nsubproblems) );
+      SCIP_ALLOC( BMSallocMemoryArray(&benders->submastervarssize, benders->nsubproblems) );
+      SCIP_ALLOC( BMSallocMemoryArray(&benders->nsubmastervars, benders->nsubproblems) );
+      SCIP_ALLOC( BMSallocMemoryArray(&benders->nsubmasterbinvars, benders->nsubproblems) );
+      SCIP_ALLOC( BMSallocMemoryArray(&benders->nsubmasterintvars, benders->nsubproblems) );
       SCIP_ALLOC( BMSallocMemoryArray(&benders->solvestat, benders->nsubproblems) );
       SCIP_ALLOC( BMSallocMemoryArray(&benders->subprobobjval, benders->nsubproblems) );
       SCIP_ALLOC( BMSallocMemoryArray(&benders->bestsubprobobjval, benders->nsubproblems) );
@@ -2566,8 +2860,14 @@ SCIP_RETCODE SCIPbendersActivate(
       {
          SCIP_SUBPROBLEMSOLVESTAT* solvestat;
 
+         SCIP_ALLOC( BMSallocMemoryArray(&benders->submastervars[i], BENDERS_MASTERVARARRAYSIZE) ); /*lint !e866*/
+
          benders->subproblems[i] = NULL;
          benders->auxiliaryvars[i] = NULL;
+         benders->submastervarssize[i] = BENDERS_MASTERVARARRAYSIZE;
+         benders->nsubmastervars[i] = 0;
+         benders->nsubmasterbinvars[i] = 0;
+         benders->nsubmasterintvars[i] = 0;
          benders->subprobobjval[i] = SCIPsetInfinity(set);
          benders->bestsubprobobjval[i] = SCIPsetInfinity(set);
          benders->subproblowerbound[i] = -SCIPsetInfinity(set);
@@ -2590,14 +2890,17 @@ SCIP_RETCODE SCIPbendersActivate(
          SCIP_CALL( SCIPpqueueInsert(benders->subprobqueue, benders->solvestat[i]) );
       }
 
-      /* adding an eventhandler for updating the lower bound when the root node is solved. */
-      eventhdlrdata = (SCIP_EVENTHDLRDATA*)benders;
+      if( SCIPsetFindEventhdlr(set, NODESOLVED_EVENTHDLR_NAME) == NULL )
+      {
+         /* adding an eventhandler for updating the lower bound when the root node is solved. */
+         eventhdlrdata = (SCIP_EVENTHDLRDATA*)benders;
 
-      /* include event handler into SCIP */
-      SCIP_CALL( SCIPincludeEventhdlrBasic(set->scip, &eventhdlr, NODESOLVED_EVENTHDLR_NAME, NODESOLVED_EVENTHDLR_DESC,
-            eventExecBendersNodesolved, eventhdlrdata) );
-      SCIP_CALL( SCIPsetEventhdlrInitsol(set->scip, eventhdlr, eventInitsolBendersNodesolved) );
-      assert(eventhdlr != NULL);
+         /* include event handler into SCIP */
+         SCIP_CALL( SCIPincludeEventhdlrBasic(set->scip, &eventhdlr, NODESOLVED_EVENTHDLR_NAME, NODESOLVED_EVENTHDLR_DESC,
+               eventExecBendersNodesolved, eventhdlrdata) );
+         SCIP_CALL( SCIPsetEventhdlrInitsol(set->scip, eventhdlr, eventInitsolBendersNodesolved) );
+         assert(eventhdlr != NULL);
+      }
    }
 
    return SCIP_OKAY;
@@ -2617,6 +2920,7 @@ SCIP_RETCODE SCIPbendersDeactivate(
 
    if( benders->active )
    {
+      SCIP_EVENTHDLR* eventhdlr;
       int nsubproblems;
 
       nsubproblems = SCIPbendersGetNSubproblems(benders);
@@ -2647,6 +2951,10 @@ SCIP_RETCODE SCIPbendersDeactivate(
       for( i = nsubproblems - 1; i >= 0; i-- )
          BMSfreeMemory(&benders->solvestat[i]);
 
+      /* freeing the master variable storage if it exists */
+      for( i = nsubproblems - 1; i >= 0; i-- )
+         BMSfreeMemoryArrayNull(&benders->submastervars[i]);
+
       /* freeing the memory allocated during the activation of the Benders' decomposition */
       BMSfreeMemoryArray(&benders->mastervarscont);
       BMSfreeMemoryArray(&benders->subprobenabled);
@@ -2658,9 +2966,39 @@ SCIP_RETCODE SCIPbendersDeactivate(
       BMSfreeMemoryArray(&benders->subproblowerbound);
       BMSfreeMemoryArray(&benders->bestsubprobobjval);
       BMSfreeMemoryArray(&benders->subprobobjval);
-      BMSfreeMemoryArray(&benders->auxiliaryvars);
       BMSfreeMemoryArray(&benders->solvestat);
+      BMSfreeMemoryArray(&benders->nsubmasterintvars);
+      BMSfreeMemoryArray(&benders->nsubmasterbinvars);
+      BMSfreeMemoryArray(&benders->nsubmastervars);
+      BMSfreeMemoryArray(&benders->submastervarssize);
+      BMSfreeMemoryArray(&benders->submastervars);
+      BMSfreeMemoryArray(&benders->auxiliaryvars);
       BMSfreeMemoryArray(&benders->subproblems);
+
+      benders->ncalls = 0;
+      benders->ncutsfound = 0;
+      benders->ntransferred = 0;
+
+      benders->naddedsubprobs = 0;
+      benders->nconvexsubprobs = 0;
+      benders->nnonlinearsubprobs = 0;
+      benders->subprobscreated = FALSE;
+      benders->freesubprobs = FALSE;
+      benders->masterisnonlinear = FALSE;
+
+      benders->nstrengthencuts = 0;
+      benders->nstrengthencalls = 0;
+      benders->nstrengthenfails = 0;
+
+      benders->npseudosols = 0;
+      benders->feasibilityphase = FALSE;
+
+      /* dropping the event from the node solved event handler */
+      eventhdlr = SCIPsetFindEventhdlr(set, NODESOLVED_EVENTHDLR_NAME);
+      if( eventhdlr != NULL && SCIPsetGetStage(set) >= SCIP_STAGE_INITSOLVE )
+      {
+         SCIP_CALL( SCIPdropEvent(set->scip, SCIP_EVENTTYPE_NODESOLVED, eventhdlr, NULL, -1) );
+      }
    }
 
    return SCIP_OKAY;
@@ -3080,7 +3418,7 @@ SCIP_RETCODE updateSubproblemStatQueue(
       /* updating the solving statistics */
       if( updatestat )
       {
-         if( subproblem == NULL )
+         if( !subproblemIsActive(benders, solveidx[i]) || subproblem == NULL )
             solvestat->avgiter = 1;
          else
             solvestat->avgiter = (SCIP_Real)(solvestat->avgiter*solvestat->ncalls + SCIPgetNLPIterations(subproblem))
@@ -3123,33 +3461,13 @@ SCIP_RETCODE solveBendersSubproblems(
    )
 {
    SCIP_Bool onlyconvexcheck;
-#ifdef _OPENMP
-   int numthreads;
-   int maxnthreads;
-#endif
    int i;
    int j;
-
-   /* local variables for parallelisation of the solving loop */
-   int locnverified = *nverified;
-   SCIP_Bool locinfeasible = *infeasible;
-   SCIP_Bool locoptimal = *optimal;
-   SCIP_Bool locstopped = *stopped;
 
    SCIP_RETCODE retcode = SCIP_OKAY;
 
    assert(benders != NULL);
    assert(set != NULL);
-
-   /* getting the number of threads to use when solving the subproblems. This will be either be
-    * min(numthreads, maxnthreads).
-    * NOTE: This may not be correct. The Benders' decomposition parallelisation should not take all minimum threads if
-    * they are specified. The number of threads should be specified with the Benders' decomposition parameters.
-    */
-#ifdef _OPENMP
-   SCIP_CALL( SCIPsetGetIntParam(set, "parallel/maxnthreads", &maxnthreads) );
-   numthreads = MIN(benders->numthreads, maxnthreads);
-#endif
 
    /* in the case of an LNS check, only the convex relaxations of the subproblems will be solved. This is a performance
     * feature, since solving the convex relaxation is typically much faster than solving the corresponding CIP. While
@@ -3165,16 +3483,13 @@ SCIP_RETCODE solveBendersSubproblems(
    if( type == SCIP_BENDERSENFOTYPE_CHECK && sol == NULL )
    {
       /* TODO: Check whether this is absolutely necessary. I think that this if statment can be removed. */
-      locinfeasible = TRUE;
+      (*infeasible) = TRUE;
    }
    else
    {
       /* solving each of the subproblems for Benders' decomposition */
       /* TODO: ensure that the each of the subproblems solve and update the parameters with the correct return values
        */
-#ifndef __INTEL_COMPILER
-      #pragma omp parallel for num_threads(numthreads) private(i) reduction(&&:locoptimal) reduction(||:locinfeasible) reduction(+:locnverified) reduction(||:locstopped) reduction(min:retcode)
-#endif
       for( j = 0; j < nsolveidx; j++ )
       {
          SCIP_Bool subinfeas = FALSE;
@@ -3199,7 +3514,7 @@ SCIP_RETCODE solveBendersSubproblems(
           */
          if( solveloop == SCIP_BENDERSSOLVELOOP_CIP )
          {
-            if( convexsub || (*substatus)[i] == SCIP_BENDERSSUBSTATUS_INFEAS )
+            if( convexsub )
                solvesub = FALSE;
             else
             {
@@ -3226,7 +3541,7 @@ SCIP_RETCODE solveBendersSubproblems(
                   SCIPinfinity(SCIPbendersSubproblem(benders, i)) : SCIPsetInfinity(set));
 
                (*substatus)[i] = SCIP_BENDERSSUBSTATUS_UNKNOWN;
-               locoptimal = FALSE;
+               (*optimal) = FALSE;
 
                SCIPsetDebugMsg(set, "Benders' decomposition: subproblem %d is not active, but has not been solved."
                  " setting status to UNKNOWN\n", i);
@@ -3252,7 +3567,7 @@ SCIP_RETCODE solveBendersSubproblems(
 
             /* the nverified counter is only increased in the convex solving loop */
             if( solveloop == SCIP_BENDERSSOLVELOOP_CONVEX || solveloop == SCIP_BENDERSSOLVELOOP_USERCONVEX )
-               locnverified++;
+               (*nverified)++;
          }
          else if( solvesub )
          {
@@ -3271,7 +3586,7 @@ SCIP_RETCODE solveBendersSubproblems(
 #endif
                (*subprobsolved)[i] = solved;
 
-               locinfeasible = locinfeasible || subinfeas;
+               (*infeasible) = (*infeasible) || subinfeas;
                if( subinfeas )
                   (*substatus)[i] = SCIP_BENDERSSUBSTATUS_INFEAS;
 
@@ -3306,7 +3621,7 @@ SCIP_RETCODE solveBendersSubproblems(
                      if( convexsub || onlyconvexcheck
                         || solveloop == SCIP_BENDERSSOLVELOOP_CIP
                         || solveloop == SCIP_BENDERSSOLVELOOP_USERCIP )
-                        locoptimal = locoptimal && subproboptimal;
+                        (*optimal) = (*optimal) && subproboptimal;
 
 #ifdef SCIP_DEBUG
                      if( convexsub || solveloop >= SCIP_BENDERSSOLVELOOP_CIP )
@@ -3339,24 +3654,16 @@ SCIP_RETCODE solveBendersSubproblems(
                         || ((solveloop == SCIP_BENDERSSOLVELOOP_CIP || solveloop == SCIP_BENDERSSOLVELOOP_USERCIP)
                            && !convexsub)
                         || onlyconvexcheck )
-                        locnverified++;
+                        (*nverified)++;
                   }
                }
             }
          }
 
          /* checking whether the limits have been exceeded in the master problem */
-         locstopped = SCIPisStopped(set->scip);
+         (*stopped) = SCIPisStopped(set->scip);
       }
    }
-
-   /* setting the input parameters to the local variables */
-   SCIPsetDebugMsg(set, "Local variable values: nverified %d infeasible %u optimal %u stopped %u\n", locnverified,
-      locinfeasible, locoptimal, locstopped);
-   *nverified = locnverified;
-   *infeasible = locinfeasible;
-   *optimal = locoptimal;
-   *stopped = locstopped;
 
    return retcode;
 }
@@ -3388,7 +3695,7 @@ SCIP_RETCODE generateBendersCuts(
    SCIP_BENDERSSUBSTATUS* substatus,         /**< array to store the status of the subsystem */
    int*                  solveidx,           /**< the indices of subproblems to be solved in this loop */
    int                   nsolveidx,          /**< the number of subproblems to be solved in this loop */
-   int**                 mergecands,         /**< the subproblems that are merge candidates */
+   int*                  mergecands,         /**< the subproblems that are merge candidates */
    int*                  npriomergecands,    /**< the number of priority merge candidates. */
    int*                  nmergecands,        /**< the number of merge candidates. */
    int*                  nsolveloops         /**< the number of solve loops, is updated w.r.t added cuts */
@@ -3510,7 +3817,7 @@ SCIP_RETCODE generateBendersCuts(
                 */
                if( substatus[i] != SCIP_BENDERSSUBSTATUS_OPTIMAL )
                {
-                  (*mergecands)[(*nmergecands)] = i;
+                  mergecands[(*nmergecands)] = i;
                   (*nmergecands)++;
                }
             }
@@ -3522,14 +3829,14 @@ SCIP_RETCODE generateBendersCuts(
                 */
                if( substatus[i] == SCIP_BENDERSSUBSTATUS_INFEAS )
                {
-                  (*mergecands)[(*nmergecands)] = (*mergecands)[(*npriomergecands)];
-                  (*mergecands)[(*npriomergecands)] = i;
+                  mergecands[(*nmergecands)] = mergecands[(*npriomergecands)];
+                  mergecands[(*npriomergecands)] = i;
                   (*npriomergecands)++;
                   (*nmergecands)++;
                }
                else if( substatus[i] != SCIP_BENDERSSUBSTATUS_OPTIMAL )
                {
-                  (*mergecands)[(*nmergecands)] = i;
+                  mergecands[(*nmergecands)] = i;
                   (*nmergecands)++;
                }
             }
@@ -3607,10 +3914,18 @@ SCIP_RETCODE SCIPbendersExec(
    int i;
    int l;
 
+   assert(benders != NULL);
+   assert(result != NULL);
+   assert(infeasible != NULL);
+   assert(auxviol != NULL);
+
    success = TRUE;
    stopped = FALSE;
 
-   SCIPsetDebugMsg(set, "Starting Benders' decomposition subproblem solving. type %d checkint %u\n", type, checkint);
+   *auxviol = FALSE;
+   *infeasible = FALSE;
+
+   SCIPsetDebugMsg(set, "Starting Benders' decomposition subproblem solving; type: %d, checkint: %u\n", type, checkint);
 
 #ifdef SCIP_MOREDEBUG
    SCIP_CALL( SCIPprintSol(set->scip, sol, NULL, FALSE) );
@@ -3621,9 +3936,6 @@ SCIP_RETCODE SCIPbendersExec(
 
    nsubproblems = SCIPbendersGetNSubproblems(benders);
 
-   (*auxviol) = FALSE;
-   (*infeasible) = FALSE;
-
    /* It is assumed that the problem is optimal, until a subproblem is found not to be optimal. However, not all
     * subproblems could be checked in each iteration. As such, it is not possible to state that the problem is optimal
     * if not all subproblems are checked. Situations where this may occur is when a subproblem is a MIP and only the LP
@@ -3633,11 +3945,6 @@ SCIP_RETCODE SCIPbendersExec(
    optimal = TRUE;
    nverified = 0;
    nsolved = 0;
-
-   assert(benders != NULL);
-   assert(result != NULL);
-   assert(infeasible != NULL);
-   assert(auxviol != NULL);
 
    /* if the Benders' decomposition is called from a sub-SCIP and the sub-SCIPs have been deactivated, then it is
     * assumed that this is an LNS heuristic. As such, the check is not performed and the solution is assumed to be
@@ -3803,7 +4110,7 @@ SCIP_RETCODE SCIPbendersExec(
          if( type != SCIP_BENDERSENFOTYPE_PSEUDO )
          {
             SCIP_CALL( generateBendersCuts(benders, set, sol, result, type, solveloop, checkint, subprobsolved,
-                  substatus, solveidx, nsolveidx, &mergecands, &npriomergecands, &nmergecands, &nsolveloops) );
+                  substatus, solveidx, nsolveidx, mergecands, &npriomergecands, &nmergecands, &nsolveloops) );
          }
          else
          {
@@ -3833,7 +4140,7 @@ SCIP_RETCODE SCIPbendersExec(
    /* inserting the subproblems into the priority queue for the next solve call */
    SCIP_CALL( updateSubproblemStatQueue(benders, executedidx, nexecutedidx, TRUE) );
 
-   if( stopped )
+   if( stopped ) /*lint !e774*/
       goto TERMINATE;
 
    allverified = (nverified == nsubproblems);
@@ -3984,7 +4291,7 @@ POSTSOLVE:
 
 TERMINATE:
    /* if the solving process has stopped, then all subproblems need to be freed */
-   if( stopped )
+   if( stopped ) /*lint !e774*/
       nfree = nsubproblems;
    else
       nfree = nexecutedidx;
@@ -4396,9 +4703,18 @@ SCIP_RETCODE SCIPbendersSetupSubproblem(
    }
    else
    {
+      SCIP_Bool infeasible;
       SCIP_Bool success;
 
-      SCIP_CALL( initialiseSubproblem(benders, set, probnumber, &success) );
+      SCIP_CALL( initialiseSubproblem(benders, set, probnumber, &infeasible, &success) );
+      assert(success == !infeasible);
+
+      /* if the problem is identified as infeasible, this means that the underlying LP is infeasible. Since no variable
+       * fixings have been applied at this stage, this means that the complete problem is infeasible. It is only
+       * possible to set this parameter if we are at the root node or in an initialisation stage.
+       */
+      if( infeasible )
+         SCIPbendersSetSubproblemsAreInfeasible(benders, set);
 
       if( !success )
       {
@@ -4516,6 +4832,7 @@ SCIP_RETCODE SCIPbendersSolveSubproblem(
    assert(set != NULL);
    assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
 
+   assert(infeasible != NULL);
    (*infeasible) = FALSE;
 
    /* the subproblem must be set up before this function is called. */
@@ -4581,7 +4898,7 @@ SCIP_RETCODE SCIPbendersSolveSubproblem(
          }
          else
          {
-            SCIP_CALL( initialiseSubproblem(benders, set, probnumber, &success) );
+            SCIP_CALL( initialiseSubproblem(benders, set, probnumber, infeasible, &success) );
          }
 
          /* if setting up the subproblem was successful */
@@ -4746,6 +5063,16 @@ SCIP_RETCODE resetOrigSubproblemParams(
    return SCIP_OKAY;
 }
 
+/** returns NLP solver parameters used for solving NLP subproblems */
+SCIP_NLPPARAM SCIPbendersGetNLPParam(
+   SCIP_BENDERS*         benders             /**< Benders' decomposition */
+   )
+{
+   assert(benders != NULL);
+
+   return benders->nlpparam;
+}
+
 /** solves the LP of the Benders' decomposition subproblem
  *
  *  This requires that the subproblem is in probing mode.
@@ -4802,7 +5129,7 @@ SCIP_RETCODE SCIPbendersSolveSubproblemLP(
       SCIP_SOL* nlpsol;
 #endif
 
-      SCIP_CALL( SCIPsolveNLP(subproblem) );  /*lint !e666*/
+      SCIP_CALL( SCIPsolveNLPParam(subproblem, benders->nlpparam) );
 
       nlpsolstat = SCIPgetNLPSolstat(subproblem);
       nlptermstat = SCIPgetNLPTermstat(subproblem);
@@ -4834,6 +5161,12 @@ SCIP_RETCODE SCIPbendersSolveSubproblemLP(
       }
       else if( nlptermstat == SCIP_NLPTERMSTAT_TIMELIMIT )
       {
+         (*solvestatus) = SCIP_STATUS_TIMELIMIT;
+      }
+      else if( nlptermstat == SCIP_NLPTERMSTAT_ITERLIMIT)
+      {
+         /* this is an approximation in lack of a better fitting SCIP_STATUS */
+         SCIPwarningMessage(scip, "The NLP solver stopped due to an iteration limit for Benders' decomposition subproblem %d. Consider increasing benders/%s/nlpiterlimit.\n", probnumber, SCIPbendersGetName(benders));
          (*solvestatus) = SCIP_STATUS_TIMELIMIT;
       }
       else if( nlptermstat == SCIP_NLPTERMSTAT_INTERRUPT )
@@ -5191,7 +5524,7 @@ SCIP_RETCODE SCIPbendersComputeSubproblemLowerbound(
          SCIP_NLPSOLSTAT nlpsolstat;
          SCIP_NLPTERMSTAT nlptermstat;
 
-         SCIP_CALL( SCIPsolveNLP(subproblem) );  /*lint !e666*/
+         SCIP_CALL( SCIPsolveNLPParam(subproblem, benders->nlpparam) );
 
          nlpsolstat = SCIPgetNLPSolstat(subproblem);
          nlptermstat = SCIPgetNLPTermstat(subproblem);
@@ -5202,8 +5535,7 @@ SCIP_RETCODE SCIPbendersComputeSubproblemLowerbound(
             /* trust infeasible only if terminated "okay" */
             (*infeasible) = TRUE;
          }
-         else if( nlpsolstat == SCIP_NLPSOLSTAT_LOCOPT || nlpsolstat == SCIP_NLPSOLSTAT_GLOBOPT
-            || nlpsolstat == SCIP_NLPSOLSTAT_FEASIBLE )
+         else if( nlpsolstat == SCIP_NLPSOLSTAT_LOCOPT || nlpsolstat == SCIP_NLPSOLSTAT_GLOBOPT )
          {
             dualbound = SCIPretransformObj(subproblem, SCIPgetNLPObjval(subproblem));
          }
@@ -5445,255 +5777,6 @@ SCIP_RETCODE SCIPbendersMergeSubproblemIntoMaster(
     * subproblem still exists, but it is not solved in the solving loop.
     */
    SCIPbendersSetSubproblemEnabled(benders, probnumber, FALSE);
-
-   return SCIP_OKAY;
-}
-
-/** when applying a decomposition from a supplied format, constraints must be transferred from the master problem to the
- *  subproblem. This is achieved by adding new constraints to the subproblem
- */
-static
-SCIP_RETCODE addConstraintToBendersSubproblem(
-   SCIP_SET*             set,                /**< global SCIP settings */
-   SCIP*                 subproblem,         /**< the SCIP instance for the subproblem */
-   SCIP_HASHMAP*         varmap,             /**< the variable hash map mapping the source variables to the target variables */
-   SCIP_CONS*            sourcecons          /**< the constraint that being added to the subproblem */
-   )
-{
-   SCIP* scip;
-   SCIP_CONS* cons;
-   SCIP_VAR** consvars;
-   int nconsvars;
-   int i;
-   SCIP_Bool success;
-
-   assert(set != NULL);
-   assert(subproblem != NULL);
-   assert(varmap != NULL);
-   assert(sourcecons != NULL);
-
-   SCIPdebugMessage("Adding constraint <%s> to Benders' decomposition subproblem\n", SCIPconsGetName(sourcecons));
-
-   scip = set->scip;
-
-   /* getting the variables that are in the constraint */
-   SCIP_CALL( SCIPgetConsNVars(scip, sourcecons, &nconsvars, &success) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &consvars, nconsvars) );
-
-   SCIP_CALL( SCIPgetConsVars(scip, sourcecons, consvars, nconsvars, &success) );
-   assert(success);
-
-   /* checking all variables to see whether they already exist in the subproblem. If they don't exist, then the variable
-    * is created
-    */
-   for( i = 0; i < nconsvars; i++ )
-   {
-      /* if the variable is not in the hashmap, then it doesn't exist in the subproblem */
-      if( !SCIPhashmapExists(varmap, consvars[i]) )
-      {
-         SCIP_VAR* var;
-
-         /* creating a variable as a copy of the original variable. */
-         SCIP_CALL( SCIPcreateVar(subproblem, &var, SCIPvarGetName(consvars[i]), SCIPvarGetLbGlobal(consvars[i]),
-               SCIPvarGetUbGlobal(consvars[i]), SCIPvarGetObj(consvars[i]), SCIPvarGetType(consvars[i]),
-               SCIPvarIsInitial(consvars[i]), SCIPvarIsRemovable(consvars[i]), NULL, NULL, NULL, NULL, NULL) );
-
-         /* adding the variable to the subproblem */
-         SCIP_CALL( SCIPaddVar(subproblem, var) );
-
-         /* adding the variable to the hash map so that it is copied correctly in the constraint */
-         SCIP_CALL( SCIPhashmapInsert(varmap, consvars[i], var) );
-
-         /* releasing the variable */
-         SCIP_CALL( SCIPreleaseVar(subproblem, &var) );
-      }
-   }
-
-   /* freeing the buffer memory for the consvars */
-   SCIPfreeBufferArray(scip, &consvars);
-
-   /* copying the constraint from the master scip to the subproblem */
-   SCIP_CALL( SCIPgetConsCopy(scip, subproblem, sourcecons, &cons, SCIPconsGetHdlr(sourcecons), varmap, NULL,
-         SCIPconsGetName(sourcecons), SCIPconsIsInitial(sourcecons), SCIPconsIsSeparated(sourcecons),
-         SCIPconsIsEnforced(sourcecons), SCIPconsIsChecked(sourcecons), SCIPconsIsMarkedPropagate(sourcecons),
-         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons), SCIPconsIsDynamic(sourcecons),
-         SCIPconsIsRemovable(sourcecons), SCIPconsIsStickingAtNode(sourcecons), TRUE, &success) );
-
-   /* if the copy failed, then the subproblem for the decomposition could not be performed. */
-   if( !success )
-   {
-      SCIPerrorMessage("It is not possible to copy constraint <%s>. Benders' decomposition could not be applied.\n",
-         SCIPconsGetName(sourcecons));
-      return SCIP_ERROR;
-   }
-
-   SCIP_CALL( SCIPaddCons(subproblem, cons) );
-   SCIP_CALL( SCIPreleaseCons(subproblem, &cons) );
-
-   return SCIP_OKAY;
-}
-
-/** removes the variables and constraints from the master problem that have been transferred to a subproblem when the
- *  decomposition was applied.
- */
-static
-SCIP_RETCODE removeVariablesAndConstraintsFromMaster(
-   SCIP*                 scip,               /**< the SCIP data structure */
-   SCIP_CONS**           conss,              /**< the master problem constraints */
-   SCIP_VAR**            vars,               /**< the master problem variables, can be NULL */
-   int*                  conslabels,         /**< the labels indicating the block for each constraint */
-   int*                  varslabels,         /**< the labels indicating the block for each variable, can be NULL */
-   int                   nconss,             /**< the number of constraints */
-   int                   nvars               /**< the number of variables */
-   )
-{
-   int i;
-
-   assert(scip != NULL);
-   assert(conss != NULL);
-   assert(conslabels != NULL);
-   assert((vars != NULL && varslabels != NULL) || (vars == NULL && varslabels == NULL));
-
-   /* removing constraints */
-   for( i = nconss - 1; i >= 0; i-- )
-   {
-      if( conslabels[i] >= 0 && !SCIPconsIsDeleted(conss[i]) )
-         SCIP_CALL( SCIPdelCons(scip, conss[i]) );
-   }
-
-   /* removing variables */
-   if( SCIPgetStage(scip) == SCIP_STAGE_PROBLEM && vars != NULL && varslabels != NULL )
-   {
-      for( i = nvars - 1; i >= 0; i-- )
-      {
-         if( varslabels[i] >= 0 && !SCIPvarIsDeleted(vars[i]) )
-         {
-            SCIP_Bool deleted;
-
-            SCIP_CALL( SCIPdelVar(scip, vars[i], &deleted) );
-            assert(deleted);
-         }
-      }
-   }
-
-   return SCIP_OKAY;
-}
-
-/** Applies a Benders' decomposition to the problem based upon the decomposition selected from the storage */
-SCIP_RETCODE SCIPbendersApplyDecomposition(
-   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
-   SCIP_SET*             set,                /**< global SCIP settings */
-   SCIP_DECOMP*          decomp              /**< the decomposition to apply to the problem */
-   )
-{
-   SCIP** subproblems;
-   SCIP_VAR** vars;
-   SCIP_CONS** conss;
-   SCIP_HASHMAP** varmaps;
-   int* varslabels;
-   int* conslabels;
-   int nvars;
-   int nconss;
-   int nblocks;
-   int i;
-   char subprobname[SCIP_MAXSTRLEN];
-
-   assert(benders != NULL);
-   assert(set != NULL);
-   assert(decomp != NULL);
-
-   SCIPdebugMessage("Applying a Benders' decomposition to <%s>\n", SCIPgetProbName(set->scip));
-
-   /* retrieving the number of blocks for this decomposition */
-   nblocks = SCIPdecompGetNBlocks(decomp);
-   assert(nblocks > 0);
-
-   /* initialising the subproblems for the Benders' decomposition */
-   SCIP_CALL( SCIPallocBufferArray(set->scip, &subproblems, nblocks) );
-
-   /* creating the subproblems before adding the constraints */
-   for( i = 0; i < nblocks; i++ )
-   {
-      SCIP_Bool valid;
-
-      SCIP_CALL( SCIPcreate(&subproblems[i]) );
-
-      /* copying the plugins from the original SCIP instance to the subproblem SCIP */
-      SCIP_CALL( SCIPcopyPlugins(set->scip, subproblems[i], TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
-            TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, &valid) );
-
-      (void) SCIPsnprintf(subprobname, SCIP_MAXSTRLEN, "sub_%s_%d", SCIPgetProbName(set->scip), i);
-      SCIP_CALL( SCIPcreateProbBasic(subproblems[i], subprobname) );
-   }
-
-   /* TODO: Need to work out whether a check for original and transformed problem is necessary */
-
-   /* getting the variables and constraints from the problem */
-   SCIP_CALL( SCIPgetVarsData(set->scip, &vars, &nvars, NULL, NULL, NULL, NULL) );
-   conss = SCIPgetConss(set->scip);
-   nconss = SCIPgetNConss(set->scip);
-
-   /* allocating buffer memory for the labels arrays */
-   SCIP_CALL( SCIPallocBufferArray(set->scip, &varslabels, nvars) );
-   SCIP_CALL( SCIPallocBufferArray(set->scip, &conslabels, nconss) );
-
-   /* getting the labels for the variables and constraints from the decomposition */
-   SCIPdecompGetVarsLabels(decomp, vars, varslabels, nvars);
-   SCIPdecompGetConsLabels(decomp, conss, conslabels, nconss);
-
-   /* creating the variable maps for adding the constraints to the subproblems */
-   SCIP_CALL( SCIPallocBufferArray(set->scip, &varmaps, nblocks) );
-
-   for( i = 0; i < nblocks; i++ )
-   {
-      SCIP_CALL( SCIPhashmapCreate(&varmaps[i], SCIPblkmem(subproblems[i]), nvars) );
-   }
-
-   /* copying the constraints to the appropriate subproblems */
-   for( i = 0; i < nconss; i++ )
-   {
-      /* we are only interested in the constraints that are in the blocks. These are identified by a label >= 0 */
-      if( conslabels[i] >= 0 )
-      {
-         SCIP_CALL( addConstraintToBendersSubproblem(set, subproblems[conslabels[i]], varmaps[conslabels[i]],
-               conss[i]) );
-      }
-   }
-
-   /* removing the variables and constraints from the master problem that have been added to the subproblem */
-   SCIP_CALL( removeVariablesAndConstraintsFromMaster(set->scip, conss, vars, conslabels, varslabels, nconss, nvars) );
-
-   /* creating the Benders' decomposition my calling the default plugin */
-   SCIP_CALL( SCIPcreateBendersDefault(set->scip, subproblems, nblocks) );
-
-   /* flag to the Benders' decomposition core that the subproblems need to be freed */
-   benders->freesubprobs = TRUE;
-
-   /* activating the Benders' constraint handler for the scenario stages.
-    * TODO: consider whether the two-phase method should be activated by default in the scenario stages.
-    */
-   SCIP_CALL( SCIPsetBoolParam(set->scip, "constraints/benders/active", TRUE) );
-
-   /* changing settings that are required for Benders' decomposition */
-   SCIP_CALL( SCIPsetPresolving(set->scip, SCIP_PARAMSETTING_OFF, TRUE) );
-   SCIP_CALL( SCIPsetIntParam(set->scip, "propagating/maxrounds", 0) );
-   SCIP_CALL( SCIPsetIntParam(set->scip, "propagating/maxroundsroot", 0) );
-   SCIP_CALL( SCIPsetIntParam(set->scip, "heuristics/trysol/freq", 1) );
-
-   /* disabling aggregation since it can affect the mapping between the master and subproblem variables */
-   SCIP_CALL( SCIPsetBoolParam(set->scip, "presolving/donotaggr", TRUE) );
-   SCIP_CALL( SCIPsetBoolParam(set->scip, "presolving/donotmultaggr", TRUE) );
-
-   /* freeing the allocated memory */
-   for( i = nblocks - 1; i >= 0; i-- )
-   {
-      SCIPhashmapFree(&varmaps[i]);
-   }
-
-   SCIPfreeBufferArray(set->scip, &varmaps);
-   SCIPfreeBufferArray(set->scip, &conslabels);
-   SCIPfreeBufferArray(set->scip, &varslabels);
-   SCIPfreeBufferArray(set->scip, &subproblems);
 
    return SCIP_OKAY;
 }
@@ -6136,6 +6219,16 @@ void SCIPbendersRemoveSubproblems(
    benders->naddedsubprobs = 0;
 }
 
+/** returns the master auxiliary variable that is used the subproblem objective function */
+SCIP_VAR* SCIPbenderGetMasterAuxiliaryVar(
+   SCIP_BENDERS*         benders             /**< Benders' decomposition */
+   )
+{
+   assert(benders != NULL);
+
+   return benders->masterauxvar;
+}
+
 /** returns the auxiliary variable for the given subproblem */
 SCIP_VAR* SCIPbendersGetAuxiliaryVar(
    SCIP_BENDERS*         benders,            /**< Benders' decomposition */
@@ -6156,6 +6249,56 @@ SCIP_VAR** SCIPbendersGetAuxiliaryVars(
    assert(benders != NULL);
 
    return benders->auxiliaryvars;
+}
+
+/** returns the subproblem master variables for the given subproblem */
+SCIP_VAR** SCIPbendersGetSubproblemMasterVars(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   int                   probnumber          /**< the subproblem number */
+   )
+{
+   assert(benders != NULL);
+   assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
+
+   return benders->submastervars[probnumber];
+}
+
+/** returns the number of subproblem master variables for the given subproblem */
+int SCIPbendersGetNSubproblemMasterVars(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   int                   probnumber          /**< the subproblem number */
+   )
+{
+   assert(benders != NULL);
+   assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
+
+   return benders->nsubmastervars[probnumber];
+}
+
+/** returns the subproblem master variable data for the given subproblem */
+void SCIPbendersGetSubproblemMasterVarsData(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   int                   probnumber,         /**< the subproblem number */
+   SCIP_VAR***           vars,               /**< pointer to store the master variables, or NULL */
+   int*                  nvars,              /**< the number of master problem variables, or NULL */
+   int*                  nbinvars,           /**< the number of binary master problem variables, or NULL */
+   int*                  nintvars            /**< the number of integer master problem variables, or NULL */
+   )
+{
+   assert(benders != NULL);
+   assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
+
+   if( vars != NULL )
+      (*vars) = benders->submastervars[probnumber];
+
+   if( nvars != NULL )
+      (*nvars) = benders->nsubmastervars[probnumber];
+
+   if( nbinvars != NULL )
+      (*nbinvars) = benders->nsubmasterbinvars[probnumber];
+
+   if( nintvars != NULL )
+      (*nintvars) = benders->nsubmasterintvars[probnumber];
 }
 
 /** stores the objective function value of the subproblem for use in cut generation */
@@ -6247,7 +6390,7 @@ SCIP_RETCODE SCIPbendersSolSlackVarsActive(
       {
          if( strstr(SCIPvarGetName(vars[j]), SLACKVAR_NAME) != NULL )
          {
-            if( !SCIPisZero(subproblem, SCIPgetSolVal(subproblem, sol, vars[j])) )
+            if( SCIPisPositive(subproblem, SCIPgetSolVal(subproblem, sol, vars[j])) )
             {
                (*activeslack) = TRUE;
                break;
@@ -6380,7 +6523,7 @@ void SCIPbendersSetSubproblemIsNonlinear(
    assert(benders->nnonlinearsubprobs >= 0 && benders->nnonlinearsubprobs <= benders->nsubproblems);
 }
 
-/** returns whether the subproblem contains non-linear constraints. */
+/** returns whether the subproblem contains non-linear constraints */
 SCIP_Bool SCIPbendersSubproblemIsNonlinear(
    SCIP_BENDERS*         benders,            /**< Benders' decomposition */
    int                   probnumber          /**< the subproblem number */
@@ -6413,7 +6556,7 @@ void SCIPbendersSetMasterIsNonlinear(
    benders->masterisnonlinear = isnonlinear;
 }
 
-/** returns whether the master problem contains non-linear constraints. */
+/** returns whether the master problem contains non-linear constraints */
 SCIP_Bool SCIPbendersMasterIsNonlinear(
    SCIP_BENDERS*         benders             /**< Benders' decomposition */
    )
@@ -6433,7 +6576,35 @@ SCIP_Bool SCIPbendersInStrengthenRound(
    return benders->strengthenround;
 }
 
-/** changes all of the master problem variables in the given subproblem to continuous. */
+/** sets the flag to indicate that at least one subproblem is always infeasible
+ *  NOTE: this is without any variable fixing being performed
+ */
+void SCIPbendersSetSubproblemsAreInfeasible(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   SCIP_SET*             set                 /**< global SCIP settings */
+   )
+{
+   assert(benders != NULL);
+   assert(set != NULL);
+
+   if( SCIPgetDepth(set->scip) <= 0 )
+      benders->subprobsinfeasible = TRUE;
+}
+
+/** returns whether at least one of the subproblems has been identified as infeasible.
+ *
+ *  NOTE: this is without any variable fixing being performed
+ */
+SCIP_Bool SCIPbendersSubproblemsAreInfeasible(
+   SCIP_BENDERS*         benders             /**< Benders' decomposition */
+   )
+{
+   assert(benders != NULL);
+
+   return benders->subprobsinfeasible;
+}
+
+/** changes all of the master problem variables in the given subproblem to continuous */
 SCIP_RETCODE SCIPbendersChgMastervarsToCont(
    SCIP_BENDERS*         benders,            /**< Benders' decomposition */
    SCIP_SET*             set,                /**< global SCIP settings */
@@ -6475,11 +6646,12 @@ SCIP_RETCODE SCIPbendersChgMastervarsToCont(
       {
          SCIP_CALL( SCIPbendersGetVar(benders, set, vars[i], &mastervar, -1) );
 
-         if( SCIPvarGetType(vars[i]) != SCIP_VARTYPE_CONTINUOUS && mastervar != NULL )
+         if( SCIPvarIsIntegral(vars[i]) && mastervar != NULL )
          {
-            /* changing the type of the subproblem variable corresponding to mastervar to CONTINUOUS */
+            /* remove integrality of the subproblem variable corresponding to mastervar */
             SCIP_CALL( SCIPchgVarType(subproblem, vars[i], SCIP_VARTYPE_CONTINUOUS, &infeasible) );
-
+            assert(!infeasible);
+            SCIP_CALL( SCIPchgVarImplType(subproblem, vars[i], SCIP_IMPLINTTYPE_NONE, &infeasible) );
             assert(!infeasible);
 
             chgvarscount++;
@@ -6503,7 +6675,14 @@ SCIP_RETCODE SCIPbendersChgMastervarsToCont(
           */
          if( SCIPbendersGetSubproblemType(benders, probnumber) == SCIP_BENDERSSUBTYPE_CONVEXCONT )
          {
-            SCIP_CALL( initialiseLPSubproblem(benders, set, probnumber) );
+            SCIP_CALL( initialiseLPSubproblem(benders, set, probnumber, &infeasible) );
+
+            /* if the initialisation process indicates that the LP is infeasible, then the complete problem is
+             * infeasible. The subprobsinfeasible flag is set so that SCIP can be informed at the correct point
+             * during the solving process.
+             */
+            if( infeasible )
+               SCIPbendersSetSubproblemsAreInfeasible(benders, set);
          }
       }
 
@@ -6675,6 +6854,29 @@ SCIP_Bool SCIPbendersGetMastervarsCont(
    assert(probnumber >= 0 && probnumber < SCIPbendersGetNSubproblems(benders));
 
    return benders->mastervarscont[probnumber];
+}
+
+/** sets the objective type for the aggregation of the Benders' decomposition subproblem objectives. This is either the
+ * summation of the objective values or a minimax of the objective values (such as for a makespan objective)
+ */
+void SCIPbendersSetObjectiveType(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   SCIP_BENDERSOBJTYPE   objectivetype       /**< the objective type */
+   )
+{
+   assert(benders != NULL);
+
+   benders->objectivetype = objectivetype;
+}
+
+/** returns the objective type for the aggregation of the Benders' decomposition subproblem objectives */
+SCIP_BENDERSOBJTYPE SCIPbendersGetObjectiveType(
+   SCIP_BENDERS*         benders             /**< Benders' decomposition */
+   )
+{
+   assert(benders != NULL);
+
+   return benders->objectivetype;
 }
 
 /** returns the number of cuts that have been transferred from sub SCIPs to the master SCIP */
@@ -6914,7 +7116,7 @@ SCIP_BENDERSCUT* SCIPfindBenderscut(
 }
 
 /** returns the array of currently available Benders' cuts; active Benders' decomposition are in the first slots of
- * the array
+ *  the array
  */
 SCIP_BENDERSCUT** SCIPbendersGetBenderscuts(
    SCIP_BENDERS*         benders             /**< Benders' decomposition */

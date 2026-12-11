@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -44,6 +44,7 @@
 
 #include "blockmemshell/memory.h"
 #include "scip/branch.h"
+#include "scip/certificate.h"
 #include "scip/clock.h"
 #include "scip/compr.h"
 #include "scip/concsolver.h"
@@ -58,6 +59,7 @@
 #include "scip/implics.h"
 #include "scip/interrupt.h"
 #include "scip/lp.h"
+#include "scip/lpexact.h"
 #include "scip/nlp.h"
 #include "scip/presol.h"
 #include "scip/pricestore.h"
@@ -79,8 +81,10 @@
 #include "scip/reopt.h"
 #include "scip/scip_benders.h"
 #include "scip/scip_branch.h"
+#include "scip/scip_certificate.h"
 #include "scip/scip_concurrent.h"
 #include "scip/scip_cons.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_lp.h"
 #include "scip/scip_mem.h"
@@ -96,6 +100,7 @@
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
 #include "scip/sepastore.h"
+#include "scip/sepastoreexact.h"
 #include "scip/set.h"
 #include "scip/sol.h"
 #include "scip/solve.h"
@@ -112,151 +117,7 @@
 #include "scip/tree.h"
 #include "scip/var.h"
 #include "scip/visual.h"
-
-/** checks solution for feasibility in original problem without adding it to the solution store; to improve the
- *  performance we use the following order when checking for violations:
- *
- *  1. variable bounds
- *  2. constraint handlers with positive or zero priority that don't need constraints (e.g. integral constraint handler)
- *  3. original constraints
- *  4. constraint handlers with negative priority that don't need constraints (e.g. Benders' decomposition constraint handler)
- */
-static
-SCIP_RETCODE checkSolOrig(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_SOL*             sol,                /**< primal CIP solution */
-   SCIP_Bool*            feasible,           /**< stores whether given solution is feasible */
-   SCIP_Bool             printreason,        /**< Should the reason for the violation be printed? */
-   SCIP_Bool             completely,         /**< Should all violations be checked? */
-   SCIP_Bool             checkbounds,        /**< Should the bounds of the variables be checked? */
-   SCIP_Bool             checkintegrality,   /**< Has integrality to be checked? */
-   SCIP_Bool             checklprows,        /**< Do constraints represented by rows in the current LP have to be checked? */
-   SCIP_Bool             checkmodifiable     /**< have modifiable constraint to be checked? */
-   )
-{
-   SCIP_RESULT result;
-   int v;
-   int c;
-   int h;
-
-   assert(scip != NULL);
-   assert(sol != NULL);
-   assert(feasible != NULL);
-
-   SCIP_CALL( SCIPcheckStage(scip, "checkSolOrig", FALSE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE) );
-
-   *feasible = TRUE;
-
-   SCIPsolResetViolations(sol);
-
-   if( !printreason )
-      completely = FALSE;
-
-   /* check bounds */
-   if( checkbounds )
-   {
-      for( v = 0; v < scip->origprob->nvars; ++v )
-      {
-         SCIP_VAR* var;
-         SCIP_Real solval;
-         SCIP_Real lb;
-         SCIP_Real ub;
-
-         var = scip->origprob->vars[v];
-         solval = SCIPsolGetVal(sol, scip->set, scip->stat, var);
-
-         lb = SCIPvarGetLbOriginal(var);
-         ub = SCIPvarGetUbOriginal(var);
-
-         SCIPupdateSolBoundViolation(scip, sol, lb - solval, SCIPrelDiff(lb, solval));
-         SCIPupdateSolBoundViolation(scip, sol, solval - ub, SCIPrelDiff(solval, ub));
-
-         if( SCIPsetIsFeasLT(scip->set, solval, lb) || SCIPsetIsFeasGT(scip->set, solval, ub) )
-         {
-            *feasible = FALSE;
-
-            if( printreason )
-            {
-               SCIPmessagePrintInfo(scip->messagehdlr, "solution violates original bounds of variable <%s> [%g,%g] solution value <%g>\n",
-                  SCIPvarGetName(var), lb, ub, solval);
-            }
-
-            if( !completely )
-               return SCIP_OKAY;
-         }
-      }
-   }
-
-   /* call constraint handlers with positive or zero check priority that don't need constraints */
-   for( h = 0; h < scip->set->nconshdlrs; ++h )
-   {
-      if( SCIPconshdlrGetCheckPriority(scip->set->conshdlrs[h]) >= 0 )
-      {
-         if( !SCIPconshdlrNeedsCons(scip->set->conshdlrs[h]) )
-         {
-            SCIP_CALL( SCIPconshdlrCheck(scip->set->conshdlrs[h], scip->mem->probmem, scip->set, scip->stat, sol,
-                  checkintegrality, checklprows, printreason, completely, &result) );
-
-            if( result != SCIP_FEASIBLE )
-            {
-               *feasible = FALSE;
-
-               if( !completely )
-                  return SCIP_OKAY;
-            }
-         }
-      }
-      /* constraint handlers are sorted by priority, so we can break when reaching the first one with negative priority */
-      else
-         break;
-   }
-
-   /* check original constraints
-    *
-    * in general modifiable constraints can not be checked, because the variables to fulfill them might be missing in
-    * the original problem; however, if the solution comes from a heuristic during presolving modifiable constraints
-    * have to be checked;
-    */
-   for( c = 0; c < scip->origprob->nconss; ++c )
-   {
-      if( SCIPconsIsChecked(scip->origprob->conss[c]) && (checkmodifiable || !SCIPconsIsModifiable(scip->origprob->conss[c])) )
-      {
-         /* check solution */
-         SCIP_CALL( SCIPconsCheck(scip->origprob->conss[c], scip->set, sol,
-               checkintegrality, checklprows, printreason, &result) );
-
-         if( result != SCIP_FEASIBLE )
-         {
-            *feasible = FALSE;
-
-            if( !completely )
-               return SCIP_OKAY;
-         }
-      }
-   }
-
-   /* call constraint handlers with negative check priority that don't need constraints;
-    * continue with the first constraint handler with negative priority which caused us to break in the above loop */
-   for( ; h < scip->set->nconshdlrs; ++h )
-   {
-      assert(SCIPconshdlrGetCheckPriority(scip->set->conshdlrs[h]) < 0);
-      if( !SCIPconshdlrNeedsCons(scip->set->conshdlrs[h]) )
-      {
-         SCIP_CALL( SCIPconshdlrCheck(scip->set->conshdlrs[h], scip->mem->probmem, scip->set, scip->stat, sol,
-               checkintegrality, checklprows, printreason, completely, &result) );
-
-         if( result != SCIP_FEASIBLE )
-         {
-            *feasible = FALSE;
-
-            if( !completely )
-               return SCIP_OKAY;
-         }
-      }
-   }
-
-   return SCIP_OKAY;
-}
+#include "tpi/tpi.h"
 
 /** calculates number of nonzeros in problem */
 static
@@ -342,6 +203,10 @@ SCIP_RETCODE calcNonZeros(
 
 /** initializes solving data structures and transforms problem
  *
+ *  Before SCIP 10, this function also called the garbage collection for block memory explicitly.
+ *  It has been removed for performance reason, but if memory is very tight, then the previous behavior can be
+ *  restored by adding a call to SCIPcollectMemoryGarbage() before SCIPtransformProb().
+ *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
  *
@@ -389,10 +254,6 @@ SCIP_RETCODE SCIPtransformProb(
       return SCIP_PLUGINNOTFOUND;
    }
 
-   /* call garbage collector on original problem and parameter settings memory spaces */
-   BMSgarbagecollectBlockMemory(scip->mem->setmem);
-   BMSgarbagecollectBlockMemory(scip->mem->probmem);
-
    /* remember number of constraints */
    SCIPprobMarkNConss(scip->origprob);
 
@@ -408,6 +269,15 @@ SCIP_RETCODE SCIPtransformProb(
    SCIP_CALL( SCIPbranchcandCreate(&scip->branchcand) );
    SCIP_CALL( SCIPlpCreate(&scip->lp, scip->set, scip->messagehdlr, scip->stat, SCIPprobGetName(scip->origprob)) );
    SCIP_CALL( SCIPprimalCreate(&scip->primal) );
+   if( SCIPisExact(scip) )
+   {
+      SCIP_CALL( SCIPrationalCreateBlock(SCIPblkmem(scip), &scip->primal->upperboundexact) );
+      SCIP_CALL( SCIPrationalCreateBlock(SCIPblkmem(scip), &scip->primal->cutoffboundexact) );
+      SCIPrationalSetInfinity(scip->primal->upperboundexact);
+      SCIPrationalSetInfinity(scip->primal->cutoffboundexact);
+      SCIP_CALL( SCIPlpExactCreate(&scip->lpexact, SCIPblkmem(scip), scip->lp, scip->set, scip->messagehdlr, scip->stat, SCIPprobGetName(scip->origprob)) );
+   }
+
    SCIP_CALL( SCIPtreeCreate(&scip->tree, scip->mem->probmem, scip->set, SCIPsetGetNodesel(scip->set, scip->stat)) );
    SCIP_CALL( SCIPrelaxationCreate(&scip->relaxation, scip->mem->probmem, scip->set, scip->stat, scip->primal, scip->tree) );
    SCIP_CALL( SCIPconflictCreate(&scip->conflict, scip->mem->probmem, scip->set) );
@@ -415,7 +285,7 @@ SCIP_RETCODE SCIPtransformProb(
 
    /* copy problem in solve memory */
    SCIP_CALL( SCIPprobTransform(scip->origprob, scip->mem->probmem, scip->set, scip->stat, scip->primal, scip->tree,
-         scip->reopt, scip->lp, scip->branchcand, scip->eventfilter, scip->eventqueue, scip->conflictstore,
+         scip->reopt, scip->lp, scip->branchcand, scip->eventqueue, scip->eventfilter, scip->conflictstore,
          &scip->transprob) );
 
    /* switch stage to TRANSFORMED */
@@ -425,11 +295,11 @@ SCIP_RETCODE SCIPtransformProb(
     * cutoff bound if primal solution is already known
     */
    SCIP_CALL( SCIPprobCheckObjIntegral(scip->transprob, scip->origprob, scip->mem->probmem, scip->set, scip->stat, scip->primal,
-	 scip->tree, scip->reopt, scip->lp, scip->eventfilter, scip->eventqueue) );
+      scip->tree, scip->reopt, scip->lp, scip->eventqueue, scip->eventfilter) );
 
    /* if possible, scale objective function such that it becomes integral with gcd 1 */
    SCIP_CALL( SCIPprobScaleObj(scip->transprob, scip->origprob, scip->mem->probmem, scip->set, scip->stat, scip->primal,
-	 scip->tree, scip->reopt, scip->lp, scip->eventfilter, scip->eventqueue) );
+      scip->tree, scip->reopt, scip->lp, scip->eventqueue, scip->eventfilter) );
 
    /* check solution of solution candidate storage */
    nfeassols = 0;
@@ -437,9 +307,10 @@ SCIP_RETCODE SCIPtransformProb(
    oldnsolsfound = 0;
 
    /* update upper bound and cutoff bound due to objective limit in primal data */
-   SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter,
-         scip->eventqueue, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
+   SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue,
+         scip->eventfilter, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
 
+   /* do not consider original solutions of a benders decomposition because their cost information is incomplete */
    if( !scip->set->reopt_enable && scip->set->nactivebenders == 0 )
    {
       oldnsolsfound = scip->primal->nsolsfound;
@@ -451,38 +322,31 @@ SCIP_RETCODE SCIPtransformProb(
          sol =  scip->origprimal->sols[s];
 
          /* recompute objective function, since the objective might have changed in the meantime */
-         SCIPsolRecomputeObj(sol, scip->set, scip->stat, scip->origprob);
+         SCIP_CALL( SCIPrecomputeSolObj(scip, sol) );
 
          /* SCIPprimalTrySol() can only be called on transformed solutions; therefore check solutions in original problem
           * including modifiable constraints
           */
-         SCIP_CALL( checkSolOrig(scip, sol, &feasible,
+         SCIP_CALL( SCIPsolCheckOrig(sol, scip->set, scip->messagehdlr, scip->mem->probmem, scip->stat, scip->origprob, scip->origprimal,
                (scip->set->disp_verblevel >= SCIP_VERBLEVEL_HIGH ? scip->set->misc_printreason : FALSE),
-               FALSE, TRUE, TRUE, TRUE, TRUE) );
+               FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
 
          if( feasible )
          {
-            SCIP_Real abssolobj;
+            SCIP_SOL* bestsol = SCIPgetBestSol(scip);
+            SCIP_Bool stored;
 
-            abssolobj = REALABS(SCIPsolGetObj(sol, scip->set, scip->transprob, scip->origprob));
+            /* add primal solution to solution storage by copying it */
+            SCIP_CALL( SCIPprimalAddSol(scip->primal, scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat,
+                  scip->origprob, scip->transprob, scip->tree, scip->reopt, scip->lp, scip->eventqueue,
+                  scip->eventfilter, sol, &stored) );
 
-            /* we do not want to add solutions with objective value +infinity */
-            if( !SCIPisInfinity(scip, abssolobj) )
+            if( stored )
             {
-               SCIP_SOL* bestsol = SCIPgetBestSol(scip);
-               SCIP_Bool stored;
+               nfeassols++;
 
-               /* add primal solution to solution storage by copying it */
-               SCIP_CALL( SCIPprimalAddSol(scip->primal, scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat, scip->origprob, scip->transprob,
-                     scip->tree, scip->reopt, scip->lp, scip->eventqueue, scip->eventfilter, sol, &stored) );
-
-               if( stored )
-               {
-                  nfeassols++;
-
-                  if( bestsol != SCIPgetBestSol(scip) )
-                     SCIPstoreSolutionGap(scip);
-               }
+               if( bestsol != SCIPgetBestSol(scip) )
+                  SCIPstoreSolutionGap(scip);
             }
          }
 
@@ -499,7 +363,7 @@ SCIP_RETCODE SCIPtransformProb(
    {
       SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH,
          "%d/%d feasible solution%s given by solution candidate storage, new primal bound %.6e\n\n",
-         nfeassols, ncandsols, (nfeassols > 1 ? "s" : ""), SCIPgetSolOrigObj(scip, SCIPgetBestSol(scip)));
+         nfeassols, ncandsols, (nfeassols > 1 ? "s" : ""), SCIPgetPrimalbound(scip));
    }
    else if( ncandsols > 0 && !scip->set->reopt_enable )
    {
@@ -509,9 +373,15 @@ SCIP_RETCODE SCIPtransformProb(
 
    /* print transformed problem statistics */
    SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_FULL,
-      "transformed problem has %d variables (%d bin, %d int, %d impl, %d cont) and %d constraints\n",
-      scip->transprob->nvars, scip->transprob->nbinvars, scip->transprob->nintvars, scip->transprob->nimplvars,
-      scip->transprob->ncontvars, scip->transprob->nconss);
+      "transformed problem has %d variables (%d bin, %d int, %d cont) and %d constraints\n",
+      scip->transprob->nvars, scip->transprob->nbinvars + scip->transprob->nbinimplvars,
+      scip->transprob->nintvars + scip->transprob->nintimplvars, scip->transprob->ncontvars +
+      scip->transprob->ncontimplvars, scip->transprob->nconss);
+
+   if( scip->transprob->nbinimplvars > 0 || scip->transprob->nintimplvars > 0 || scip->transprob->ncontimplvars > 0 )
+      SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_FULL,
+         "transformed problem has %d implied integral variables (%d bin, %d int, %d cont)\n", SCIPprobGetNImplVars(scip->transprob),
+         scip->transprob->nbinimplvars, scip->transprob->nintimplvars, scip->transprob->ncontimplvars);
 
    for( h = 0; h < scip->set->nconshdlrs; ++h )
    {
@@ -561,7 +431,8 @@ SCIP_RETCODE SCIPtransformProb(
       permutevars = scip->set->random_permutevars;
       permutationseed = scip->set->random_permutationseed;
 
-      SCIP_CALL( SCIPpermuteProb(scip, (unsigned int)permutationseed, permuteconss, permutevars, permutevars, permutevars, permutevars) );
+      SCIP_CALL( SCIPpermuteProb(scip, (unsigned int)permutationseed, permuteconss,
+            permutevars, permutevars, permutevars, permutevars, permutevars, permutevars) );
    }
 
    if( scip->set->misc_estimexternmem )
@@ -570,6 +441,10 @@ SCIP_RETCODE SCIPtransformProb(
       scip->stat->externmemestim = (SCIP_Longint) (MAX(1, 8.5e-04 * SCIPgetNConss(scip) + 7.6e-04 * SCIPgetNVars(scip) + 3.5e-05 * scip->stat->nnz) * 1048576.0); /*lint !e666*/
       SCIPdebugMsg(scip, "external memory usage estimated to %" SCIP_LONGINT_FORMAT " byte\n", scip->stat->externmemestim);
    }
+
+#ifndef NDEBUG
+   SCIP_CALL( SCIPsetCheckParamValuePtrUnique(scip->set) );
+#endif
 
    return SCIP_OKAY;
 }
@@ -592,12 +467,6 @@ SCIP_RETCODE initPresolve(
    assert(scip->transprob != NULL);
    assert(scip->set->stage == SCIP_STAGE_TRANSFORMED);
 
-   /* retransform all existing solutions to original problem space, because the transformed problem space may
-    * get modified in presolving and the solutions may become invalid for the transformed problem
-    */
-   SCIP_CALL( SCIPprimalRetransformSolutions(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter,
-         scip->eventqueue, scip->origprob, scip->transprob, scip->tree, scip->reopt, scip->lp) );
-
    /* reset statistics for presolving and current branch and bound run */
    SCIPstatResetPresolving(scip->stat, scip->set, scip->transprob, scip->origprob);
 
@@ -613,7 +482,23 @@ SCIP_RETCODE initPresolve(
    /* create temporary presolving root node */
    SCIP_CALL( SCIPtreeCreatePresolvingRoot(scip->tree, scip->reopt, scip->mem->probmem, scip->set, scip->messagehdlr,
          scip->stat, scip->transprob, scip->origprob, scip->primal, scip->lp, scip->branchcand, scip->conflict,
-         scip->conflictstore, scip->eventfilter, scip->eventqueue, scip->cliquetable) );
+         scip->conflictstore, scip->eventqueue, scip->eventfilter, scip->cliquetable) );
+
+   /* retransform all existing solutions to original problem space, because the transformed problem space may
+    * get modified in presolving and the solutions may become invalid for the transformed problem
+    */
+   SCIP_CALL( SCIPprimalRetransformSolutions(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue,
+         scip->eventfilter, scip->origprob, scip->transprob, scip->tree, scip->reopt, scip->lp) );
+
+   /* initialize lower bound of the presolving root node if a valid dual bound is at hand */
+   if( scip->transprob->dualbound != SCIP_INVALID ) /*lint !e777*/
+   {
+      scip->tree->root->lowerbound = SCIPprobInternObjval(scip->transprob, scip->origprob, scip->set, scip->transprob->dualbound);
+      scip->tree->root->estimate = scip->tree->root->lowerbound;
+      scip->stat->rootlowerbound = scip->tree->root->lowerbound;
+      if( scip->set->exact_enable )
+         SCIPrationalSetReal(scip->tree->root->lowerboundexact, scip->tree->root->lowerbound);
+   }
 
    /* GCG wants to perform presolving during the reading process of a file reader;
     * hence the number of used buffers does not need to be zero, however, it should not
@@ -664,41 +549,6 @@ SCIP_RETCODE exitPresolve(
    /* switch stage to EXITPRESOLVE */
    scip->set->stage = SCIP_STAGE_EXITPRESOLVE;
 
-   if( !solved )
-   {
-      SCIP_VAR** vars;
-      int nvars;
-      int v;
-
-      /* flatten all variables */
-      vars = SCIPgetFixedVars(scip);
-      nvars = SCIPgetNFixedVars(scip);
-      assert(nvars == 0 || vars != NULL);
-
-      for( v = nvars - 1; v >= 0; --v )
-      {
-	 SCIP_VAR* var;
-#ifndef NDEBUG
-	 SCIP_VAR** multvars;
-	 int i;
-#endif
-	 var = vars[v]; /*lint !e613*/
-	 assert(var != NULL);
-
-	 if( SCIPvarGetStatus(var) == SCIP_VARSTATUS_MULTAGGR )
-	 {
-	    /* flattens aggregation graph of multi-aggregated variable in order to avoid exponential recursion later-on */
-	    SCIP_CALL( SCIPvarFlattenAggregationGraph(var, scip->mem->probmem, scip->set, scip->eventqueue) );
-
-#ifndef NDEBUG
-	    multvars = SCIPvarGetMultaggrVars(var);
-	    for( i = SCIPvarGetMultaggrNVars(var) - 1; i >= 0; --i)
-	       assert(SCIPvarGetStatus(multvars[i]) != SCIP_VARSTATUS_MULTAGGR);
-#endif
-	 }
-      }
-   }
-
    /* exitPresolve() might be called during the reading process of a file reader;
     * hence the number of used buffers does not need to be zero, however, it should not
     * change by calling SCIPsetExitprePlugins() or SCIPprobExitPresolve()
@@ -725,8 +575,8 @@ SCIP_RETCODE exitPresolve(
             scip->cliquetable, scip->lp, scip->branchcand) );
 
       SCIP_CALL( SCIPcliquetableCleanup(scip->cliquetable, scip->mem->probmem, scip->set, scip->stat, scip->transprob,
-            scip->origprob, scip->tree, scip->reopt, scip->lp, scip->branchcand, scip->eventqueue, &nlocalbdchgs,
-            infeasible) );
+            scip->origprob, scip->tree, scip->reopt, scip->lp, scip->branchcand, scip->eventqueue, scip->eventfilter,
+            &nlocalbdchgs, infeasible) );
 
       SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_FULL,
          "clique table cleanup detected %d bound changes%s\n", nlocalbdchgs, *infeasible ? " and infeasibility" : "");
@@ -743,25 +593,17 @@ SCIP_RETCODE exitPresolve(
        * cutoff bound if primal solution is already known
        */
       SCIP_CALL( SCIPprobCheckObjIntegral(scip->transprob, scip->origprob, scip->mem->probmem, scip->set, scip->stat, scip->primal,
-	    scip->tree, scip->reopt, scip->lp, scip->eventfilter, scip->eventqueue) );
+         scip->tree, scip->reopt, scip->lp, scip->eventqueue, scip->eventfilter) );
 
       /* if possible, scale objective function such that it becomes integral with gcd 1 */
       SCIP_CALL( SCIPprobScaleObj(scip->transprob, scip->origprob, scip->mem->probmem, scip->set, scip->stat, scip->primal,
-            scip->tree, scip->reopt, scip->lp, scip->eventfilter, scip->eventqueue) );
-
-      scip->stat->lastlowerbound = SCIPprobInternObjval(scip->transprob, scip->origprob, scip->set, scip->transprob->dualbound);
-
-      /* we need to update the primal dual integral here to update the last{upper/dual}bound values after a restart */
-      if( scip->set->misc_calcintegral )
-      {
-         SCIPstatUpdatePrimalDualIntegrals(scip->stat, scip->set, scip->transprob, scip->origprob, SCIPgetUpperbound(scip), SCIPgetLowerbound(scip) );
-      }
+            scip->tree, scip->reopt, scip->lp, scip->eventqueue, scip->eventfilter) );
    }
 
    /* free temporary presolving root node */
    SCIP_CALL( SCIPtreeFreePresolvingRoot(scip->tree, scip->reopt, scip->mem->probmem, scip->set, scip->messagehdlr,
          scip->stat, scip->transprob, scip->origprob, scip->primal, scip->lp, scip->branchcand, scip->conflict,
-         scip->conflictstore, scip->eventfilter, scip->eventqueue, scip->cliquetable) );
+         scip->conflictstore, scip->eventqueue, scip->eventfilter, scip->cliquetable) );
 
    /* switch stage to PRESOLVED */
    scip->set->stage = SCIP_STAGE_PRESOLVED;
@@ -814,7 +656,7 @@ SCIP_RETCODE presolveRound(
    SCIP_EVENT event;
    SCIP_Bool aborted;
    SCIP_Bool lastranpresol;
-#if 0
+#ifdef SCIP_DISABLED_CODE
    int oldpresolstart = 0;
    int oldpropstart = 0;
    int oldconsstart = 0;
@@ -864,7 +706,7 @@ SCIP_RETCODE presolveRound(
       i = *presolstart;
       j = *propstart;
       k = *consstart;
-#if 0
+#ifdef SCIP_DISABLED_CODE
       oldpresolstart = i;
       oldpropstart = j;
       oldconsstart = k;
@@ -999,7 +841,7 @@ SCIP_RETCODE presolveRound(
    }
 
    /* call presolve methods of constraint handlers */
-   while( k < consend && !(*unbounded) && !(*infeasible) && !aborted )
+   while( k < consend && !(*unbounded) && !(*infeasible) && !aborted && !SCIPisExact(scip) )
    {
       SCIPdebugMsg(scip, "executing presolve method of constraint handler <%s>\n",
          SCIPconshdlrGetName(scip->set->conshdlrs[k]));
@@ -1151,8 +993,8 @@ SCIP_RETCODE presolveRound(
       int nlocalbdchgs = 0;
 
       SCIP_CALL( SCIPcliquetableCleanup(scip->cliquetable, scip->mem->probmem, scip->set, scip->stat, scip->transprob,
-            scip->origprob, scip->tree, scip->reopt, scip->lp, scip->branchcand, scip->eventqueue, &nlocalbdchgs,
-            infeasible) );
+            scip->origprob, scip->tree, scip->reopt, scip->lp, scip->branchcand, scip->eventqueue, scip->eventfilter,
+            &nlocalbdchgs, infeasible) );
 
       if( nlocalbdchgs > 0 || *infeasible )
          SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_FULL,
@@ -1160,7 +1002,10 @@ SCIP_RETCODE presolveRound(
 
       scip->stat->npresolfixedvars += nlocalbdchgs;
 
-      if( !*infeasible && scip->set->nheurs > 0 )
+      /* do not call heuristics during presolving on a benders decomposition
+       * because the cost information of the retransformed original solutions would be incomplete
+       */
+      if( !*infeasible && scip->set->nheurs > 0 && scip->set->nactivebenders == 0 )
       {
          /* call primal heuristics that are applicable during presolving */
          SCIP_Bool foundsol;
@@ -1216,7 +1061,7 @@ SCIP_RETCODE presolveRound(
             SCIP_CALL( presolveRound(scip, timing, unbounded, infeasible, lastround, presolstart, presolend,
                   propstart, propend, consstart, consend) );
          }
-#if 0
+#ifdef SCIP_DISABLED_CODE
          /* run remaining exhaustive presolvers (if we did not start from the beginning anyway) */
          else if( (oldpresolstart > 0 || oldpropstart > 0 || oldconsstart > 0) && presolend == scip->set->npresols
             && propend == scip->set->nprops && consend == scip->set->nconshdlrs )
@@ -1293,8 +1138,8 @@ SCIP_RETCODE presolve(
    scip->stat->status = SCIP_STATUS_UNKNOWN;
 
    /* update upper bound and cutoff bound due to objective limit in primal data */
-   SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter,
-         scip->eventqueue, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
+   SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue,
+         scip->eventfilter, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
 
    /* start presolving timer */
    SCIPclockStart(scip->stat->presolvingtime, scip->set);
@@ -1307,8 +1152,10 @@ SCIP_RETCODE presolve(
    }
    assert(scip->set->stage == SCIP_STAGE_PRESOLVING);
 
-   /* call primal heuristics that are applicable before presolving */
-   if( scip->set->nheurs > 0 )
+   /* call primal heuristics that are applicable before presolving but not on a benders decomposition
+    * because the cost information of the retransformed original solutions would be incomplete
+    */
+   if( scip->set->nheurs > 0 && scip->set->nactivebenders == 0 )
    {
       SCIP_Bool foundsol;
 
@@ -1334,14 +1181,18 @@ SCIP_RETCODE presolve(
       }
    }
 
-   SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH, "presolving:\n");
+   SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH, "presolving%s:\n",
+      SCIPisExact(scip) ? " (in exact solving mode)" : "");
 
    *infeasible = FALSE;
    *unbounded = (*unbounded) || (SCIPgetNSols(scip) > 0 && SCIPisInfinity(scip, -SCIPgetSolOrigObj(scip, SCIPgetBestSol(scip))));
+   *vanished = scip->transprob->nvars == 0 && scip->transprob->nconss == 0 && scip->set->nactivepricers == 0;
 
    finished = (scip->set->presol_maxrounds != -1 && scip->stat->npresolrounds >= scip->set->presol_maxrounds)
-         || (*unbounded) || (scip->set->reopt_enable && scip->stat->nreoptruns >= 1);
-   stopped = SCIPsolveIsStopped(scip->set, scip->stat, TRUE);
+         || (*unbounded) || (*vanished) || (scip->set->reopt_enable && scip->stat->nreoptruns >= 1);
+
+   /* abort if time limit was reached or user interrupted */
+   stopped = SCIPsolveIsStopped(scip->set, scip->stat, FALSE);
 
    /* perform presolving rounds */
    while( !finished && !stopped )
@@ -1387,8 +1238,9 @@ SCIP_RETCODE presolve(
 
       SCIPdebugMsg(scip, "presolving round %d returned with unbounded = %u, infeasible = %u, finished = %u\n", scip->stat->npresolrounds, *unbounded, *infeasible, finished);
 
-      /* check whether problem is infeasible or unbounded */
-      finished = finished || *unbounded || *infeasible;
+      /* check whether problem is infeasible or unbounded or vanished */
+      *vanished = scip->transprob->nvars == 0 && scip->transprob->nconss == 0 && scip->set->nactivepricers == 0;
+      finished = finished || *unbounded || *infeasible || *vanished;
 
       /* increase round number */
       scip->stat->npresolrounds++;
@@ -1397,7 +1249,7 @@ SCIP_RETCODE presolve(
       {
          /* print presolving statistics */
          SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH,
-            "(round %d, %-11s %d del vars, %d del conss, %d add conss, %d chg bounds, %d chg sides, %d chg coeffs, %d upgd conss, %d impls, %d clqs\n",
+            "(round %d, %-11s %d del vars, %d del conss, %d add conss, %d chg bounds, %d chg sides, %d chg coeffs, %d upgd conss, %d impls, %d clqs, %d implints\n",
             scip->stat->npresolrounds, ( presoltiming == SCIP_PRESOLTIMING_FAST ? "fast)" :
                (presoltiming == SCIP_PRESOLTIMING_MEDIUM ? "medium)" :
                   (presoltiming == SCIP_PRESOLTIMING_EXHAUSTIVE ?"exhaustive)" :
@@ -1406,11 +1258,40 @@ SCIP_RETCODE presolve(
             scip->stat->npresoldelconss, scip->stat->npresoladdconss,
             scip->stat->npresolchgbds, scip->stat->npresolchgsides,
             scip->stat->npresolchgcoefs, scip->stat->npresolupgdconss,
-            scip->stat->nimplications, SCIPcliquetableGetNCliques(scip->cliquetable));
+            scip->stat->nimplications, SCIPcliquetableGetNCliques(scip->cliquetable),
+            SCIPprobGetNImplVars(scip->transprob));
       }
 
       /* abort if time limit was reached or user interrupted */
-      stopped = SCIPsolveIsStopped(scip->set, scip->stat, TRUE);
+      stopped = SCIPsolveIsStopped(scip->set, scip->stat, FALSE);
+   }
+
+   /* Flatten aggregation graph in order to avoid complicated multi-aggregated variables (has to happen before checking
+    * the empty solution below, because there exist instances for which all variable are multi-aggregated, but in a very
+    * complicated manner). */
+   if( !(*infeasible) && !(*unbounded) )
+   {
+      SCIP_VAR* var;
+      int v;
+
+      for( v = scip->transprob->nfixedvars - 1; v >= 0; --v )
+      {
+         var = scip->transprob->fixedvars[v];
+         if( SCIPvarGetStatus(var) == SCIP_VARSTATUS_MULTAGGR )
+         {
+            SCIP_CALL( SCIPvarFlattenAggregationGraph(var, scip->mem->probmem, scip->set, scip->eventqueue) );
+
+#ifndef NDEBUG
+            {
+               SCIP_VAR** multvars;
+               int i;
+               multvars = SCIPvarGetMultaggrVars(var);
+               for( i = SCIPvarGetMultaggrNVars(var) - 1; i >= 0; --i)
+                  assert(SCIPvarGetStatus(multvars[i]) != SCIP_VARSTATUS_MULTAGGR);
+            }
+#endif
+         }
+      }
    }
 
    /* first change status of scip, so that all plugins in their exitpre callbacks can ask SCIP for the correct status */
@@ -1439,17 +1320,25 @@ SCIP_RETCODE presolve(
       SCIP_SOL* sol;
       SCIP_Bool stored;
 
-      SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
-      SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, FALSE, FALSE, FALSE, FALSE, &stored) );
+      if( SCIPisExact(scip) )
+      {
+         SCIP_CALL( SCIPcreateSolExact(scip, &sol, NULL) );
+         SCIP_CALL( SCIPtrySolFreeExact(scip, &sol, FALSE, FALSE, FALSE, FALSE, FALSE, &stored) );
+      }
+      else
+      {
+         SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+         SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, FALSE, FALSE, FALSE, FALSE, &stored) );
+      }
 
       if( scip->set->nactivepricers == 0 )
       {
+         assert(*vanished);
+
          if( scip->primal->nlimsolsfound > 0 )
             scip->stat->status = SCIP_STATUS_OPTIMAL;
          else
             scip->stat->status = SCIP_STATUS_INFEASIBLE;
-
-         *vanished = TRUE;
       }
    }
 
@@ -1509,7 +1398,9 @@ SCIP_RETCODE presolve(
       scip->stat->npresolfixedvars + scip->stat->npresolaggrvars, scip->stat->npresoldelconss, scip->stat->npresoladdconss,
       scip->stat->npresolchgbds, scip->stat->npresoladdholes, scip->stat->npresolchgsides, scip->stat->npresolchgcoefs);
    SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_NORMAL,
-      " %d implications, %d cliques\n", scip->stat->nimplications, SCIPcliquetableGetNCliques(scip->cliquetable));
+      " %d implications, %d cliques, %d implied integral variables (%d bin, %d int, %d cont)\n",
+      scip->stat->nimplications, SCIPcliquetableGetNCliques(scip->cliquetable),
+      SCIPprobGetNImplVars(scip->transprob), scip->transprob->nbinimplvars, scip->transprob->nintimplvars, scip->transprob->ncontimplvars);
 
    /* remember number of constraints */
    SCIPprobMarkNConss(scip->transprob);
@@ -1618,8 +1509,8 @@ SCIP_RETCODE initSolve(
       SCIP_CALL( SCIPlpReset(scip->lp, scip->mem->probmem, scip->set, scip->transprob, scip->stat, scip->eventqueue, scip->eventfilter) );
 
       /* update upper bound and cutoff bound due to objective limit in primal data */
-      SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter,
-       scip->eventqueue, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
+      SCIP_CALL( SCIPprimalUpdateObjlimit(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue,
+       scip->eventfilter, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp) );
    }
 
    /* switch stage to INITSOLVE */
@@ -1647,30 +1538,50 @@ SCIP_RETCODE initSolve(
    /* possibly create visualization output file */
    SCIP_CALL( SCIPvisualInit(scip->stat->visual, scip->mem->probmem, scip->set, scip->messagehdlr) );
 
+   /* possibly create certificate output files */
+   SCIP_CALL( SCIPcertificateInit(scip, scip->stat->certificate, scip->mem->probmem, scip->set, scip->messagehdlr) );
+
    /* initialize solution process data structures */
    SCIP_CALL( SCIPpricestoreCreate(&scip->pricestore) );
    SCIP_CALL( SCIPsepastoreCreate(&scip->sepastore, scip->mem->probmem, scip->set) );
    SCIP_CALL( SCIPsepastoreCreate(&scip->sepastoreprobing, scip->mem->probmem, scip->set) );
+   SCIP_CALL( SCIPsepastoreExactCreate(&scip->sepastoreexact, scip->set) );
    SCIP_CALL( SCIPcutpoolCreate(&scip->cutpool, scip->mem->probmem, scip->set, scip->set->sepa_cutagelimit, TRUE) );
    SCIP_CALL( SCIPcutpoolCreate(&scip->delayedcutpool, scip->mem->probmem, scip->set, scip->set->sepa_cutagelimit, FALSE) );
-   SCIP_CALL( SCIPtreeCreateRoot(scip->tree, scip->reopt, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter, scip->eventqueue,
+   SCIP_CALL( SCIPtreeCreateRoot(scip->tree, scip->reopt, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue, scip->eventfilter,
          scip->lp) );
-
-   /* update dual bound of the root node if a valid dual bound is at hand */
-   if( scip->transprob->dualbound < SCIP_INVALID )
-   {
-      SCIP_Real internobjval = SCIPprobInternObjval(scip->transprob, scip->origprob, scip->set, scip->transprob->dualbound);
-
-      scip->stat->lastlowerbound = internobjval;
-
-      SCIPnodeUpdateLowerbound(SCIPtreeGetRootNode(scip->tree), scip->stat, scip->set, scip->tree, scip->transprob,
-         scip->origprob, internobjval);
-   }
 
    /* try to transform original solutions to the transformed problem space */
    if( scip->set->misc_transorigsols )
    {
       SCIP_CALL( transformSols(scip) );
+   }
+
+   /* restore lower bound of the root node if a valid dual bound is at hand */
+   if( scip->transprob->dualbound != SCIP_INVALID ) /*lint !e777*/
+   {
+      SCIP_EVENT event;
+
+      scip->tree->root->lowerbound = SCIPprobInternObjval(scip->transprob, scip->origprob, scip->set, scip->transprob->dualbound);
+      scip->tree->root->estimate = scip->tree->root->lowerbound;
+      scip->stat->rootlowerbound = scip->tree->root->lowerbound;
+      if( scip->set->exact_enable )
+         SCIPrationalSetReal(scip->tree->root->lowerboundexact, scip->tree->root->lowerbound);
+
+      /* throw improvement event */
+      SCIP_CALL( SCIPeventChgType(&event, SCIP_EVENTTYPE_DUALBOUNDIMPROVED) );
+      SCIP_CALL( SCIPeventProcess(&event, scip->set, NULL, NULL, NULL, scip->eventfilter) );
+
+      /* update primal-dual integrals */
+      if( scip->set->misc_calcintegral )
+      {
+         SCIPstatUpdatePrimalDualIntegrals(scip->stat, scip->set, scip->transprob, scip->origprob, SCIPinfinity(scip), scip->tree->root->lowerbound);
+         assert(scip->stat->lastlowerbound == scip->tree->root->lowerbound); /*lint !e777*/
+      }
+      else
+         scip->stat->lastlowerbound = scip->tree->root->lowerbound;
+      if( scip->set->exact_enable )
+         SCIPrationalSetRational(scip->stat->lastlowerboundexact, scip->tree->root->lowerboundexact);
    }
 
    /* inform the transformed problem that the branch and bound process starts now */
@@ -1719,11 +1630,11 @@ SCIP_RETCODE initSolve(
          objbound = SCIPnextafter(objbound, SCIP_REAL_MAX);
 
       /* update cutoff bound */
-      if( !SCIPsetIsInfinity(scip->set, objbound) && SCIPsetIsLT(scip->set, objbound, scip->primal->cutoffbound) )
+      if( !SCIPsetIsInfinity(scip->set, objbound) && SCIPsetIsLT(scip->set, objbound, scip->primal->cutoffbound) && !SCIPisExact(scip) )
       {
          /* adjust cutoff bound */
-         SCIP_CALL( SCIPprimalSetCutoffbound(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter,
-               scip->eventqueue, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp, objbound, FALSE) );
+         SCIP_CALL( SCIPprimalSetCutoffbound(scip->primal, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue,
+               scip->eventfilter, scip->transprob, scip->origprob, scip->tree, scip->reopt, scip->lp, objbound, FALSE) );
       }
    }
 
@@ -1765,7 +1676,7 @@ SCIP_RETCODE freeSolve(
 
       SCIP_CALL( SCIPnodeFocus(&node, scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat, scip->transprob,
             scip->origprob, scip->primal, scip->tree, scip->reopt, scip->lp, scip->branchcand, scip->conflict,
-            scip->conflictstore, scip->eventfilter, scip->eventqueue, scip->cliquetable, &cutoff, FALSE, TRUE) );
+            scip->conflictstore, scip->eventqueue, scip->eventfilter, scip->cliquetable, &cutoff, FALSE, TRUE) );
       assert(!cutoff);
    }
 
@@ -1785,9 +1696,15 @@ SCIP_RETCODE freeSolve(
    }
    scip->transprob->nlpenabled = FALSE;
 
+   /* clear all lp-related information in the certificate */
+   SCIP_CALL( SCIPcertificateClearAggrinfo(scip) );
+   SCIP_CALL( SCIPcertificateClearMirinfo(scip) );
+
    /* clear the LP, and flush the changes to clear the LP of the solver */
    SCIP_CALL( SCIPlpReset(scip->lp, scip->mem->probmem, scip->set, scip->transprob, scip->stat, scip->eventqueue, scip->eventfilter) );
    SCIPlpInvalidateRootObjval(scip->lp);
+
+   SCIP_CALL( SCIPlpExactReset(scip->lpexact, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue) );
 
    /* resets the debug environment */
    SCIP_CALL( SCIPdebugReset(scip->set) ); /*lint !e506 !e774*/
@@ -1799,9 +1716,13 @@ SCIP_RETCODE freeSolve(
    /* we have to clear the tree prior to the problem deinitialization, because the rows stored in the forks and
     * subroots have to be released
     */
-   SCIP_CALL( SCIPtreeClear(scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter, scip->eventqueue, scip->lp) );
+   SCIP_CALL( SCIPtreeClear(scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue, scip->eventfilter, scip->lp) );
 
    SCIPexitSolveDecompstore(scip);
+
+   /* Print last part of certificate file */
+   SCIP_CALL( SCIPcertificatePrintResult(scip, FALSE, scip->set, SCIPgetCertificate(scip)) );
+   SCIP_CALL( SCIPcertificatePrintResult(scip, TRUE, scip->set, SCIPgetCertificate(scip)) );
 
    /* deinitialize transformed problem */
    SCIP_CALL( SCIPprobExitSolve(scip->transprob, scip->mem->probmem, scip->set, scip->eventqueue, scip->lp, restart) );
@@ -1811,7 +1732,15 @@ SCIP_RETCODE freeSolve(
    SCIP_CALL( SCIPcutpoolFree(&scip->delayedcutpool, scip->mem->probmem, scip->set, scip->lp) );
    SCIP_CALL( SCIPsepastoreFree(&scip->sepastoreprobing, scip->mem->probmem) );
    SCIP_CALL( SCIPsepastoreFree(&scip->sepastore, scip->mem->probmem) );
+   if( SCIPisExact(scip) )
+   {
+      SCIP_CALL( SCIPsepastoreExactClearCuts(scip->sepastoreexact, scip->mem->probmem, scip->set, scip->lpexact) );
+      SCIP_CALL( SCIPsepastoreExactFree(&scip->sepastoreexact) );
+   }
    SCIP_CALL( SCIPpricestoreFree(&scip->pricestore) );
+
+   /* possibly close CERTIFICATE output file */
+   SCIP_CALL( SCIPcertificateExit(scip) );
 
    /* possibly close visualization output file */
    SCIPvisualExit(scip->stat->visual, scip->set, scip->messagehdlr);
@@ -1856,7 +1785,7 @@ SCIP_RETCODE freeReoptSolve(
 
       SCIP_CALL( SCIPnodeFocus(&node, scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat, scip->transprob,
             scip->origprob, scip->primal, scip->tree, scip->reopt, scip->lp, scip->branchcand, scip->conflict,
-            scip->conflictstore, scip->eventfilter, scip->eventqueue, scip->cliquetable, &cutoff, FALSE, TRUE) );
+            scip->conflictstore, scip->eventqueue, scip->eventfilter, scip->cliquetable, &cutoff, FALSE, TRUE) );
       assert(!cutoff);
    }
 
@@ -1899,7 +1828,7 @@ SCIP_RETCODE freeReoptSolve(
    /* we have to clear the tree prior to the problem deinitialization, because the rows stored in the forks and
     * subroots have to be released
     */
-   SCIP_CALL( SCIPtreeClear(scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter, scip->eventqueue, scip->lp) );
+   SCIP_CALL( SCIPtreeClear(scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue, scip->eventfilter, scip->lp) );
 
    /* deinitialize transformed problem */
    SCIP_CALL( SCIPprobExitSolve(scip->transprob, scip->mem->probmem, scip->set, scip->eventqueue, scip->lp, FALSE) );
@@ -1933,7 +1862,7 @@ SCIP_RETCODE freeReoptSolve(
    }
 
    /* free the debug solution which might live in transformed primal data structure */
-   SCIP_CALL( SCIPprimalClear(&scip->primal, scip->mem->probmem) );
+   SCIP_CALL( SCIPprimalClear(scip->primal, scip->mem->probmem) );
 
    if( scip->set->misc_resetstat )
    {
@@ -1978,7 +1907,9 @@ SCIP_RETCODE freeTransform(
       SCIP_CALL( SCIPsetExitPlugins(scip->set, scip->mem->probmem, scip->stat) );
    }
 
-   /* copy best primal solutions to original solution candidate list */
+   /* copy best primal solutions to original solution candidate list but not for a benders decomposition
+    * because their cost information would be incomplete
+    */
    if( !scip->set->reopt_enable && scip->set->limit_maxorigsol > 0 && scip->set->misc_transsolsorig && scip->set->nactivebenders == 0 )
    {
       SCIP_Bool stored;
@@ -2083,13 +2014,15 @@ SCIP_RETCODE freeTransform(
    {
       SCIP_CALL( SCIPrelaxationFree(&scip->relaxation) );
    }
-   SCIP_CALL( SCIPtreeFree(&scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter, scip->eventqueue, scip->lp) );
+   SCIP_CALL( SCIPtreeFree(&scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue, scip->eventfilter, scip->lp) );
 
    /* free the debug solution which might live in transformed primal data structure */
    SCIP_CALL( SCIPdebugFreeSol(scip->set) ); /*lint !e506 !e774*/
-   SCIP_CALL( SCIPprimalFree(&scip->primal, scip->mem->probmem) );
 
+   SCIP_CALL( SCIPlpExactFree(&scip->lpexact, SCIPblkmem(scip), scip->set) );
+   SCIP_CALL( SCIPprimalFree(&scip->primal, scip->mem->probmem) );
    SCIP_CALL( SCIPlpFree(&scip->lp, scip->mem->probmem, scip->set, scip->eventqueue, scip->eventfilter) );
+
    SCIP_CALL( SCIPbranchcandFree(&scip->branchcand) );
    SCIP_CALL( SCIPeventfilterFree(&scip->eventfilter, scip->mem->probmem, scip->set) );
    SCIP_CALL( SCIPeventqueueFree(&scip->eventqueue) );
@@ -2123,7 +2056,6 @@ SCIP_RETCODE freeTransforming(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
-
    assert(scip != NULL);
    assert(scip->mem != NULL);
    assert(scip->stat != NULL);
@@ -2137,7 +2069,7 @@ SCIP_RETCODE freeTransforming(
    SCIP_CALL( SCIPcliquetableFree(&scip->cliquetable, scip->mem->probmem) );
    SCIP_CALL( SCIPconflictFree(&scip->conflict, scip->mem->probmem) );
    SCIP_CALL( SCIPrelaxationFree(&scip->relaxation) );
-   SCIP_CALL( SCIPtreeFree(&scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter, scip->eventqueue, scip->lp) );
+   SCIP_CALL( SCIPtreeFree(&scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue, scip->eventfilter, scip->lp) );
 
    /* free the debug solution which might live in transformed primal data structure */
    SCIP_CALL( SCIPdebugFreeSol(scip->set) ); /*lint !e506 !e774*/
@@ -2241,6 +2173,20 @@ SCIP_RETCODE displayRelevantStats(
          else
             SCIPmessagePrintInfo(scip->messagehdlr, "%.2f %%\n", 100.0*SCIPgetGap(scip));
       }
+      if( scip->set->exact_enable && scip->primal->nsolsfound > 0 )
+      {
+         SCIP_RATIONAL* objval;
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &objval) );
+         SCIPmessagePrintInfo(scip->messagehdlr, "Exact Primal Bound : ");
+         SCIPgetPrimalboundExact(scip, objval);
+         SCIPrationalMessage(scip->messagehdlr, NULL, objval);
+         SCIPmessagePrintInfo(scip->messagehdlr, "\n");
+         SCIPmessagePrintInfo(scip->messagehdlr, "Exact Dual Bound   : ");
+         SCIPgetDualboundExact(scip, objval);
+         SCIPrationalMessage(scip->messagehdlr, NULL, objval);
+         SCIPmessagePrintInfo(scip->messagehdlr, "\n");
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &objval);
+      }
 
       /* check solution for feasibility in original problem */
       if( scip->set->stage >= SCIP_STAGE_TRANSFORMED )
@@ -2304,7 +2250,7 @@ SCIP_RETCODE compressReoptTree(
       return SCIP_OKAY;
 
    /* do not run a tree compression if the problem contains (implicit) integer variables */
-   if( scip->transprob->nintvars > 0 || scip->transprob->nimplvars > 0 )
+   if( scip->transprob->nintvars > 0 || scip->transprob->nintimplvars > 0 || scip->transprob->ncontimplvars > 0 )
       return SCIP_OKAY;
 
    SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH,
@@ -2412,11 +2358,11 @@ SCIP_RETCODE prepareReoptimization(
        * cutoff bound if primal solution is already known
        */
       SCIP_CALL( SCIPprobCheckObjIntegral(scip->transprob, scip->origprob, scip->mem->probmem, scip->set, scip->stat,
-            scip->primal, scip->tree, scip->reopt, scip->lp, scip->eventfilter, scip->eventqueue) );
+            scip->primal, scip->tree, scip->reopt, scip->lp, scip->eventqueue, scip->eventfilter) );
 
       /* if possible, scale objective function such that it becomes integral with gcd 1 */
       SCIP_CALL( SCIPprobScaleObj(scip->transprob, scip->origprob, scip->mem->probmem, scip->set, scip->stat, scip->primal,
-            scip->tree, scip->reopt, scip->lp, scip->eventfilter, scip->eventqueue) );
+            scip->tree, scip->reopt, scip->lp, scip->eventqueue, scip->eventfilter) );
 
       SCIPlpRecomputeLocalAndGlobalPseudoObjval(scip->lp, scip->set, scip->transprob);
    }
@@ -2428,6 +2374,33 @@ SCIP_RETCODE prepareReoptimization(
    }
 
    return SCIP_OKAY;
+}
+
+/** checks whether presolving changed the problem at all */
+static
+SCIP_Bool hasPresolveModifiedProblem(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   assert(scip != NULL);
+   assert(scip->stat != NULL);
+
+   if( scip->stat->npresolfixedvars + scip->stat->npresolaggrvars > 0 )
+      return TRUE;
+   else if( scip->stat->npresoldelconss > 0 )
+      return TRUE;
+   else if( scip->stat->npresoladdconss > 0 )
+      return TRUE;
+   else if( scip->stat->npresolchgbds > 0 )
+      return TRUE;
+   else if( scip->stat->npresoladdholes > 0 )
+      return TRUE;
+   else if( scip->stat->npresolchgsides > 0 )
+      return TRUE;
+   else if( scip->stat->npresolchgcoefs > 0 )
+      return TRUE;
+
+   return FALSE;
 }
 
 /** transforms and presolves problem
@@ -2456,7 +2429,6 @@ SCIP_RETCODE SCIPpresolve(
    SCIP_Bool unbounded;
    SCIP_Bool infeasible;
    SCIP_Bool vanished;
-   SCIP_RETCODE retcode;
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpresolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE) );
 
@@ -2476,15 +2448,8 @@ SCIP_RETCODE SCIPpresolve(
    {
    case SCIP_STAGE_PROBLEM:
       /* initialize solving data structures and transform problem */
-      retcode =  SCIPtransformProb(scip);
-      if( retcode != SCIP_OKAY )
-      {
-         SCIP_CALL( SCIPfreeTransform(scip) );
-         return retcode;
-      }
-
+      SCIP_CALL( SCIPtransformProb(scip) );
       assert(scip->set->stage == SCIP_STAGE_TRANSFORMED);
-
       /*lint -fallthrough*/
 
    case SCIP_STAGE_TRANSFORMED:
@@ -2508,7 +2473,9 @@ SCIP_RETCODE SCIPpresolve(
          {
          case SCIP_STATUS_OPTIMAL:
             /* remove the root node from the tree, s.t. the lower bound is set to +infinity ???????????? (see initSolve())*/
-            SCIP_CALL( SCIPtreeClear(scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventfilter, scip->eventqueue, scip->lp) );
+            SCIP_CALL( SCIPtreeClear(scip->tree, scip->mem->probmem, scip->set, scip->stat, scip->eventqueue, scip->eventfilter, scip->lp) );
+            SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_NORMAL,
+               "presolving solved problem\n");
             break;
 
          case SCIP_STATUS_INFEASIBLE:
@@ -2539,9 +2506,10 @@ SCIP_RETCODE SCIPpresolve(
 
          /* print presolved problem statistics */
          SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_NORMAL,
-            "presolved problem has %d variables (%d bin, %d int, %d impl, %d cont) and %d constraints\n",
-            scip->transprob->nvars, scip->transprob->nbinvars, scip->transprob->nintvars, scip->transprob->nimplvars,
-            scip->transprob->ncontvars, scip->transprob->nconss);
+            "presolved problem has %d variables (%d bin, %d int, %d cont) and %d constraints\n",
+            scip->transprob->nvars, scip->transprob->nbinvars + scip->transprob->nbinimplvars,
+            scip->transprob->nintvars + scip->transprob->nintimplvars, scip->transprob->ncontvars +
+            scip->transprob->ncontimplvars, scip->transprob->nconss);
 
          for( h = 0; h < scip->set->nconshdlrs; ++h )
          {
@@ -2558,7 +2526,20 @@ SCIP_RETCODE SCIPpresolve(
          if( SCIPprobIsObjIntegral(scip->transprob) )
          {
             SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH,
-               "transformed objective value is always integral (scale: %.15g)\n", scip->transprob->objscale);
+               "transformed objective value is always integral (scale: ");
+
+            if( scip->transprob->objscaleexact != NULL )
+            {
+               SCIPrationalPrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH,
+                     scip->transprob->objscaleexact);
+            }
+            else
+            {
+               SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH, "%.15g",
+                  scip->transprob->objscale);
+            }
+
+            SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_HIGH, ")\n");
          }
       }
       else
@@ -2593,6 +2574,14 @@ SCIP_RETCODE SCIPpresolve(
    {
       /* display most relevant statistics */
       SCIP_CALL( displayRelevantStats(scip) );
+   }
+
+   if( scip->set->exact_enable && !(scip->set->certificate_filename[0] == '-' && scip->set->certificate_filename[1] == '\0')
+      && hasPresolveModifiedProblem(scip) && scip->set->stage != SCIP_STAGE_SOLVED )
+   {
+      SCIPmessagePrintVerbInfo(scip->messagehdlr, scip->set->disp_verblevel, SCIP_VERBLEVEL_DIALOG, "\n");
+      SCIPwarningMessage(scip, "Certificate is printed for presolved problem. "
+         "Disable presolving for rigorous certificate of the original problem.\n");
    }
 
    return SCIP_OKAY;
@@ -2660,16 +2649,6 @@ SCIP_RETCODE SCIPsolve(
 
    /* initialize presolving flag (may be modified in SCIPpresolve()) */
    scip->stat->performpresol = FALSE;
-
-   /* if a decomposition exists and Benders' decomposition has been enabled, then a decomposition is performed */
-   if( scip->set->stage == SCIP_STAGE_PROBLEM && SCIPdecompstoreGetNOrigDecomps(scip->decompstore) > 0
-      && scip->set->decomp_applybenders && SCIPgetNActiveBenders(scip) == 0 )
-   {
-      int decompindex = 0;
-
-      /* applying the Benders' decomposition */
-      SCIP_CALL( SCIPapplyBendersDecomposition(scip, decompindex) );
-   }
 
    /* start solving timer */
    SCIPclockStart(scip->stat->solvingtime, scip->set);
@@ -2743,7 +2722,8 @@ SCIP_RETCODE SCIPsolve(
          }
          assert(scip->set->stage == SCIP_STAGE_PRESOLVED);
 
-         if( SCIPsolveIsStopped(scip->set, scip->stat, FALSE) )
+         /* abort if a node limit was reached */
+         if( SCIPsolveIsStopped(scip->set, scip->stat, TRUE) )
             break;
          /*lint -fallthrough*/
 
@@ -2777,10 +2757,13 @@ SCIP_RETCODE SCIPsolve(
          }
 
          /* continue solution process */
+         if( SCIPisExact(scip) )
+            SCIPinfoMessage(scip, NULL, "solving problem in exact solving mode\n\n");
+
          SCIP_CALL( SCIPsolveCIP(scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat, scip->mem, scip->origprob, scip->transprob,
                scip->primal, scip->tree, scip->reopt, scip->lp, scip->relaxation, scip->pricestore, scip->sepastore,
                scip->cutpool, scip->delayedcutpool, scip->branchcand, scip->conflict, scip->conflictstore,
-               scip->eventfilter, scip->eventqueue, scip->cliquetable, &restart) );
+               scip->eventqueue, scip->eventfilter, scip->cliquetable, &restart) );
 
          /* detect, whether problem is solved */
          if( SCIPtreeGetNNodes(scip->tree) == 0 && SCIPtreeGetCurrentNode(scip->tree) == NULL )
@@ -2924,39 +2907,10 @@ SCIP_RETCODE SCIPsolve(
       SCIP_CALL( displayRelevantStats(scip) );
    }
 
+   /* we can't call SCIPgetDualbound after exitsolve, so we save the final dual bound here */
+   SCIP_CALL( SCIPcertificateSaveFinalbound(scip, SCIPgetCertificate(scip)) );
+
    return SCIP_OKAY;
-}
-
-/** transforms, presolves, and solves problem using the configured concurrent solvers
- *
- *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
- *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
- *
- *  @pre This method can be called if @p scip is in one of the following stages:
- *       - \ref SCIP_STAGE_PROBLEM
- *       - \ref SCIP_STAGE_TRANSFORMED
- *       - \ref SCIP_STAGE_PRESOLVING
- *       - \ref SCIP_STAGE_PRESOLVED
- *       - \ref SCIP_STAGE_SOLVING
- *       - \ref SCIP_STAGE_SOLVED
- *
- *  @post After calling this method \SCIP reaches one of the following stages depending on if and when the solution
- *        process was interrupted:
- *        - \ref SCIP_STAGE_PRESOLVING if the solution process was interrupted during presolving
- *        - \ref SCIP_STAGE_SOLVING if the solution process was interrupted during the tree search
- *        - \ref SCIP_STAGE_SOLVED if the solving process was not interrupted
- *
- *  See \ref SCIP_Stage "SCIP_STAGE" for a complete list of all possible solving stages.
- *
- *  @deprecated Please use SCIPsolveConcurrent() instead.
- */
-SCIP_RETCODE SCIPsolveParallel(
-   SCIP*                 scip                /**< SCIP data structure */
-   )
-{
-   SCIP_CALL( SCIPcheckStage(scip, "SCIPsolveParallel", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
-
-   return SCIPsolveConcurrent(scip);
 }
 
 /** transforms, presolves, and solves problem using the configured concurrent solvers
@@ -2984,19 +2938,36 @@ SCIP_RETCODE SCIPsolveConcurrent(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
-#ifdef TPI_NONE
-   SCIPinfoMessage(scip, NULL, "SCIP was compiled without task processing interface. Parallel solve not possible\n");
-   return SCIP_OKAY;
-#else
-   SCIP_RETCODE     retcode;
-   int              i;
+   SCIP_RETCODE retcode;
    SCIP_RANDNUMGEN* rndgen;
-   int              minnthreads;
-   int              maxnthreads;
+   int minnthreads;
+   int maxnthreads;
+   int usesymmetry;
+   int i;
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPsolveConcurrent", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
 
-   SCIP_CALL( SCIPsetIntParam(scip, "timing/clocktype", SCIP_CLOCKTYPE_WALL) );
+   if( !SCIPtpiIsAvailable() )
+   {
+      SCIPerrorMessage("SCIP was compiled without task processing interface. Concurrent solve not possible.\n");
+      return SCIP_PLUGINNOTFOUND;
+   }
+
+   /* as long as no exact copy functionality is available, concurrent solving is not possible */
+   if( SCIPisExact(scip) )
+   {
+      SCIPerrorMessage("Concurrent solve not implemented for exact solving mode.\n");
+      return SCIP_NOTIMPLEMENTED;
+   }
+
+   /* concurrent solvers do not support reoptimization */
+   if( scip->set->reopt_enable )
+   {
+      SCIPerrorMessage("Concurrent solve not implemented for reoptimization mode.\n");
+      return SCIP_NOTIMPLEMENTED;
+   }
+
+   SCIP_CALL( SCIPsetIntParam(scip, "timing/clocktype", (int)SCIP_CLOCKTYPE_WALL) );
 
    minnthreads = scip->set->parallel_minnthreads;
    maxnthreads = scip->set->parallel_maxnthreads;
@@ -3006,27 +2977,42 @@ SCIP_RETCODE SCIPsolveConcurrent(
       SCIPerrorMessage("minimum number of threads greater than maximum number of threads\n");
       return SCIP_INVALIDDATA;
    }
+
+   /* capture the CTRL-C interrupt */
+   if( scip->set->misc_catchctrlc )
+      SCIPinterruptCapture(scip->interrupt);
+
    if( scip->concurrent == NULL )
    {
-      int                   nconcsolvertypes;
       SCIP_CONCSOLVERTYPE** concsolvertypes;
-      SCIP_Longint          nthreads;
-      SCIP_Real             memorylimit;
-      int*                  solvertypes;
-      SCIP_Longint*         weights;
-      SCIP_Real*            prios;
-      int                   ncandsolvertypes;
-      SCIP_Real             prefpriosum;
+      SCIP_Longint* weights;
+      SCIP_Real* prios;
+      SCIP_Real memorylimit;
+      SCIP_Real prefpriosum;
+      int* solvertypes;
+      int nconcsolvertypes;
+      int ncandsolvertypes;
+      int nthreads = INT_MAX;
 
-      /* check if concurrent solve is configured to presolve the problem
-       * before setting up the concurrent solvers
-       */
+      /* temporarily disable symmetry if symmetrybefore is FALSE */
+      if( scip->set->concurrent_symmetrybefore )
+         usesymmetry = -1;
+      else
+      {
+         usesymmetry = scip->set->misc_usesymmetry;
+         scip->set->misc_usesymmetry = 0;
+      }
+
+      /* check whether concurrent solve is configured to presolve the problem before setting up the concurrent solvers */
       if( scip->set->concurrent_presolvebefore )
       {
          /* if yes, then presolve the problem */
          SCIP_CALL( SCIPpresolve(scip) );
-         if( SCIPgetStatus(scip) >= SCIP_STATUS_OPTIMAL )
-            return SCIP_OKAY;
+         if( SCIPgetStatus(scip) != SCIP_STATUS_UNKNOWN )
+         {
+            retcode = SCIP_OKAY;
+            goto TERMINATE;
+         }
       }
       else
       {
@@ -3034,35 +3020,42 @@ SCIP_RETCODE SCIPsolveConcurrent(
 
          /* if not, transform the problem and switch stage to presolved */
          SCIP_CALL( SCIPtransformProb(scip) );
+
          SCIP_CALL( initPresolve(scip) );
          SCIP_CALL( exitPresolve(scip, TRUE, &infeas) );
          assert(!infeas);
       }
 
-      /* the presolving must have run into a limit, so we stop here */
+      /* restore symmetry setting for concurrent solvers */
+      if( usesymmetry >= 0 )
+         scip->set->misc_usesymmetry = usesymmetry;
+
+      /* if presolving has run into a limit, we stop here */
       if( scip->set->stage < SCIP_STAGE_PRESOLVED )
       {
          SCIP_CALL( displayRelevantStats(scip) );
-         return SCIP_OKAY;
+         retcode = SCIP_OKAY;
+         goto TERMINATE;
       }
 
-      nthreads = INT_MAX;
-      /* substract the memory already used by the main SCIP and the estimated memory usage of external software */
+      /* estimate memory */
       memorylimit = scip->set->limit_memory;
       if( memorylimit < SCIP_MEM_NOLIMIT )
       {
+         /* substract the memory already used by the main SCIP and the estimated memory usage of external software */
          memorylimit -= SCIPgetMemUsed(scip)/1048576.0;
          memorylimit -= SCIPgetMemExternEstim(scip)/1048576.0;
+
          /* estimate maximum number of copies that be created based on memory limit */
          if( !scip->set->misc_avoidmemout )
          {
-            nthreads = MAX(1, memorylimit / (4.0*SCIPgetMemExternEstim(scip)/1048576.0));
-            SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL, "estimated a maximum of %lli threads based on memory limit\n", nthreads);
+            nthreads = MAX(1, memorylimit / (4.0*SCIPgetMemExternEstim(scip)/1048576.0));  /*lint !e666 !e524*/
+            SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL, "Estimated a maximum of %d threads based on memory limit.\n", nthreads);
          }
          else
          {
             nthreads = minnthreads;
-            SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL, "ignoring memory limit; all threads can be created\n");
+            SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL, "Ignoring memory limit; all threads can be created.\n");
          }
       }
       nconcsolvertypes = SCIPgetNConcsolverTypes(scip);
@@ -3073,19 +3066,21 @@ SCIP_RETCODE SCIPsolveConcurrent(
          SCIP_CALL( initSolve(scip, TRUE) );
          scip->stat->status = SCIP_STATUS_MEMLIMIT;
          SCIPsyncstoreSetSolveIsStopped(SCIPgetSyncstore(scip), TRUE);
-         SCIPwarningMessage(scip, "requested minimum number of threads could not be satisfied with given memory limit\n");
+         SCIPwarningMessage(scip, "Requested minimum number of threads could not be satisfied with given memory limit.\n");
          SCIP_CALL( displayRelevantStats(scip) );
-         return SCIP_OKAY;
+         retcode = SCIP_OKAY;
+         goto TERMINATE;
       }
 
       if( nthreads == 1 )
       {
-         SCIPwarningMessage(scip, "can only use 1 thread, doing sequential solve instead\n");
+         SCIPwarningMessage(scip, "Can only use 1 thread, performing sequential solve instead.\n");
          SCIP_CALL( SCIPfreeConcurrent(scip) );
-         return SCIPsolve(scip);
+         retcode = SCIPsolve(scip);
+         goto TERMINATE;
       }
       nthreads = MIN(nthreads, maxnthreads);
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL, "using %lli threads for concurrent solve\n", nthreads);
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL, "Using %d threads for concurrent solve.\n", nthreads);
 
       /* now set up nthreads many concurrent solvers that will be used for the concurrent solve
        * using the preferred priorities of each concurrent solver
@@ -3093,6 +3088,7 @@ SCIP_RETCODE SCIPsolveConcurrent(
       prefpriosum = 0.0;
       for( i = 0; i < nconcsolvertypes; ++i )
          prefpriosum += SCIPconcsolverTypeGetPrefPrio(concsolvertypes[i]);
+      assert(prefpriosum != 0.0);
 
       ncandsolvertypes = 0;
       SCIP_CALL( SCIPallocBufferArray(scip, &solvertypes, nthreads + nconcsolvertypes) );
@@ -3100,8 +3096,9 @@ SCIP_RETCODE SCIPsolveConcurrent(
       SCIP_CALL( SCIPallocBufferArray(scip, &prios, nthreads + nconcsolvertypes) );
       for( i = 0; i < nconcsolvertypes; ++i )
       {
-         int j;
          SCIP_Real prio;
+         int j;
+
          prio = nthreads * SCIPconcsolverTypeGetPrefPrio(concsolvertypes[i]) / prefpriosum;
          while( prio > 0.0 )
          {
@@ -3113,11 +3110,10 @@ SCIP_RETCODE SCIPsolveConcurrent(
             prio = prio - 1.0;
          }
       }
-      /* select nthreads many concurrent solver types to create instances
-       * according to the preferred prioriteis the user has set
-       * This basically corresponds to a knapsack problem
-       * with unit weights and capacity nthreads, where the profits are
-       * the unrounded fraction of the total number of threads to be used.
+
+      /* Select nthreads many concurrent solver types to create instances according to the preferred priorities the user
+       * has set. This basically corresponds to a knapsack problem with unit weights and capacity nthreads, where the
+       * profits are the unrounded fraction of the total number of threads to be used.
        */
       SCIPselectDownRealInt(prios, solvertypes, nthreads, ncandsolvertypes);
 
@@ -3128,7 +3124,7 @@ SCIP_RETCODE SCIPsolveConcurrent(
 
          SCIP_CALL( SCIPconcsolverCreateInstance(scip->set, concsolvertypes[solvertypes[i]], &concsolver) );
          if( scip->set->concurrent_changeseeds && SCIPgetNConcurrentSolvers(scip) > 1 )
-            SCIP_CALL( SCIPconcsolverInitSeeds(concsolver, SCIPrandomGetInt(rndgen, 0, INT_MAX)) );
+            SCIP_CALL( SCIPconcsolverInitSeeds(concsolver, (unsigned int)SCIPrandomGetInt(rndgen, 0, INT_MAX)) );
       }
       SCIPfreeRandom(scip, &rndgen);
       SCIPfreeBufferArray(scip, &prios);
@@ -3151,8 +3147,12 @@ SCIP_RETCODE SCIPsolveConcurrent(
    SCIPclockStop(scip->stat->solvingtime, scip->set);
    SCIP_CALL( displayRelevantStats(scip) );
 
+TERMINATE:
+   /* release the CTRL-C interrupt */
+   if( scip->set->misc_catchctrlc )
+      SCIPinterruptRelease(scip->interrupt);
+
    return retcode;
-#endif
 }
 
 /** include specific heuristics and branching rules for reoptimization
@@ -3186,6 +3186,13 @@ SCIP_RETCODE SCIPenableReoptimization(
    if( scip->set->stage > SCIP_STAGE_PROBLEM && !(!enable && scip->set->stage == SCIP_STAGE_PRESOLVED) )
    {
       SCIPerrorMessage("Reoptimization cannot be %s after starting the (pre)solving process.\n", enable ? "enabled" : "disabled");
+      return SCIP_INVALIDCALL;
+   }
+
+   /* reoptimization in combination with exact solving has not been implemented */
+   if( scip->set->exact_enable )
+   {
+      SCIPerrorMessage("Reoptimization cannot (yet) be started in exact solving mode.\n");
       return SCIP_INVALIDCALL;
    }
 
@@ -3366,6 +3373,7 @@ SCIP_RETCODE SCIPfreeSolve(
    case SCIP_STAGE_PRESOLVED:
       /* switch stage to TRANSFORMED */
       scip->set->stage = SCIP_STAGE_TRANSFORMED;
+      assert(!SCIPcertificateIsEnabled(SCIPgetCertificate(scip)));
       return SCIP_OKAY;
 
    case SCIP_STAGE_SOLVING:
@@ -3468,6 +3476,8 @@ SCIP_RETCODE SCIPfreeTransform(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
+   assert(scip != NULL);
+
    SCIP_CALL( SCIPcheckStage(scip, "SCIPfreeTransform", TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
 
    /* release variables and constraints captured by reoptimization */

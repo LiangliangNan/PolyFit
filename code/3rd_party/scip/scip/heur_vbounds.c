@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -52,8 +52,10 @@
 #include "scip/pub_tree.h"
 #include "scip/pub_var.h"
 #include "scip/scip_branch.h"
+#include "scip/scip_certificate.h"
 #include "scip/scip_cons.h"
 #include "scip/scip_copy.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
@@ -69,8 +71,6 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
-
 #ifdef SCIP_STATISTIC
 #include "scip/clock.h"
 #endif
@@ -344,10 +344,9 @@ SCIP_RETCODE dfs(
 
                for( i = 0; i < ncliquevars; ++i )
                {
-                  if( cliquevars[i] == startvar )
-                     continue;
+                  assert(SCIPvarIsActive(cliquevars[i]));
 
-                  if( SCIPvarGetIndex(cliquevars[i]) < 0 )
+                  if( cliquevars[i] == startvar )
                      continue;
 
                   if( cliquevals[i] )
@@ -399,7 +398,7 @@ SCIP_RETCODE dfs(
       /* the current node was completely handled, remove it from the stack */
       stacksize--;
 
-      if( (maxstacksize > 1) && SCIPvarGetType(startvar) != SCIP_VARTYPE_CONTINUOUS )
+      if( maxstacksize > 1 && SCIPvarIsIntegral(startvar) )
       {
          /* store node in the sorted nodes array */
          dfsnodes[(*ndfsnodes)] = curridx;
@@ -527,8 +526,8 @@ SCIP_RETCODE initializeCandsLists(
       SCIP_Real cutoffbound;
 
       minimprove = heurdata->minimprove;
-      assert( !SCIPisInfinity(scip,SCIPgetUpperbound(scip)) );
 
+      assert(SCIPisExact(scip) || !SCIPisInfinity(scip, SCIPgetUpperbound(scip)));
       upperbound = SCIPgetUpperbound(scip) - SCIPsumepsilon(scip);
 
       if( !SCIPisInfinity(scip, -1.0 * SCIPgetLowerbound(scip)) )
@@ -585,7 +584,7 @@ SCIP_RETCODE applyVboundsFixings(
          SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var), SCIPvarGetObj(var));*/
 
       /* only check integer or binary variables */
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS )
+      if( !SCIPvarIsIntegral(var) )
          continue;
 
       /* skip variables which are already fixed */
@@ -821,8 +820,8 @@ SCIP_RETCODE setupAndSolveSubscip(
       SCIP_Real cutoffbound;
 
       minimprove = heurdata->minimprove;
-      assert( !SCIPisInfinity(scip,SCIPgetUpperbound(scip)) );
 
+      assert(SCIPisExact(scip) || !SCIPisInfinity(scip, SCIPgetUpperbound(scip)));
       upperbound = SCIPgetUpperbound(scip) - SCIPsumepsilon(scip);
 
       if( !SCIPisInfinity(scip, -1.0 * lowerbound) )
@@ -982,8 +981,11 @@ SCIP_RETCODE applyVbounds(
    {
       SCIP_CALL( SCIPconstructLP(scip, &cutoff) );
 
-      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a result) */
-      if( cutoff )
+      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a
+       * result); the cutoff result is safe to use in exact solving mode, but we don't have enough information to
+       * give a certificate for the cutoff
+       */
+      if( cutoff && !SCIPisCertified(scip) )
       {
          SCIP_CALL( SCIPcutoffNode(scip, SCIPgetCurrentNode(scip)) );
          goto TERMINATE;
@@ -1216,7 +1218,8 @@ SCIP_DECL_HEURCOPY(heurCopyVbounds)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of heuristic */
    SCIP_CALL( SCIPincludeHeurVbounds(scip) );
@@ -1373,6 +1376,9 @@ SCIP_RETCODE SCIPincludeHeurVbounds(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecVbounds, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyVbounds) );

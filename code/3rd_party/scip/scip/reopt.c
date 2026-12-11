@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -29,8 +29,6 @@
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-#include <assert.h>
-#include <string.h>
 
 #include "scip/def.h"
 #include "scip/mem.h"
@@ -81,8 +79,9 @@ SCIP_DECL_EVENTEXEC(eventExecReopt)
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
-   assert(SCIPvarGetType(SCIPeventGetVar(event)) != SCIP_VARTYPE_CONTINUOUS);
+   assert(SCIPvarIsIntegral(SCIPeventGetVar(event)));
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    if( SCIPgetStage(scip) != SCIP_STAGE_SOLVING )
       return SCIP_OKAY;
@@ -114,21 +113,21 @@ static
 SCIP_DECL_EVENTINITSOL(eventInitsolReopt)
 {
    SCIP_VAR** vars;
-   int varnr;
 
    assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    if( !SCIPisReoptEnabled(scip) )
       return SCIP_OKAY;
 
    vars = SCIPgetVars(scip);
-   for(varnr = 0; varnr < SCIPgetNVars(scip); ++varnr)
+   for( int varnr = 0; varnr < SCIPgetNVars(scip); ++varnr )
    {
-      if( SCIPvarGetType(vars[varnr]) != SCIP_VARTYPE_CONTINUOUS )
+      if( SCIPvarIsIntegral(vars[varnr]) )
       {
-         SCIP_CALL(SCIPcatchVarEvent(scip, vars[varnr], SCIP_EVENTTYPE_GBDCHANGED, eventhdlr, NULL, NULL));
+         SCIP_CALL( SCIPcatchVarEvent(scip, vars[varnr], SCIP_EVENTTYPE_GBDCHANGED, eventhdlr, NULL, NULL) );
       }
    }
 
@@ -140,22 +139,22 @@ static
 SCIP_DECL_EVENTEXITSOL(eventExitsolReopt)
 {
    SCIP_VAR** vars;
-   int varnr;
-   assert(scip != NULL);
 
+   assert(scip != NULL);
    assert(eventhdlr != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    if( !SCIPisReoptEnabled(scip) )
       return SCIP_OKAY;
 
    vars = SCIPgetVars(scip);
 
-   for(varnr = 0; varnr < SCIPgetNVars(scip); ++varnr)
+   for( int varnr = 0; varnr < SCIPgetNVars(scip); ++varnr )
    {
       if( SCIPvarGetType(vars[varnr]) == SCIP_VARTYPE_BINARY )
       {
-         SCIP_CALL(SCIPdropVarEvent(scip, vars[varnr], SCIP_EVENTTYPE_GBDCHANGED , eventhdlr, NULL, -1));
+         SCIP_CALL( SCIPdropVarEvent(scip, vars[varnr], SCIP_EVENTTYPE_GBDCHANGED , eventhdlr, NULL, -1) );
       }
    }
    return SCIP_OKAY;
@@ -226,7 +225,6 @@ SCIP_RETCODE ensureRunSize(
 {
    if( num >= reopt->runsize )
    {
-      int s;
       int newsize = SCIPsetCalcMemGrowSize(set, num+1);
       SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &reopt->soltree->sols, reopt->runsize, newsize) );
       SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &reopt->soltree->nsols, reopt->runsize, newsize) );
@@ -235,7 +233,7 @@ SCIP_RETCODE ensureRunSize(
       SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &reopt->varhistory, reopt->runsize, newsize) );
       SCIP_ALLOC( BMSreallocMemoryArray(&reopt->objs, newsize) );
 
-      for(s = reopt->runsize; s < newsize; s++)
+      for( int s = reopt->runsize; s < newsize; ++s )
       {
          reopt->varhistory[s] = NULL;
          reopt->prevbestsols[s] = NULL;
@@ -266,14 +264,13 @@ SCIP_RETCODE reopttreeCheckMemory(
    if( SCIPqueueIsEmpty(reopttree->openids) )
    {
       int newsize;
-      unsigned int id;
 
       assert(reopttree->nreoptnodes == (int)(reopttree->reoptnodessize));
 
       newsize = SCIPsetCalcMemGrowSize(set, (int)reopttree->reoptnodessize+1);
       SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &reopttree->reoptnodes, reopttree->reoptnodessize, newsize) ); /*lint !e647*/
 
-      for( id = reopttree->reoptnodessize; id < (unsigned int)newsize; id++ )
+      for( unsigned int id = reopttree->reoptnodessize; id < (unsigned int)newsize; ++id )
       {
          SCIP_CALL( SCIPqueueInsertUInt(reopttree->openids, id) );
          reopttree->reoptnodes[id] = NULL;
@@ -408,7 +405,6 @@ SCIP_Real reoptSimilarity(
    SCIP_Real similarity;
    SCIP_Real norm_obj1;
    SCIP_Real norm_obj2;
-   int v;
 
    assert(reopt != NULL);
    assert(vars != NULL);
@@ -419,7 +415,7 @@ SCIP_Real reoptSimilarity(
    norm_obj2 = 0.0;
 
    /* calculate similarity */
-   for( v = 0; v < nvars; v++ )
+   for( int v = 0; v < nvars; ++v )
    {
       SCIP_VAR* origvar;
       SCIP_VAR* transvar;
@@ -469,8 +465,8 @@ SCIP_Real reoptSimilarity(
    }
 
    /* divide similarity by norms of the objective vectors */
-   norm_obj1 = SQRT(norm_obj1);
-   norm_obj2 = SQRT(norm_obj2);
+   norm_obj1 = sqrt(norm_obj1);
+   norm_obj2 = sqrt(norm_obj2);
 
    if( !SCIPsetIsZero(set, norm_obj1) && !SCIPsetIsZero(set, norm_obj2) )
       similarity /= (norm_obj1 * norm_obj2);
@@ -495,11 +491,9 @@ SCIP_RETCODE reoptnodeDelete(
    /* delete data for constraints */
    if( (*reoptnode)->consssize > 0 )
    {
-      int c;
-
       assert((*reoptnode)->conss != NULL);
 
-      for( c = 0; c < (*reoptnode)->nconss; c++ )
+      for( int c = 0; c < (*reoptnode)->nconss; ++c )
       {
          assert((*reoptnode)->conss[c] != NULL);
          assert((*reoptnode)->conss[c]->vals != NULL);
@@ -620,12 +614,10 @@ SCIP_RETCODE reoptnodeReset(
    /* remove and delete all constraints */
    if( reoptnode->nconss > 0 )
    {
-      int c;
-
       assert(reoptnode->conss != NULL);
       assert(reoptnode->consssize > 0);
 
-      for( c = 0; c < reoptnode->nconss; c++ )
+      for( int c = 0; c < reoptnode->nconss; ++c )
       {
          if( !reoptnode->conss[c]->linear )
          {
@@ -722,15 +714,13 @@ SCIP_RETCODE createSolTree(
    BMS_BLKMEM*           blkmem              /**< block memory */
    )
 {
-   int s;
-
    assert(soltree != NULL);
 
    SCIP_ALLOC( BMSallocBlockMemoryArray(blkmem, &soltree->sols, DEFAULT_MEM_RUN) );
    SCIP_ALLOC( BMSallocBlockMemoryArray(blkmem, &soltree->nsols, DEFAULT_MEM_RUN) );
    SCIP_ALLOC( BMSallocBlockMemoryArray(blkmem, &soltree->solssize, DEFAULT_MEM_RUN) );
 
-   for( s = 0; s < DEFAULT_MEM_RUN; s++ )
+   for( int s = 0; s < DEFAULT_MEM_RUN; ++s )
    {
       soltree->nsols[s] = 0;
       soltree->solssize[s] = 0;
@@ -1018,7 +1008,6 @@ SCIP_RETCODE soltreeAddSol(
 {
    SCIP_SOLNODE* cursolnode;
    SCIP_Bool purelp;
-   int varid;
 
    assert(reopt != NULL);
    assert(set != NULL);
@@ -1040,9 +1029,9 @@ SCIP_RETCODE soltreeAddSol(
             "relaxation" : SCIPheurGetName(SCIPsolGetHeur(sol))));
 #endif
 
-      for( varid = 0; varid < nvars; varid++ )
+      for( int varid = 0; varid < nvars; ++varid )
       {
-         if( SCIPvarGetType(vars[varid]) != SCIP_VARTYPE_CONTINUOUS )
+         if( SCIPvarIsIntegral(vars[varid]) )
          {
             SCIP_SOLNODE* child;
 
@@ -1187,8 +1176,6 @@ SCIP_RETCODE createReopttree(
    BMS_BLKMEM*           blkmem              /**< block memory */
    )
 {
-   unsigned int id;
-
    assert(reopttree != NULL);
    assert(set != NULL);
    assert(blkmem != NULL);
@@ -1201,7 +1188,7 @@ SCIP_RETCODE createReopttree(
    SCIP_CALL( SCIPqueueCreate(&reopttree->openids, (int)reopttree->reoptnodessize, 2.0) );
 
    /* fill the queue, but reserve the 0 for the root */
-   for( id = 1; id < reopttree->reoptnodessize; id++ )
+   for( unsigned int id = 1; id < reopttree->reoptnodessize; ++id )
    {
       reopttree->reoptnodes[id] = NULL;
       SCIP_CALL( SCIPqueueInsertUInt(reopttree->openids, id) );
@@ -1234,8 +1221,6 @@ SCIP_RETCODE clearReoptnodes(
    SCIP_Bool             softreset           /**< delete nodes before exit the solving process */
    )
 {
-   unsigned int id;
-
    assert(reopttree != NULL );
 
    /* clear queue with open IDs */
@@ -1243,7 +1228,7 @@ SCIP_RETCODE clearReoptnodes(
    assert(SCIPqueueNElems(reopttree->openids) == 0);
 
    /* delete all data about nodes */
-   for( id = 0; id < reopttree->reoptnodessize; id++ )
+   for( unsigned int id = 0; id < reopttree->reoptnodessize; ++id )
    {
       if( reopttree->reoptnodes[id] != NULL )
       {
@@ -1330,8 +1315,6 @@ SCIP_RETCODE checkMemGlbCons(
    int                   mem                 /**< memory which has to be allocated */
    )
 {
-   int c;
-
    assert(reopt != NULL);
    assert(blkmem != NULL);
    assert(mem > 0);
@@ -1344,7 +1327,7 @@ SCIP_RETCODE checkMemGlbCons(
          reopt->nglbconss = 0;
          reopt->allocmemglbconss = mem;
 
-         for( c = 0; c < reopt->allocmemglbconss; c++ )
+         for( int c = 0; c < reopt->allocmemglbconss; ++c )
             reopt->glbconss[c] = NULL;
       }
       else if( reopt->allocmemglbconss < mem )
@@ -1353,7 +1336,7 @@ SCIP_RETCODE checkMemGlbCons(
 
          SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &reopt->glbconss, reopt->allocmemglbconss, newsize) );
 
-         for( c = reopt->allocmemglbconss; c < newsize; c++ )
+         for( int c = reopt->allocmemglbconss; c < newsize; ++c )
             reopt->glbconss[c] = NULL;
 
          reopt->allocmemglbconss = newsize;
@@ -1371,8 +1354,6 @@ SCIP_RETCODE cleanActiveConss(
    BMS_BLKMEM*           blkmem              /**< block memory */
    )
 {
-   int i;
-
    assert(reopt != NULL);
 
    /* exit if there are no active constraints */
@@ -1385,7 +1366,7 @@ SCIP_RETCODE cleanActiveConss(
    assert(reopt->nactiveconss <= reopt->nmaxactiveconss);
 
    /* loop over all stored constraints and reactivate deactivated constraints */
-   for( i = 0; i < reopt->nactiveconss; i++ )
+   for( int i = 0; i < reopt->nactiveconss; ++i )
    {
       assert(reopt->activeconss[i] != NULL);
       assert(SCIPhashsetExists(reopt->activeconssset, reopt->activeconss[i]));
@@ -1399,11 +1380,11 @@ SCIP_RETCODE cleanActiveConss(
    return SCIP_OKAY;
 }
 
-/** update the bound changes made by constraint propagations during current iteration; stop saving the bound changes if
- *  we reach a branching decision based on a dual information.
+/** update the bound changes made by propagations during current iteration; stop saving the bound changes if
+ *  we reach a branching decision based on a dual information
  */
 static
-SCIP_RETCODE updateConstraintPropagation(
+SCIP_RETCODE updatePropagation(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_SET*             set,                /**< global SCIP settings */
    BMS_BLKMEM*           blkmem,             /**< block memory */
@@ -1414,6 +1395,7 @@ SCIP_RETCODE updateConstraintPropagation(
 {
    int nvars;
    int nconsprops;
+   int npropprops;
    int naddedbndchgs;
 
    assert(reopt != NULL);
@@ -1422,16 +1404,16 @@ SCIP_RETCODE updateConstraintPropagation(
    assert(0 < id && id < reopt->reopttree->reoptnodessize);
    assert(reopt->reopttree->reoptnodes[id] != NULL );
 
-   /* get the number of all stored constraint propagations */
-   SCIPnodeGetNDomchg(node, NULL, &nconsprops, NULL);
+   /* get the number of all stored constraint and propagator propagations */
+   SCIPnodeGetNDomchg(node, NULL, &nconsprops, &npropprops);
    nvars = reopt->reopttree->reoptnodes[id]->nvars;
 
-   if( nconsprops > 0 )
+   if( nconsprops > 0 || npropprops > 0 )
    {
       /* check the memory */
-      SCIP_CALL( reoptnodeCheckMemory(reopt->reopttree->reoptnodes[id], set, blkmem, nvars + nconsprops, 0, 0) );
+      SCIP_CALL( reoptnodeCheckMemory(reopt->reopttree->reoptnodes[id], set, blkmem, nvars + nconsprops + npropprops, 0, 0) );
 
-      SCIPnodeGetConsProps(node,
+      SCIPnodeGetPropsBeforeDual(node,
             &reopt->reopttree->reoptnodes[id]->vars[nvars],
             &reopt->reopttree->reoptnodes[id]->varbounds[nvars],
             &reopt->reopttree->reoptnodes[id]->varboundtypes[nvars],
@@ -1498,17 +1480,16 @@ SCIP_RETCODE saveAfterDualBranchings(
    assert(reopt->reopttree->reoptnodes[id]->afterdualvarssize > 0);
    assert(reopt->reopttree->reoptnodes[id]->nafterdualvars >= 0);
 
-   SCIPnodeGetBdChgsAfterDual(node,
-         reopt->reopttree->reoptnodes[id]->afterdualvars,
-         reopt->reopttree->reoptnodes[id]->afterdualvarbounds,
-         reopt->reopttree->reoptnodes[id]->afterdualvarboundtypes,
-         reopt->reopttree->reoptnodes[id]->nafterdualvars,
+   SCIPnodeGetPropsAfterDual(node,
+         reopt->reopttree->reoptnodes[id]->afterdualvars + reopt->reopttree->reoptnodes[id]->nafterdualvars,
+         reopt->reopttree->reoptnodes[id]->afterdualvarbounds + reopt->reopttree->reoptnodes[id]->nafterdualvars,
+         reopt->reopttree->reoptnodes[id]->afterdualvarboundtypes + reopt->reopttree->reoptnodes[id]->nafterdualvars,
          &nbranchvars,
-         reopt->reopttree->reoptnodes[id]->afterdualvarssize);
+         reopt->reopttree->reoptnodes[id]->afterdualvarssize - reopt->reopttree->reoptnodes[id]->nafterdualvars);
 
-   if( nbranchvars > reopt->reopttree->reoptnodes[id]->afterdualvarssize )
+   if( nbranchvars > reopt->reopttree->reoptnodes[id]->afterdualvarssize - reopt->reopttree->reoptnodes[id]->nafterdualvars )
    {
-      int newsize = SCIPsetCalcMemGrowSize(set, nbranchvars+1);
+      int newsize = SCIPsetCalcMemGrowSize(set, reopt->reopttree->reoptnodes[id]->nafterdualvars + nbranchvars);
       SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &(reopt->reopttree->reoptnodes[id]->afterdualvars), \
             reopt->reopttree->reoptnodes[id]->afterdualvarssize, newsize) );
       SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &(reopt->reopttree->reoptnodes[id]->afterdualvarbounds), \
@@ -1517,13 +1498,12 @@ SCIP_RETCODE saveAfterDualBranchings(
             reopt->reopttree->reoptnodes[id]->afterdualvarssize, newsize) );
       reopt->reopttree->reoptnodes[id]->afterdualvarssize = newsize;
 
-      SCIPnodeGetBdChgsAfterDual(node,
-            reopt->reopttree->reoptnodes[id]->afterdualvars,
-            reopt->reopttree->reoptnodes[id]->afterdualvarbounds,
-            reopt->reopttree->reoptnodes[id]->afterdualvarboundtypes,
-            reopt->reopttree->reoptnodes[id]->nafterdualvars,
+      SCIPnodeGetPropsAfterDual(node,
+            reopt->reopttree->reoptnodes[id]->afterdualvars + reopt->reopttree->reoptnodes[id]->nafterdualvars,
+            reopt->reopttree->reoptnodes[id]->afterdualvarbounds + reopt->reopttree->reoptnodes[id]->nafterdualvars,
+            reopt->reopttree->reoptnodes[id]->afterdualvarboundtypes + reopt->reopttree->reoptnodes[id]->nafterdualvars,
             &nbranchvars,
-            reopt->reopttree->reoptnodes[id]->afterdualvarssize);
+            reopt->reopttree->reoptnodes[id]->afterdualvarssize - reopt->reopttree->reoptnodes[id]->nafterdualvars);
    }
 
    /* the stored variables of this node need to be transformed into the original space */
@@ -1532,9 +1512,9 @@ SCIP_RETCODE saveAfterDualBranchings(
 
    SCIPsetDebugMsg(set, " -> save %d bound changes after dual reductions\n", nbranchvars);
 
-   assert(nbranchvars <= reopt->reopttree->reoptnodes[id]->afterdualvarssize); /* this should be the case */
+   assert(reopt->reopttree->reoptnodes[id]->nafterdualvars + nbranchvars <= reopt->reopttree->reoptnodes[id]->afterdualvarssize); /* this should be the case */
 
-   reopt->reopttree->reoptnodes[id]->nafterdualvars = nbranchvars;
+   reopt->reopttree->reoptnodes[id]->nafterdualvars += nbranchvars;
 
    return SCIP_OKAY;
 }
@@ -1551,7 +1531,6 @@ SCIP_RETCODE storeCuts(
 {
    SCIP_ROW** lprows;
    int nlprows;
-   int r;
 
    assert(reopt != NULL);
    assert(set != NULL);
@@ -1561,7 +1540,7 @@ SCIP_RETCODE storeCuts(
    lprows = SCIPlpGetRows(lp);
    nlprows = SCIPlpGetNRows(lp);
 
-   for( r = 0; r < nlprows; r++ )
+   for( int r = 0; r < nlprows; ++r )
    {
       /* we can break if we reach the first row that is not part of the current LP */
       if( SCIProwGetLPPos(lprows[r]) == -1 )
@@ -1576,7 +1555,6 @@ SCIP_RETCODE storeCuts(
          SCIP_Real lhs;
          SCIP_Real rhs;
          int ncutvars;
-         int c;
          SCIP_Bool storecut;
 
          ncutvars = SCIProwGetNLPNonz(lprows[r]);
@@ -1595,7 +1573,7 @@ SCIP_RETCODE storeCuts(
 
          SCIP_CALL( SCIPsetAllocBufferArray(set, &cutvars, ncutvars) );
 
-         for( c = 0; c < ncutvars; c++ )
+         for( int c = 0; c < ncutvars; ++c )
          {
             SCIP_Real constant;
             SCIP_Real scalar;
@@ -1648,14 +1626,12 @@ SCIP_RETCODE transformIntoOrig(
    unsigned int          id                  /**< id of the node */
    )
 {
-   int varnr;
-
    assert(reopt != NULL );
    assert(0 < id && id < reopt->reopttree->reoptnodessize);
    assert(reopt->reopttree->reoptnodes[id] != NULL );
 
    /* transform branching variables and bound changes applied before the first dual reduction */
-   for( varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nvars; varnr++ )
+   for( int varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nvars; ++varnr )
    {
       SCIP_Real constant = 0.0;
       SCIP_Real scalar = 1.0;
@@ -1669,7 +1645,7 @@ SCIP_RETCODE transformIntoOrig(
    }
 
    /* transform bound changes affected by dual reduction */
-   for( varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nafterdualvars; varnr++ )
+   for( int varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nafterdualvars; ++varnr )
    {
       SCIP_Real constant = 0.0;
       SCIP_Real scalar = 1.0;
@@ -1709,13 +1685,14 @@ SCIP_RETCODE getLastSavedNode(
    {
       int nbranchings = 0;
       int nconsprop = 0;
+      int npropprops = 0;
 
-      if( set->reopt_saveconsprop )
-         SCIPnodeGetNDomchg((*parent), &nbranchings, &nconsprop, NULL);
+      if( set->reopt_saveprop )
+         SCIPnodeGetNDomchg((*parent), &nbranchings, &nconsprop, &npropprops);
       else
          SCIPnodeGetNDomchg((*parent), &nbranchings, NULL, NULL);
 
-      (*nbndchgs) = (*nbndchgs) + nbranchings + nconsprop;
+      (*nbndchgs) = (*nbndchgs) + nbranchings + nconsprop + npropprops;
       (*parent) = SCIPnodeGetParent(*parent);
       (*parentid) = SCIPnodeGetReoptID(*parent);
 
@@ -1791,7 +1768,6 @@ SCIP_RETCODE moveChildrenUp(
    )
 {
    unsigned int childid;
-   int varnr;
    int nvars;
 
    assert(reopt != NULL);
@@ -1819,7 +1795,7 @@ SCIP_RETCODE moveChildrenUp(
          + reopt->reopttree->reoptnodes[nodeid]->nvars);
 
       /* save branching information */
-      for( varnr = 0; varnr < reopt->reopttree->reoptnodes[nodeid]->nvars; varnr++ )
+      for( int varnr = 0; varnr < reopt->reopttree->reoptnodes[nodeid]->nvars; ++varnr )
       {
          nvars = reopt->reopttree->reoptnodes[childid]->nvars;
          reopt->reopttree->reoptnodes[childid]->vars[nvars] = reopt->reopttree->reoptnodes[nodeid]->vars[varnr];
@@ -2084,14 +2060,13 @@ SCIP_RETCODE reoptCheckLocalRestart(
       SCIP_Real ub;
       SCIP_Real oldcoef;
       SCIP_Real newcoef;
-      int v;
       int idx;
 
       if( id == 0 )
          reopt->nlocrestarts = 0;
 
       /* since the stored objective functions are already normalize the dot-product is equivalent to the similarity */
-      for( v = 0; v < ntransvars; v++ )
+      for( int v = 0; v < ntransvars; ++v )
       {
          lb = SCIPvarGetLbLocal(transvars[v]);
          ub = SCIPvarGetUbLocal(transvars[v]);
@@ -2216,7 +2191,6 @@ SCIP_RETCODE saveConsLinear(
    SCIP_Real* vals;
    SCIP_CONSHDLR* conshdlr;
    SCIP_Bool allocbuffervals;
-   int v;
 
    assert(reoptconsdata != NULL);
    assert(cons != NULL);
@@ -2257,7 +2231,7 @@ SCIP_RETCODE saveConsLinear(
       SCIP_CALL( SCIPsetAllocBufferArray(set, &vals, reoptconsdata->nvars) );
       allocbuffervals = TRUE;
 
-      for( v = 0; v < reoptconsdata->nvars; v++ )
+      for( int v = 0; v < reoptconsdata->nvars; ++v )
          vals[v] = 1.0;
 
       reoptconsdata->lhs = 1.0;
@@ -2271,7 +2245,7 @@ SCIP_RETCODE saveConsLinear(
       SCIP_CALL( SCIPsetAllocBufferArray(set, &vals, reoptconsdata->nvars) );
       allocbuffervals = TRUE;
 
-      for( v = 0; v < reoptconsdata->nvars; v++ )
+      for( int v = 0; v < reoptconsdata->nvars; ++v )
          vals[v] = 1.0;
 
       switch( SCIPgetTypeSetppc(set->scip, cons) ) {
@@ -2304,7 +2278,7 @@ SCIP_RETCODE saveConsLinear(
    assert(vals != NULL);
 
    /* transform all variables into the original space */
-   for( v = 0; v < reoptconsdata->nvars; v++ )
+   for( int v = 0; v < reoptconsdata->nvars; ++v )
    {
       SCIP_Real constant = 0.0;
       SCIP_Real scalar = 1.0;
@@ -2346,10 +2320,8 @@ SCIP_RETCODE saveConsBounddisjuction(
    )
 {
    SCIP_VAR** vars;
-   SCIP_CONSHDLR* conshdlr;
    SCIP_BOUNDTYPE* boundtypes;
    SCIP_Real* bounds;
-   int v;
 
    assert(reoptconsdata != NULL);
    assert(cons != NULL);
@@ -2357,16 +2329,7 @@ SCIP_RETCODE saveConsBounddisjuction(
    *success = FALSE;
    reoptconsdata->linear = FALSE;
 
-   conshdlr = SCIPconsGetHdlr(cons);
-   assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), "bounddisjunction") == 0);
-
-   if( strcmp(SCIPconshdlrGetName(conshdlr), "bounddisjunction") != 0 )
-   {
-      SCIPerrorMessage("Cannot handle constraints of type <%s> in saveConsBounddisjuction.\n",
-         SCIPconshdlrGetName(conshdlr));
-      return SCIP_INVALIDDATA;
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "bounddisjunction", SCIP_INVALIDDATA );
 
    SCIP_CALL( SCIPconsGetNVars(cons, set, &reoptconsdata->nvars, success) );
    assert(*success);
@@ -2383,7 +2346,7 @@ SCIP_RETCODE saveConsBounddisjuction(
    reoptconsdata->rhs = SCIP_UNKNOWN;
 
    /* transform all variables into the original space */
-   for( v = 0; v < reoptconsdata->nvars; v++ )
+   for( int v = 0; v < reoptconsdata->nvars; ++v )
    {
       SCIP_Real constant = 0.0;
       SCIP_Real scalar = 1.0;
@@ -2419,7 +2382,6 @@ SCIP_RETCODE saveLocalConssData(
    int naddedconss;
    int addedconsssize;
    int nconss;
-   int c;
 
    assert(node != NULL );
    assert(reopttree != NULL);
@@ -2442,7 +2404,7 @@ SCIP_RETCODE saveLocalConssData(
       SCIP_CALL( reoptnodeCheckMemory(reopttree->reoptnodes[id], set, blkmem, 0, 0, naddedconss) );
 
       /* since the first nconss are already stored in the data structure, we skip them */
-      for( c = nconss; c < naddedconss; c++ )
+      for( int c = nconss; c < naddedconss; ++c )
       {
          SCIP_CONSHDLR* conshdlr;
          SCIP_Bool islinear;
@@ -2470,7 +2432,8 @@ SCIP_RETCODE saveLocalConssData(
          }
          else
          {
-            assert(strcmp(SCIPconshdlrGetName(conshdlr), "bounddisjunction") == 0);
+            SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), "bounddisjunction", SCIP_INVALIDCALL );
+
             SCIP_CALL( saveConsBounddisjuction(reopttree->reoptnodes[id]->conss[c], set, blkmem, addedcons[c], &success) );
             assert(success);
 
@@ -2513,7 +2476,6 @@ SCIP_RETCODE collectDualInformation(
 {
    SCIP_Bool cons_is_next = TRUE;
    int nbndchgs;
-   int v;
 
    assert(reopt != NULL);
    assert(reopt->reopttree != NULL);
@@ -2546,7 +2508,7 @@ SCIP_RETCODE collectDualInformation(
       reopt->dualreds->linear = FALSE;
 
       /* transform the variables into the original space */
-      for( v = 0; v < nbndchgs; v++ )
+      for( int v = 0; v < nbndchgs; ++v )
       {
          SCIP_Real constant = 0.0;
          SCIP_Real scalar = 1.0;
@@ -2739,10 +2701,10 @@ SCIP_RETCODE addNode(
          SCIP_CALL( saveAfterDualBranchings(reopt, set, blkmem, node, id, &transintoorig) );
       }
 
-      /* update constraint propagations */
-      if( set->reopt_saveconsprop )
+      /* update propagations */
+      if( set->reopt_saveprop )
       {
-         SCIP_CALL( updateConstraintPropagation(reopt, set, blkmem, node, id, &transintoorig) );
+         SCIP_CALL( updatePropagation(reopt, set, blkmem, node, id, &transintoorig) );
       }
 
       /* ensure that all variables describing the branching path are original */
@@ -2757,32 +2719,18 @@ SCIP_RETCODE addNode(
       SCIPsetDebugMsg(set, " -> reopttype: %d, lowerbound: %g\n", reopttype, reopt->reopttree->reoptnodes[id]->lowerbound);
 
 #ifdef SCIP_MORE_DEBUG
+      SCIPsetDebugMsg(set, " -> saved variables:\n");
+      for( int varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nvars; ++varnr )
       {
-         int varnr;
-         SCIPsetDebugMsg(set, " -> saved variables:\n");
-         for (varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nvars; varnr++)
-         {
-            SCIPsetDebugMsg(set, "  <%s> %s %g\n", SCIPvarGetName(reopt->reopttree->reoptnodes[id]->vars[varnr]),
-               reopt->reopttree->reoptnodes[id]->varboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
-               "=>" : "<=", reopt->reopttree->reoptnodes[id]->varbounds[varnr]);
-         }
-         for (varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nafterdualvars; varnr++)
-         {
-            int varnr;
-            SCIPsetDebugMsg(set, " -> saved variables:\n");
-            for (varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nvars; varnr++)
-            {
-               SCIPsetDebugMsg(set, "  <%s> %s %g\n", SCIPvarGetName(reopt->reopttree->reoptnodes[id]->vars[varnr]),
-                  reopt->reopttree->reoptnodes[id]->varboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
-                  "=>" : "<=", reopt->reopttree->reoptnodes[id]->varbounds[varnr]);
-            }
-            for (varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nafterdualvars; varnr++)
-            {
-               SCIPsetDebugMsg(set, "  <%s> %s %g (after dual red.)\n", SCIPvarGetName(reopt->reopttree->reoptnodes[id]->afterdualvars[varnr]),
-                  reopt->reopttree->reoptnodes[id]->afterdualvarboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
-                  "=>" : "<=", reopt->reopttree->reoptnodes[id]->afterdualvarbounds[varnr]);
-            }
-         }
+         SCIPsetDebugMsg(set, "  <%s> %s %g\n", SCIPvarGetName(reopt->reopttree->reoptnodes[id]->vars[varnr]),
+            reopt->reopttree->reoptnodes[id]->varboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
+            "=>" : "<=", reopt->reopttree->reoptnodes[id]->varbounds[varnr]);
+      }
+      for( int varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nafterdualvars; ++varnr )
+      {
+         SCIPsetDebugMsg(set, "  <%s> %s %g (after dual red.)\n", SCIPvarGetName(reopt->reopttree->reoptnodes[id]->afterdualvars[varnr]),
+            reopt->reopttree->reoptnodes[id]->afterdualvarboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
+            "=>" : "<=", reopt->reopttree->reoptnodes[id]->afterdualvarbounds[varnr]);
       }
 #endif
 
@@ -3107,25 +3055,18 @@ SCIP_RETCODE addNode(
          reopt->reopttree->reoptnodes[id]->nconss, reopt->reopttree->reoptnodes[id]->parentID,
          reopttype, reopt->reopttree->reoptnodes[id]->lowerbound);
 #ifdef SCIP_MORE_DEBUG
+      for( int varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nvars; ++varnr )
       {
-         int varnr;
-         for (varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nvars; varnr++)
-         {
-            int varnr;
-            for (varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nvars; varnr++)
-            {
-               SCIPsetDebugMsg(set, "  <%s> %s %g\n", SCIPvarGetName(reopt->reopttree->reoptnodes[id]->vars[varnr]),
-                  reopt->reopttree->reoptnodes[id]->varboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
-                  "=>" : "<=", reopt->reopttree->reoptnodes[id]->varbounds[varnr]);
-            }
-            for (varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nafterdualvars; varnr++)
-            {
-               SCIPsetDebugMsg(set, "  <%s> %s %g (after dual red.)\n",
-                  SCIPvarGetName(reopt->reopttree->reoptnodes[id]->afterdualvars[varnr]),
-                  reopt->reopttree->reoptnodes[id]->afterdualvarboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
-                  "=>" : "<=", reopt->reopttree->reoptnodes[id]->afterdualvarbounds[varnr]);
-            }
-         }
+         SCIPsetDebugMsg(set, "  <%s> %s %g\n", SCIPvarGetName(reopt->reopttree->reoptnodes[id]->vars[varnr]),
+            reopt->reopttree->reoptnodes[id]->varboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
+            "=>" : "<=", reopt->reopttree->reoptnodes[id]->varbounds[varnr]);
+      }
+      for( int varnr = 0; varnr < reopt->reopttree->reoptnodes[id]->nafterdualvars; ++varnr )
+      {
+         SCIPsetDebugMsg(set, "  <%s> %s %g (after dual red.)\n",
+            SCIPvarGetName(reopt->reopttree->reoptnodes[id]->afterdualvars[varnr]),
+            reopt->reopttree->reoptnodes[id]->afterdualvarboundtypes[varnr] == SCIP_BOUNDTYPE_LOWER ?
+            "=>" : "<=", reopt->reopttree->reoptnodes[id]->afterdualvarbounds[varnr]);
       }
 #endif
    } /*lint !e438*/
@@ -3283,7 +3224,6 @@ SCIP_RETCODE addGlobalCut(
    SCIP_REOPTCONSDATA* reoptconsdata;
    int nglbconss;
    int nvarsadded;
-   int v;
 
    assert(reopt != NULL);
    assert(blkmem != NULL);
@@ -3335,22 +3275,22 @@ SCIP_RETCODE addGlobalCut(
    reoptconsdata->linear = FALSE;
    reoptconsdata->constype = REOPT_CONSTYPE_CUT;
 
-   for( v = 0; v < nvars; v++ )
+   for( int v = 0; v < nvars; ++v )
    {
       assert(nvarsadded < reoptconsdata->varssize);
       assert(vars[v] != NULL);
       assert(SCIPvarIsOriginal(vars[v]));
-      assert(SCIPvarGetType(vars[v]) == SCIP_VARTYPE_CONTINUOUS || SCIPsetIsIntegral(set, vals[v]));
+      assert(!SCIPvarIsIntegral(vars[v]) || SCIPsetIsIntegral(set, vals[v]));
 
       /* if no boundtypes are given we skip continuous variables, otherwise we would add trivial clauses:
        * a)       x <= ub
        * b) lb <= x
        * c) (x <= val) or (x >= val)
        */
-      if( boundtypes == NULL && SCIPvarGetType(vars[v]) == SCIP_VARTYPE_CONTINUOUS )
+      if( boundtypes == NULL && !SCIPvarIsIntegral(vars[v]) )
          continue;
 
-      if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_BINARY )
+      if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(vars[v]) )
       {
          reoptconsdata->vars[nvarsadded] = vars[v];
 
@@ -3369,7 +3309,7 @@ SCIP_RETCODE addGlobalCut(
          }
          ++nvarsadded;
       }
-      else if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_CONTINUOUS)
+      else if( !SCIPvarIsIntegral(vars[v]) )
       {
          assert(boundtypes != NULL);
 
@@ -3383,7 +3323,7 @@ SCIP_RETCODE addGlobalCut(
          SCIP_Real ubglb;
          SCIP_Real lbglb;
 
-         assert(SCIPvarGetType(vars[v]) == SCIP_VARTYPE_INTEGER || SCIPvarGetType(vars[v]) == SCIP_VARTYPE_IMPLINT);
+         assert(SCIPvarGetType(vars[v]) == SCIP_VARTYPE_INTEGER || SCIPvarIsImpliedIntegral(vars[v]));
 
          reoptconsdata->vars[nvarsadded] = vars[v];
 
@@ -3486,7 +3426,6 @@ SCIP_RETCODE saveGlobalCons(
       int nbranchvars;
       int nbinvars;
       int nintvars;
-      int v;
 
       /* allocate memory to store the infeasible path */
       allocmem = SCIPnodeGetDepth(node);
@@ -3510,11 +3449,11 @@ SCIP_RETCODE saveGlobalCons(
       /* we count the number of binary and (impl) integer variables */
       nbinvars = 0;
       nintvars = 0;
-      for( v = 0; v < nbranchvars; v++ )
+      for( int v = 0; v < nbranchvars; ++v )
       {
-         if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_BINARY )
+         if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(vars[v]) )
             ++nbinvars;
-         if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_INTEGER || SCIPvarGetType(vars[v]) == SCIP_VARTYPE_IMPLINT )
+         if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_INTEGER || SCIPvarIsImpliedIntegral(vars[v]) )
             ++nintvars;
       }
       assert(nbinvars + nintvars == nbranchvars);
@@ -3542,7 +3481,6 @@ SCIP_RETCODE reoptMoveIDs(
    unsigned int          id2                 /**< target id */
    )
 {
-   int c;
    int nchilds_id1;
    int nchilds_id2;
 
@@ -3563,13 +3501,12 @@ SCIP_RETCODE reoptMoveIDs(
    SCIPsetDebugMsg(set, "move %d IDs: %u -> %u\n", nchilds_id1, id1, id2);
 
    /* move the ids */
-   for( c = 0; c < nchilds_id1; c++ )
+   for( int c = 0; c < nchilds_id1; ++c )
    {
 #ifdef SCIP_DEBUG
       {
          /* check that no id is added twice */
-         int k;
-         for( k = 0; k < nchilds_id2; k++ )
+         for( int k = 0; k < nchilds_id2; ++k )
             assert(reopttree->reoptnodes[id2]->childids[k] != reopttree->reoptnodes[id1]->childids[c]);
       }
 #endif
@@ -3596,6 +3533,7 @@ SCIP_RETCODE changeAncestorBranchings(
    SCIP_LP*              lp,                 /**< current LP */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidates */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table */
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_NODE*            node,               /**< node of the branch and bound tree */
@@ -3606,7 +3544,6 @@ SCIP_RETCODE changeAncestorBranchings(
 {
    SCIP_REOPTTREE* reopttree;
    SCIP_REOPTNODE* reoptnode;
-   int v;
 
    assert(reopt != NULL);
    assert(set != NULL);
@@ -3632,7 +3569,7 @@ SCIP_RETCODE changeAncestorBranchings(
       return SCIP_OKAY;
 
    /* change the bounds along the branching path */
-   for( v = 0; v < reoptnode->nvars; v++ )
+   for( int v = 0; v < reoptnode->nvars; ++v )
    {
       SCIP_VAR* var;
       SCIP_Real val;
@@ -3661,14 +3598,14 @@ SCIP_RETCODE changeAncestorBranchings(
          SCIPvarAdjustLb(var, set, &newbound);
 
          SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-               tree, reopt, lp, branchcand, eventqueue, cliquetable, var, newbound, SCIP_BOUNDTYPE_LOWER, FALSE) );
+               tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, newbound, SCIP_BOUNDTYPE_LOWER, FALSE) );
       }
       else if( boundtype == SCIP_BOUNDTYPE_UPPER && SCIPsetIsLT(set, newbound, oldub) && SCIPsetIsFeasGE(set, newbound, oldlb) )
       {
          SCIPvarAdjustUb(var, set, &newbound);
 
          SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-               tree, reopt, lp, branchcand, eventqueue, cliquetable, var, newbound, SCIP_BOUNDTYPE_UPPER, FALSE) );
+               tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, newbound, SCIP_BOUNDTYPE_UPPER, FALSE) );
       }
 #ifdef SCIP_MORE_DEBUG
       SCIPsetDebugMsg(set, "  (path) <%s> %s %g\n", SCIPvarGetName(var), boundtype == SCIP_BOUNDTYPE_LOWER ? "=>" : "<=", newbound);
@@ -3682,7 +3619,7 @@ SCIP_RETCODE changeAncestorBranchings(
             reoptnode->nvars + reoptnode->nafterdualvars, 0, 0) );
 
       /* change the bounds */
-      for( v = 0; v < reoptnode->nafterdualvars; v++ )
+      for( int v = 0; v < reoptnode->nafterdualvars; ++v )
       {
          SCIP_VAR* var;
          SCIP_Real val;
@@ -3711,7 +3648,7 @@ SCIP_RETCODE changeAncestorBranchings(
          {
             SCIPvarAdjustLb(var, set, &newbound);
             SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-                  tree, reopt, lp, branchcand, eventqueue, cliquetable, var, newbound, SCIP_BOUNDTYPE_LOWER, FALSE) );
+                  tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, newbound, SCIP_BOUNDTYPE_LOWER, FALSE) );
 
             bndchgd = TRUE;
          }
@@ -3719,7 +3656,7 @@ SCIP_RETCODE changeAncestorBranchings(
          {
             SCIPvarAdjustUb(var, set, &newbound);
             SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-                  tree, reopt, lp, branchcand, eventqueue, cliquetable, var, newbound, SCIP_BOUNDTYPE_UPPER, FALSE) );
+                  tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, newbound, SCIP_BOUNDTYPE_UPPER, FALSE) );
 
             bndchgd = TRUE;
          }
@@ -3773,6 +3710,7 @@ SCIP_RETCODE addSplitcons(
    SCIP_LP*              lp,                 /**< current LP */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidates */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table data structure */
    SCIP_NODE*            node,               /**< node corresponding to the pruned part */
    unsigned int          id                  /**< id of stored node */
@@ -3780,7 +3718,6 @@ SCIP_RETCODE addSplitcons(
 {
    SCIP_CONS* cons;
    char name[SCIP_MAXSTRLEN];
-   int v;
 
    assert(reopt != NULL);
    assert(reopt->reopttree != NULL);
@@ -3861,13 +3798,13 @@ SCIP_RETCODE addSplitcons(
       {
          SCIPvarAdjustLb(var, set, &newbound);
          SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-               tree, reopt, lp, branchcand, eventqueue, cliquetable, var, newbound, SCIP_BOUNDTYPE_LOWER, FALSE) );
+               tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, newbound, SCIP_BOUNDTYPE_LOWER, FALSE) );
       }
       else if( boundtype == SCIP_BOUNDTYPE_UPPER && SCIPsetIsLT(set, newbound, oldub) && SCIPsetIsFeasGE(set, newbound, oldlb) )
       {
          SCIPvarAdjustUb(var, set, &newbound);
          SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-               tree, reopt, lp, branchcand, eventqueue, cliquetable, var, newbound, SCIP_BOUNDTYPE_UPPER, FALSE) );
+               tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, newbound, SCIP_BOUNDTYPE_UPPER, FALSE) );
       }
 
       SCIPsetDebugMsg(set, "  -> constraint consists of only one variable: <%s> %s %g\n", SCIPvarGetName(var),
@@ -3880,8 +3817,10 @@ SCIP_RETCODE addSplitcons(
       SCIP_Real consval;
       SCIP_BOUNDTYPE consboundtype;
       int nbinvars = 0;
+#ifndef NDEBUG
       int nintvars = 0;
       int ncontvars = 0;
+#endif
 
       reoptconsdata = reopt->reopttree->reoptnodes[id]->dualredscur;
       assert(!reoptconsdata->linear);
@@ -3893,29 +3832,22 @@ SCIP_RETCODE addSplitcons(
       SCIP_CALL( SCIPallocBufferArray(scip, &consvars, reoptconsdata->nvars) );
 
       /* count number of binary, integer, and continuous variables */
-      for( v = 0; v < reoptconsdata->nvars; v++ )
+      for( int v = 0; v < reoptconsdata->nvars; ++v )
       {
-         switch ( SCIPvarGetType(reoptconsdata->vars[v]) )
+         if( SCIPvarIsIntegral(reoptconsdata->vars[v]) )
          {
-         case SCIP_VARTYPE_BINARY:
-            ++nbinvars;
-            break;
-         case SCIP_VARTYPE_IMPLINT:
-         case SCIP_VARTYPE_INTEGER:
             if( SCIPisEQ(scip, SCIPvarGetLbLocal(reoptconsdata->vars[v]), 0.0)
                && SCIPisEQ(scip, SCIPvarGetUbLocal(reoptconsdata->vars[v]), 1.0) )
                ++nbinvars;
+#ifndef NDEBUG
             else
                ++nintvars;
-            break;
-         case SCIP_VARTYPE_CONTINUOUS:
-            ++ncontvars;
-            break;
-         default:
-            SCIPerrorMessage("Variable <%s> has to be either binary, (implied) integer, or continuous.\n",
-               SCIPvarGetName(reoptconsdata->vars[v]));
-            return SCIP_INVALIDDATA;
+#endif
          }
+#ifndef NDEBUG
+         else
+            ++ncontvars;
+#endif
       }
 
       if( reoptconsdata->constype == REOPT_CONSTYPE_INFSUBTREE )
@@ -3929,7 +3861,7 @@ SCIP_RETCODE addSplitcons(
       /* case 1: all variables are binary, we use a logic-or constraint. */
       if( reoptconsdata->nvars == nbinvars )
       {
-         for( v = 0; v < reoptconsdata->nvars; v++ )
+         for( int v = 0; v < reoptconsdata->nvars; ++v )
          {
             consvars[v] = reoptconsdata->vars[v];
             consval = reoptconsdata->vals[v];
@@ -3963,7 +3895,7 @@ SCIP_RETCODE addSplitcons(
          SCIP_CALL( SCIPallocBufferArray(scip, &consboundtypes, reoptconsdata->nvars) );
 
          /* iterate over all variables and transform them */
-         for( v = 0; v < reoptconsdata->nvars; v++ )
+         for( int v = 0; v < reoptconsdata->nvars; ++v )
          {
             consvars[v] = reoptconsdata->vars[v];
             consvals[v] = reoptconsdata->vals[v];
@@ -3975,9 +3907,7 @@ SCIP_RETCODE addSplitcons(
              * case 2: continuous variable with bound x <= u is transformed to u <= x
              *                                    and l <= x is transformed to x <= l
              */
-            if( SCIPvarGetType(consvars[v]) == SCIP_VARTYPE_BINARY
-             || SCIPvarGetType(consvars[v]) == SCIP_VARTYPE_INTEGER
-             || SCIPvarGetType(consvars[v]) == SCIP_VARTYPE_IMPLINT )
+            if( SCIPvarIsIntegral(consvars[v]) )
             {
                if( consboundtypes[v] == SCIP_BOUNDTYPE_UPPER )
                {
@@ -4035,6 +3965,7 @@ SCIP_RETCODE fixBounds(
    SCIP_LP*              lp,                 /**< current LP */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidates */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table */
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_NODE*            node,               /**< node corresponding to the fixed part */
@@ -4044,7 +3975,6 @@ SCIP_RETCODE fixBounds(
 {
    SCIP_REOPTTREE* reopttree;
    SCIP_REOPTNODE* reoptnode;
-   int v;
 
    assert(reopt != NULL);
    assert(set != NULL);
@@ -4071,7 +4001,7 @@ SCIP_RETCODE fixBounds(
    /* ensure that the arrays to store the bound changes are large enough */
    SCIP_CALL( reoptnodeCheckMemory(reoptnode, set, blkmem, reoptnode->nvars + reoptnode->dualredscur->nvars, 0, 0) );
 
-   for( v = 0; v < reoptnode->dualredscur->nvars; v++ )
+   for( int v = 0; v < reoptnode->dualredscur->nvars; ++v )
    {
       SCIP_VAR* var;
       SCIP_Real val;
@@ -4082,7 +4012,7 @@ SCIP_RETCODE fixBounds(
       val = reoptnode->dualredscur->vals[v];
       boundtype = reoptnode->dualredscur->boundtypes[v];
 
-      SCIP_CALL(SCIPvarGetProbvarBound(&var, &val, &boundtype));
+      SCIP_CALL( SCIPvarGetProbvarBound(&var, &val, &boundtype) );
       assert(SCIPvarIsTransformedOrigvar(var));
 
       bndchgd = FALSE;
@@ -4092,7 +4022,7 @@ SCIP_RETCODE fixBounds(
       {
          SCIPvarAdjustLb(var, set, &val);
          SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-               tree, reopt, lp, branchcand, eventqueue, cliquetable, var, val, SCIP_BOUNDTYPE_LOWER, FALSE) );
+               tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, val, SCIP_BOUNDTYPE_LOWER, FALSE) );
 
          bndchgd = TRUE;
       }
@@ -4101,7 +4031,7 @@ SCIP_RETCODE fixBounds(
       {
          SCIPvarAdjustUb(var, set, &val);
          SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-               tree, reopt, lp, branchcand, eventqueue, cliquetable, var, val, SCIP_BOUNDTYPE_UPPER, FALSE) );
+               tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, val, SCIP_BOUNDTYPE_UPPER, FALSE) );
 
          bndchgd = TRUE;
       }
@@ -4157,6 +4087,7 @@ SCIP_RETCODE fixInterdiction(
    SCIP_LP*              lp,                 /**< current LP */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidates */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table */
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_NODE*            node,               /**< child node */
@@ -4173,7 +4104,6 @@ SCIP_RETCODE fixInterdiction(
    SCIP_Real val;
    SCIP_BOUNDTYPE boundtype;
    int nbndchgs;
-   int v;
 
    assert(reopt != NULL);
    assert(set != NULL);
@@ -4211,22 +4141,22 @@ SCIP_RETCODE fixInterdiction(
    nbndchgs = MIN(negbndchg, nvars);
 
    /* change the first nbndchg-1 bounds as stored in dualredscur and negate the negbndchg-th bound */
-   for( v = 0; v < nbndchgs; v++ )
+   for( int v = 0; v < nbndchgs; ++v )
    {
       var = vars[perm[v]];
       val = vals[perm[v]];
       boundtype = boundtypes[perm[v]];
 
-      SCIP_CALL(SCIPvarGetProbvarBound(&var, &val, &boundtype));
+      SCIP_CALL( SCIPvarGetProbvarBound(&var, &val, &boundtype) );
       assert(SCIPvarIsTransformedOrigvar(var));
 
       /* negate the last bound change */
       if( v == nbndchgs-1 )
       {
          boundtype = (SCIP_BOUNDTYPE)(SCIP_BOUNDTYPE_UPPER - boundtype); /*lint !e656*/
-         if( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS && boundtype == SCIP_BOUNDTYPE_UPPER )
+         if( SCIPvarIsIntegral(var) && boundtype == SCIP_BOUNDTYPE_UPPER )
             val = val - 1.0;
-         else if( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS && boundtype == SCIP_BOUNDTYPE_LOWER )
+         else if( SCIPvarIsIntegral(var) && boundtype == SCIP_BOUNDTYPE_LOWER )
             val = val + 1.0;
       }
 
@@ -4235,14 +4165,14 @@ SCIP_RETCODE fixInterdiction(
       {
          SCIPvarAdjustLb(var, set, &val);
          SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-               tree, reopt, lp, branchcand, eventqueue, cliquetable, var, val, SCIP_BOUNDTYPE_LOWER, FALSE) );
+               tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, val, SCIP_BOUNDTYPE_LOWER, FALSE) );
       }
       else if( boundtype == SCIP_BOUNDTYPE_UPPER && SCIPsetIsLT(set, val, SCIPvarGetUbLocal(var))
          && SCIPsetIsFeasGE(set, val, SCIPvarGetLbLocal(var)) )
       {
          SCIPvarAdjustUb(var, set, &val);
          SCIP_CALL( SCIPnodeAddBoundchg(node, blkmem, set, stat, transprob, origprob,
-               tree, reopt, lp, branchcand, eventqueue, cliquetable, var, val, SCIP_BOUNDTYPE_UPPER, FALSE) );
+               tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, var, val, SCIP_BOUNDTYPE_UPPER, FALSE) );
       }
       else if( boundtype != SCIP_BOUNDTYPE_LOWER && boundtype != SCIP_BOUNDTYPE_UPPER )
       {
@@ -4269,7 +4199,6 @@ SCIP_RETCODE addLocalConss(
    unsigned int          id                  /**< id of stored node */
    )
 {
-   int c;
    char name[SCIP_MAXSTRLEN];
 
    assert(scip != NULL);
@@ -4287,7 +4216,7 @@ SCIP_RETCODE addLocalConss(
    SCIPsetDebugMsg(set, " -> add %d constraint(s) to node #%lld:\n", reopt->reopttree->reoptnodes[id]->nconss,
       SCIPnodeGetNumber(node));
 
-   for( c = 0; c < reopt->reopttree->reoptnodes[id]->nconss; c++ )
+   for( int c = 0; c < reopt->reopttree->reoptnodes[id]->nconss; ++c )
    {
       SCIP_CONS* cons;
       SCIP_REOPTCONSDATA* reoptconsdata;
@@ -4388,14 +4317,13 @@ SCIP_RETCODE dryBranch(
 
    /* iterate over all child nodes and check each bound changes
     * for redundancy and conflict */
-   for( c = 0; c < reoptnode->nchilds; c++ )
+   for( c = 0; c < reoptnode->nchilds; ++c )
    {
       SCIP_REOPTNODE* child;
       SCIP_Bool cutoff;
       SCIP_Bool redundant;
       int* redundantvars;
       int nredundantvars;
-      int v;
       unsigned int childid;
 
       cutoff = FALSE;
@@ -4414,7 +4342,7 @@ SCIP_RETCODE dryBranch(
          /* allocate buffer memory to store the redundant variables */
          SCIP_CALL( SCIPsetAllocBufferArray(set, &redundantvars, child->nvars) );
 
-         for( v = 0; v < child->nvars && !cutoff; v++ )
+         for( int v = 0; v < child->nvars && !cutoff; ++v )
          {
             SCIP_VAR* transvar;
             SCIP_Real transval;
@@ -4455,7 +4383,7 @@ SCIP_RETCODE dryBranch(
 
          if( !cutoff && nredundantvars > 0 )
          {
-            for( v = 0; v < nredundantvars; v++ )
+            for( int v = 0; v < nredundantvars; ++v )
             {
                /* replace the redundant variable by the last stored variable */
                child->vars[redundantvars[v]] = child->vars[child->nvars-1];
@@ -4496,7 +4424,7 @@ SCIP_RETCODE dryBranch(
 
       /* find the position in the childid array */
       c = 0;
-      while( reoptnode->childids[c] != cutoffchilds[ncutoffchilds-1] && c < reoptnode->nchilds )
+      while( c < reoptnode->nchilds && reoptnode->childids[c] != cutoffchilds[ncutoffchilds-1] )
          ++c;
       assert(reoptnode->childids[c] == cutoffchilds[ncutoffchilds-1]);
 
@@ -4513,7 +4441,7 @@ SCIP_RETCODE dryBranch(
    {
       /* find the position in the childid array */
       c = 0;
-      while( reoptnode->childids[c] != redchilds[nredchilds-1] && c < reoptnode->nchilds )
+      while( c < reoptnode->nchilds && reoptnode->childids[c] != redchilds[nredchilds-1] )
          ++c;
       assert(reoptnode->childids[c] == redchilds[nredchilds-1]);
 
@@ -4532,7 +4460,6 @@ SCIP_RETCODE dryBranch(
       }
       else
       {
-         int cc;
          int ncc;
 
          /* replace the ID at position c by the last ID */
@@ -4545,7 +4472,7 @@ SCIP_RETCODE dryBranch(
          SCIP_CALL( reoptnodeCheckMemory(reopt->reopttree->reoptnodes[id], set, blkmem, 0, reoptnode->nchilds+ncc, 0) );
 
          /* add all IDs of child nodes to the current node */
-         for( cc = 0; cc < ncc; cc++ )
+         for( int cc = 0; cc < ncc; ++cc )
          {
             reoptnode->childids[reoptnode->nchilds] = reopt->reopttree->reoptnodes[redchilds[nredchilds-1]]->childids[cc];
             ++reoptnode->nchilds;
@@ -4578,12 +4505,11 @@ int reopttreeGetNNodes(
    )
 {
    int nnodes = 0;
-   int i;
 
    assert(reopttree != NULL);
    assert(id < reopttree->reoptnodessize);
 
-   for( i = 0; i < reopttree->reoptnodes[id]->nchilds; i++ )
+   for( int i = 0; i < reopttree->reoptnodes[id]->nchilds; ++i )
       nnodes += reopttreeGetNNodes(reopttree, reopttree->reoptnodes[id]->childids[i]);
 
    return nnodes + 1;
@@ -4596,7 +4522,6 @@ int reoptGetNLeaves(
    unsigned int          id                  /**< id of stored node */
    )
 {
-   int i;
    int nleaves = 0;
 
    assert(reopt != NULL);
@@ -4604,7 +4529,7 @@ int reoptGetNLeaves(
    assert(reopt->reopttree->reoptnodes[id] != NULL);
 
    /* iterate over all child nods and check whether they are leaves or not */
-   for( i = 0; i < reopt->reopttree->reoptnodes[id]->nchilds; i++ )
+   for( int i = 0; i < reopt->reopttree->reoptnodes[id]->nchilds; ++i )
    {
       unsigned int childid;
 
@@ -4630,16 +4555,13 @@ SCIP_RETCODE reoptGetLeaves(
    int*                  nleaves             /**< pointer to store the number of leave nodes */
    )
 {
-   int i;
-   int l;
-
    assert(reopt != NULL);
    assert(leavessize > 0 && leaves != NULL);
    assert((*nleaves) >= 0);
    assert(id < reopt->reopttree->reoptnodessize);
    assert(reopt->reopttree->reoptnodes[id] != NULL);
 
-   for( i = 0, l = 0; i < reopt->reopttree->reoptnodes[id]->nchilds; i++ )
+   for( int i = 0, l = 0; i < reopt->reopttree->reoptnodes[id]->nchilds; ++i )
    {
       unsigned int childid;
 
@@ -4734,7 +4656,6 @@ SCIP_RETCODE reoptSaveNewObj(
    )
 {
    int probidx;
-   int v;
 
    assert(reopt != NULL);
    assert(set != NULL);
@@ -4748,11 +4669,10 @@ SCIP_RETCODE reoptSaveNewObj(
    /* get memory and check whether we have to resize all previous objectives */
    if( reopt->nobjvars < norigvars )
    {
-      int i;
-      for( i = 0; i < reopt->run-1; i++ )
+      for( int i = 0; i < reopt->run-1; ++i )
       {
          SCIP_ALLOC( BMSreallocMemoryArray(&reopt->objs[i], norigvars) ); /*lint !e866*/
-         for( v = reopt->nobjvars-1; v < norigvars; v++ )
+         for( int v = reopt->nobjvars-1; v < norigvars; ++v )
             reopt->objs[i][v] = 0.0;
       }
       reopt->nobjvars = norigvars;
@@ -4760,7 +4680,7 @@ SCIP_RETCODE reoptSaveNewObj(
    SCIP_ALLOC( BMSallocClearMemoryArray(&reopt->objs[reopt->run-1], reopt->nobjvars) ); /*lint !e866*/
 
    /* save coefficients */
-   for( v = 0; v < norigvars; v++ )
+   for( int v = 0; v < norigvars; ++v )
    {
       assert(SCIPvarIsOriginal(origvars[v]));
 
@@ -4771,13 +4691,11 @@ SCIP_RETCODE reoptSaveNewObj(
        */
       if( probidx >= reopt->nobjvars )
       {
-         int i;
-         int j;
          int newsize = SCIPsetCalcMemGrowSize(set, probidx+1);
-         for( i = 0; i < reopt->run; i++ )
+         for( int i = 0; i < reopt->run; ++i )
          {
             SCIP_ALLOC( BMSreallocMemoryArray(&reopt->objs[i], newsize) ); /*lint !e866*/
-            for( j = reopt->nobjvars; j < newsize; j++ )
+            for( int j = reopt->nobjvars; j < newsize; ++j )
                reopt->objs[i][j] = 0.0;
          }
          reopt->nobjvars = newsize;
@@ -4827,7 +4745,6 @@ SCIP_RETCODE getInferenceOrder(
    )
 {
    SCIP_Real* infscore;
-   int v;
 
    assert(set != NULL);
    assert(perm != NULL);
@@ -4839,7 +4756,7 @@ SCIP_RETCODE getInferenceOrder(
    /* allocate buffer for the scores */
    SCIP_CALL( SCIPsetAllocBufferArray(set, &infscore, nvars) );
 
-   for( v = 0; v < nvars; v++ )
+   for( int v = 0; v < nvars; ++v )
    {
       if( boundtypes[v] == SCIP_BOUNDTYPE_UPPER )
       {
@@ -4878,7 +4795,6 @@ SCIP_RETCODE separateSolution(
    SCIP_Real* vals;
    int nintvars;
    int nbinvars;
-   int v;
    int w;
 
    assert(reopt != NULL);
@@ -4896,20 +4812,21 @@ SCIP_RETCODE separateSolution(
 
    nbinvars = 0;
    nintvars = 0;
+   w = 0;
 
    /* get the solution values of the variables */
-   for( v = 0, w = 0; v < nvars; v++ )
+   for( int v = 0; v < nvars; ++v )
    {
       assert(SCIPvarIsOriginal(vars[v]));
       assert(nbinvars + nintvars == w);
 
-      /* we do not want to create cuts for continous variables */
-      if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_CONTINUOUS )
+      /* we do not want to create cuts for continuous variables */
+      if( !SCIPvarIsIntegral(vars[v]) )
          continue;
 
-      if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_BINARY )
+      if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(vars[v]) )
          ++nbinvars;
-      if( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_INTEGER || SCIPvarGetType(vars[v]) == SCIP_VARTYPE_IMPLINT )
+      else
          ++nintvars;
 
       origvars[v] = vars[v];
@@ -5095,7 +5012,6 @@ SCIP_RETCODE SCIPreoptCreate(
    )
 {
    SCIP_EVENTHDLR* eventhdlr;
-   int i;
 
    assert(reopt != NULL);
 
@@ -5136,7 +5052,7 @@ SCIP_RETCODE SCIPreoptCreate(
    SCIP_ALLOC( BMSallocBlockMemoryArray(blkmem, &(*reopt)->prevbestsols, (*reopt)->runsize) );
    SCIP_ALLOC( BMSallocMemoryArray(&(*reopt)->objs, (*reopt)->runsize) );
 
-   for( i = 0; i < (*reopt)->runsize; i++ )
+   for( int i = 0; i < (*reopt)->runsize; ++i )
    {
       (*reopt)->objs[i] = NULL;
       (*reopt)->prevbestsols[i] = NULL;
@@ -5155,7 +5071,7 @@ SCIP_RETCODE SCIPreoptCreate(
    SCIP_CALL( createReopttree((*reopt)->reopttree, set, blkmem) );
 
    /* create a random number generator */
-   SCIP_CALL( SCIPrandomCreate(&(*reopt)->randnumgen, blkmem, (unsigned int)SCIPsetInitializeRandomSeed(set, DEFAULT_RANDSEED)) );
+   SCIP_CALL( SCIPrandomCreate(&(*reopt)->randnumgen, blkmem, SCIPsetInitializeRandomSeed(set, DEFAULT_RANDSEED)) );
 
    /* create event handler for node events */
    eventhdlr = NULL;
@@ -5179,8 +5095,7 @@ SCIP_RETCODE SCIPreoptReleaseData(
    /* release all added constraints and free the data */
    if( reopt->addedconss != NULL )
    {
-      int c;
-      for( c = 0; c < reopt->naddedconss; c++)
+      for( int c = 0; c < reopt->naddedconss; ++c )
       {
          assert(reopt->addedconss[c] != NULL);
 
@@ -5217,16 +5132,26 @@ SCIP_RETCODE SCIPreoptFree(
    /* free reopttree */
    SCIP_CALL( freeReoptTree((*reopt)->reopttree, set, blkmem) );
 
-   /* free solutions */
+   /* free solutions and variable histories */
    if( set->stage >= SCIP_STAGE_PROBLEM )
    {
-      int p;
-      for( p = (*reopt)->run-1; p >= 0; p-- )
+      for( int p = (*reopt)->run-1; p >= 0; --p )
       {
          if( (*reopt)->soltree->sols[p] != NULL )
          {
             BMSfreeBlockMemoryArray(blkmem, &(*reopt)->soltree->sols[p], (*reopt)->soltree->solssize[p]); /*lint !e866*/
             (*reopt)->soltree->sols[p] = NULL;
+         }
+
+         if( set->reopt_storevarhistory && (*reopt)->varhistory[p] != NULL )
+         {
+            for( int v = SCIPgetNOrigVars(set->scip)-1; v >= 0; --v )
+            {
+               SCIPhistoryFree(&(*reopt)->varhistory[p][v], blkmem);
+            }
+
+            BMSfreeBlockMemoryArray(blkmem, &(*reopt)->varhistory[p], SCIPgetNOrigVars(set->scip));
+            (*reopt)->varhistory[p] = NULL;
          }
 
          /* we have to free all optimal solution separatly, because those solutions are not stored in the
@@ -5263,10 +5188,8 @@ SCIP_RETCODE SCIPreoptFree(
 
    if( (*reopt)->glbconss != NULL && (*reopt)->allocmemglbconss > 0 )
    {
-      int c;
-
       /* free all constraint */
-      for( c = 0; c < (*reopt)->allocmemglbconss; c++ )
+      for( int c = 0; c < (*reopt)->allocmemglbconss; ++c )
       {
          if( (*reopt)->glbconss[c] != NULL )
          {
@@ -5404,7 +5327,6 @@ SCIP_RETCODE SCIPreoptAddOptSol(
    int                   nvars               /**< number of original problem variables */
    )
 {
-   /* cppcheck-suppress unassignedVariable */
    SCIP_SOL* solcopy;
 
    assert(reopt != NULL);
@@ -5526,11 +5448,10 @@ int SCIPreoptGetNSols(
    )
 {
    int nsols = 0;
-   int r;
 
    assert(reopt != NULL);
 
-   for( r = 0; r < reopt->run; r++)
+   for( int r = 0; r < reopt->run; ++r )
       nsols += reopt->soltree->nsols[r];
 
    return nsols;
@@ -5545,8 +5466,6 @@ SCIP_RETCODE SCIPreoptGetSolsRun(
    int*                  nsols               /**< pointer to store the number of added solutions */
    )
 {
-   int s;
-
    assert(reopt != NULL);
    assert(run > 0 && run <= reopt->run);
    assert(sols != NULL);
@@ -5555,7 +5474,7 @@ SCIP_RETCODE SCIPreoptGetSolsRun(
    assert(nsols != NULL);
    *nsols = 0;
 
-   for( s = 0; s < reopt->soltree->nsols[run-1]; s++ )
+   for( int s = 0; s < reopt->soltree->nsols[run-1]; ++s )
    {
       if( !reopt->soltree->sols[run-1][s]->updated )
          ++(*nsols);
@@ -5565,7 +5484,7 @@ SCIP_RETCODE SCIPreoptGetSolsRun(
       return SCIP_OKAY;
 
    (*nsols) = 0;
-   for( s = 0; s < reopt->soltree->nsols[run-1]; s++ )
+   for( int s = 0; s < reopt->soltree->nsols[run-1]; ++s )
    {
       if( !reopt->soltree->sols[run-1][s]->updated )
       {
@@ -5774,14 +5693,12 @@ SCIP_RETCODE SCIPreoptReset(
    BMS_BLKMEM*           blkmem              /**< block memory */
    )
 {
-   int c;
-
    assert(reopt != NULL);
    assert(set != NULL);
    assert(blkmem != NULL);
 
    /* clean addedconss array */
-   for( c = 0; c < reopt->naddedconss; c++)
+   for( int c = 0; c < reopt->naddedconss; ++c )
    {
       SCIP_CONS* cons;
 
@@ -5938,8 +5855,6 @@ void SCIPreoptnodeGetConss(
    int*                  nvars               /**< pointer to store the number of variables */
    )
 {
-   int c;
-
    assert(reoptnode != NULL);
    assert(vars != NULL);
    assert(bounds != NULL);
@@ -5952,7 +5867,7 @@ void SCIPreoptnodeGetConss(
    if( mem < *nconss )
       return;
 
-   for( c = 0; c < *nconss; c++ )
+   for( int c = 0; c < *nconss; ++c )
    {
       assert(vars[c] != NULL);
       assert(bounds[c] != NULL);
@@ -5984,7 +5899,6 @@ int SCIPreoptGetNLeaves(
 {
    int nleaves = 0;
    unsigned int id;
-   int i;
 
    assert(reopt != NULL);
 
@@ -5995,7 +5909,7 @@ int SCIPreoptGetNLeaves(
    if( node != NULL && SCIPnodeGetDepth(node) > 0 && id == 0 )
       return nleaves;
 
-   for( i = 0; i < reopt->reopttree->reoptnodes[id]->nchilds; i++ )
+   for( int i = 0; i < reopt->reopttree->reoptnodes[id]->nchilds; ++i )
    {
       unsigned int childid;
 
@@ -6355,7 +6269,7 @@ SCIP_RETCODE SCIPreoptAddDualBndchg(
       reopt->currentnode = SCIPnodeGetNumber(node);
 
       /* transform into the original space and then save the bound change */
-      SCIP_CALL(SCIPvarGetOrigvarSum(&var, &scalar, &constant));
+      SCIP_CALL( SCIPvarGetOrigvarSum(&var, &scalar, &constant) );
       newval = (newval - constant) / scalar;
       oldval = (oldval - constant) / scalar;
 
@@ -6436,9 +6350,11 @@ SCIP_RETCODE SCIPreoptGetChildIDs(
    if( node == NULL )
       id = 0;
    else
+   {
       id = SCIPnodeGetReoptID(node);
+      assert(id >= 1 || SCIPnodeGetDepth(node) == 0);
+   }
 
-   assert(id >= 1 || SCIPnodeGetDepth(node) == 0);
    assert(id < reopt->reopttree->reoptnodessize);
    assert(reopt->reopttree->reoptnodes[id] != NULL);
 
@@ -6452,14 +6368,12 @@ SCIP_RETCODE SCIPreoptGetChildIDs(
    /* return the list of child nodes if some exists; otherwise return NULL */
    if( reopt->reopttree->reoptnodes[id]->childids != NULL && reopt->reopttree->reoptnodes[id]->nchilds > 0 )
    {
-      int c;
-
       (*nchilds) = reopt->reopttree->reoptnodes[id]->nchilds;
 
       if( childssize < *nchilds )
          return SCIP_OKAY;
 
-      for( c = 0; c < *nchilds; c++ )
+      for( int c = 0; c < *nchilds; ++c )
          childs[c] = reopt->reopttree->reoptnodes[id]->childids[c];
    }
 
@@ -6476,7 +6390,6 @@ SCIP_RETCODE SCIPreoptGetLeaves(
    )
 {
    unsigned int id;
-   int i;
 
    assert(reopt != NULL);
    assert(leavessize > 0 && leaves != NULL);
@@ -6498,11 +6411,11 @@ SCIP_RETCODE SCIPreoptGetLeaves(
    assert(id < reopt->reopttree->reoptnodessize);
    assert(reopt->reopttree->reoptnodes[id] != NULL);
 
-   for( i = 0; i < leavessize; i++ )
+   for( int i = 0; i < leavessize; ++i )
       leaves[i] = 0;
 
    /* we traverse through all child nodes of the given node an collect all leave nodes of the subtrees induced by them */
-   for( i = 0; i < reopt->reopttree->reoptnodes[id]->nchilds; i++ )
+   for( int i = 0; i < reopt->reopttree->reoptnodes[id]->nchilds; ++i )
    {
       unsigned int childid;
 
@@ -6544,8 +6457,6 @@ SCIP_RETCODE SCIPreoptSaveOpenNodes(
    int                   nsiblings           /**< number of open leave nodes */
    )
 {
-   int n;
-
    assert(reopt != NULL);
    assert(set != NULL);
    assert(blkmem != NULL);
@@ -6559,21 +6470,21 @@ SCIP_RETCODE SCIPreoptSaveOpenNodes(
    SCIPsetDebugMsg(set, "save unprocessed nodes (%d leaves, %d children, %d siblings)\n", nleaves, nchilds, nsiblings);
 
    /* save open leaves */
-   for( n = 0; n < nleaves; n++ )
+   for( int n = 0; n < nleaves; ++n )
    {
       SCIP_CALL( addNode(reopt, set, lp, blkmem, leaves[n], SCIP_REOPTTYPE_PRUNED, FALSE, FALSE,
             SCIPnodeGetLowerbound(leaves[n])) );
    }
 
    /* save open children */
-   for( n = 0; n < nchilds; n++ )
+   for( int n = 0; n < nchilds; ++n )
    {
       SCIP_CALL( addNode(reopt, set, lp, blkmem, childs[n], SCIP_REOPTTYPE_PRUNED, FALSE, FALSE,
             SCIPnodeGetLowerbound(childs[n])) );
    }
 
    /* save open siblings */
-   for( n = 0; n < nsiblings; n++ )
+   for( int n = 0; n < nsiblings; ++n )
    {
       SCIP_CALL( addNode(reopt, set, lp, blkmem, siblings[n], SCIP_REOPTTYPE_PRUNED, FALSE, FALSE,
             SCIPnodeGetLowerbound(siblings[n])) );
@@ -6597,9 +6508,6 @@ SCIP_RETCODE SCIPreoptMergeVarHistory(
    SCIP_Real bestsim;
    int bestrun;
    int idx;
-   int d;
-   int r;
-   int v;
 
    assert(reopt != NULL);
    assert(stat != NULL);
@@ -6614,7 +6522,7 @@ SCIP_RETCODE SCIPreoptMergeVarHistory(
    bestsim = reopt->simtolastobj;
 
    /* find the run with the most similar objective */
-   for( r = reopt->run-3; r >= 0 && reopt->objhaschanged && set->reopt_usepscost; r-- )
+   for( int r = reopt->run-3; r >= 0 && reopt->objhaschanged && set->reopt_usepscost; --r )
    {
       SCIP_Real sim;
       sim = reoptSimilarity(reopt, set, r, reopt->run-1, vars, nvars);
@@ -6631,7 +6539,7 @@ SCIP_RETCODE SCIPreoptMergeVarHistory(
    SCIPverbMessage(set->scip, SCIP_VERBLEVEL_NORMAL, NULL, "run %d has best similarity=%g\n", bestrun, bestsim);
 
    /* iterate through all variables and scale the histories */
-   for( v = 0; v < nvars; v++ )
+   for( int v = 0; v < nvars; ++v )
    {
       assert(SCIPvarIsOriginal(vars[v]));
 
@@ -6646,7 +6554,7 @@ SCIP_RETCODE SCIPreoptMergeVarHistory(
       assert(0 <= idx && idx <= nvars);
 
       /* set the updated history for both directions */
-      for( d = 0; d <= 1; d++ )
+      for( int d = 0; d <= 1; ++d )
       {
          if( set->reopt_usepscost && !SCIPsetIsZero(set, reopt->varhistory[bestrun][idx]->pscostcount[d])
             && SCIPsetIsGT(set, bestsim, 0.985) ) /* 0.985 is a magic number determined in some experiments */
@@ -6687,8 +6595,6 @@ SCIP_RETCODE SCIPreoptUpdateVarHistory(
    int                   nvars               /**< number of original variables */
    )
 {
-   int v;
-
    assert(reopt != NULL);
    assert(stat != NULL);
    assert(blkmem != NULL);
@@ -6704,14 +6610,14 @@ SCIP_RETCODE SCIPreoptUpdateVarHistory(
       /* allocate memory */
       SCIP_ALLOC( BMSallocBlockMemoryArray(blkmem, &reopt->varhistory[reopt->run-1], nvars) );
 
-      for( v = 0; v < nvars; v++ )
+      for( int v = 0; v < nvars; ++v )
       {
          SCIP_CALL( SCIPhistoryCreate(&(reopt->varhistory[reopt->run-1][v]), blkmem) );
       }
    }
 
    /* update the history and scale them */
-   for( v = 0; v < nvars; v++ )
+   for( int v = 0; v < nvars; ++v )
    {
       SCIP_VAR* transvar;
       int idx;
@@ -6746,7 +6652,6 @@ SCIP_RETCODE SCIPreoptApplyCompression(
 {
    SCIP_REOPTTREE* reopttree;
    unsigned int id;
-   int r;
 
    assert(reopt != NULL);
    assert(set != NULL);
@@ -6768,7 +6673,7 @@ SCIP_RETCODE SCIPreoptApplyCompression(
    reopttree->reoptnodes[0]->reopttype = (unsigned int)SCIP_REOPTTYPE_TRANSIT;
 
    /* add all representatives */
-   for( r = 0; r < nrepresentatives; r++ )
+   for( int r = 0; r < nrepresentatives; ++r )
    {
       /* get an empty slot*/
       id = SCIPqueueRemoveUInt(reopttree->openids);
@@ -6785,11 +6690,9 @@ SCIP_RETCODE SCIPreoptApplyCompression(
        */
       if( representatives[r]->nvars > 0 )
       {
-         int v;
-
          assert(representatives[r]->nvars <= representatives[r]->varssize);
 
-         for( v = 0; v < representatives[r]->nvars; v++ )
+         for( int v = 0; v < representatives[r]->nvars; ++v )
          {
             SCIP_CALL( SCIPreoptnodeAddBndchg(reopttree->reoptnodes[id], set, blkmem, representatives[r]->vars[v],
                   representatives[r]->varbounds[v], representatives[r]->varboundtypes[v]) );
@@ -6798,11 +6701,9 @@ SCIP_RETCODE SCIPreoptApplyCompression(
 
       if( representatives[r]->nconss > 0 )
       {
-         int c;
-
          assert(representatives[r]->nconss <= representatives[r]->consssize);
 
-         for( c = 0; c < representatives[r]->nconss; c++ )
+         for( int c = 0; c < representatives[r]->nconss; ++c )
          {
             SCIP_CALL( SCIPreoptnodeAddCons(reopttree->reoptnodes[id], set, blkmem, representatives[r]->conss[c]->vars,
                   representatives[r]->conss[c]->vals, representatives[r]->conss[c]->boundtypes,
@@ -6848,8 +6749,6 @@ SCIP_RETCODE transformDualredsToLinear(
    SCIP_REOPTCONSDATA*   dualreds            /**< set of dual reductions */
    )
 {
-   int v;
-
    assert(reopt != NULL);
    assert(set != NULL);
    assert(blkmem != NULL);
@@ -6870,7 +6769,7 @@ SCIP_RETCODE transformDualredsToLinear(
    consdata->lhs = 1.0;
    consdata->rhs = SCIPsetInfinity(set);
 
-   for( v = 0; v < consdata->nvars; v++ )
+   for( int v = 0; v < consdata->nvars; ++v )
    {
       assert(consdata->vars[v] != NULL);
 
@@ -6910,8 +6809,6 @@ SCIP_RETCODE transformDualredsToBounddisjunction(
    SCIP_REOPTCONSDATA*   dualreds            /**< set of dual reductions */
    )
 {
-   int v;
-
    assert(reopt != NULL);
    assert(set != NULL);
    assert(blkmem != NULL);
@@ -6932,7 +6829,7 @@ SCIP_RETCODE transformDualredsToBounddisjunction(
    consdata->lhs = SCIP_UNKNOWN;
    consdata->rhs = SCIP_UNKNOWN;
 
-   for( v = 0; v < consdata->nvars; v++ )
+   for( int v = 0; v < consdata->nvars; ++v )
    {
       SCIP_Real glbbd;
 
@@ -6980,7 +6877,6 @@ SCIP_RETCODE SCIPreoptSplitRoot(
    unsigned int id;
    int nbndchgs;
    int nchilds;
-   int nvars = 0;
    int v;
 
    assert(reopt != NULL);
@@ -7039,7 +6935,7 @@ SCIP_RETCODE SCIPreoptSplitRoot(
    }
 
    /* copy bounds */
-   for( v = 0; v < nbndchgs; v++ )
+   for( v = 0; v < nbndchgs; ++v )
    {
       reoptnodes[id]->vars[v] = reoptnodes[0]->dualredscur->vars[v];
       reoptnodes[id]->varbounds[v] = reoptnodes[0]->dualredscur->vals[v];
@@ -7064,8 +6960,10 @@ SCIP_RETCODE SCIPreoptSplitRoot(
    if( set->reopt_usesplitcons )
    {
       int nbinvars = 0;
+#ifndef NDEBUG
       int nintvars = 0;
       int ncontvars = 0;
+#endif
 
       assert(*ncreatedchilds == 1);
 
@@ -7091,23 +6989,17 @@ SCIP_RETCODE SCIPreoptSplitRoot(
       consdata = reoptnodes[id]->conss[0];
 
       /* count number of binary, integer, and continuous varibales */
-      for( v = 0; v < nbndchgs; v++ )
+      for( v = 0; v < nbndchgs; ++v )
       {
-         switch( SCIPvarGetType(reoptnodes[0]->dualredscur->vars[v]) ) {
-         case SCIP_VARTYPE_BINARY:
+         if( SCIPvarGetType(reoptnodes[0]->dualredscur->vars[v]) == SCIP_VARTYPE_BINARY
+            && !SCIPvarIsImpliedIntegral(reoptnodes[0]->dualredscur->vars[v]) )
             ++nbinvars;
-            break;
-         case SCIP_VARTYPE_INTEGER:
-         case SCIP_VARTYPE_IMPLINT:
+#ifndef NDEBUG
+         else if( SCIPvarIsIntegral(reoptnodes[0]->dualredscur->vars[v]) )
             ++nintvars;
-            break;
-         case SCIP_VARTYPE_CONTINUOUS:
+         else
             ++ncontvars;
-            break;
-         default:
-            SCIPerrorMessage("Cannot handle vartype %d\n", SCIPvarGetType(reoptnodes[0]->dualredscur->vars[v]));
-            return SCIP_INVALIDDATA;
-         }
+#endif
       }
 
       /* we create a linear constraint, since all variables are binary */
@@ -7131,7 +7023,7 @@ SCIP_RETCODE SCIPreoptSplitRoot(
    }
    else
    {
-      int c;
+      int nvars;
 
       assert(*ncreatedchilds == 1);
       assert(perm != NULL);
@@ -7164,7 +7056,7 @@ SCIP_RETCODE SCIPreoptSplitRoot(
       }
 
       /* create nvars nodes in the fashion of interdiction branching */
-      for( c = 0; c < nvars; c++ )
+      for( int c = 0; c < nvars; ++c )
       {
          /* ensure that two free slots are available  */
          SCIP_CALL( reopttreeCheckMemory(reopttree, set, blkmem) );
@@ -7193,7 +7085,7 @@ SCIP_RETCODE SCIPreoptSplitRoot(
          if( set->reopt_varorderinterdiction == 'd' )
          {
             /* copy first c bound changes */
-            for( v = 0; v < c; v++ )
+            for( v = 0; v < c; ++v )
             {
                reoptnodes[id]->vars[v] = vars[v];
                reoptnodes[id]->varbounds[v] = bounds[v];
@@ -7203,7 +7095,7 @@ SCIP_RETCODE SCIPreoptSplitRoot(
          else
          {
             /* copy first c bound changes */
-            for( v = 0; v < c; v++ )
+            for( v = 0; v < c; ++v )
             {
                reoptnodes[id]->vars[v] = vars[perm[v]];
                reoptnodes[id]->varbounds[v] = bounds[perm[v]];
@@ -7216,7 +7108,7 @@ SCIP_RETCODE SCIPreoptSplitRoot(
          assert(v == c);
          reoptnodes[id]->vars[c] = vars[perm[c]];
          reoptnodes[id]->varbounds[c] = bounds[perm[c]];
-         if( SCIPvarGetType(vars[perm[c]]) != SCIP_VARTYPE_CONTINUOUS )
+         if( SCIPvarIsIntegral(vars[perm[c]]) )
          {
             if( boundtypes[perm[c]] == SCIP_BOUNDTYPE_LOWER )
                reoptnodes[id]->varbounds[c] -= 1.0;
@@ -7309,7 +7201,7 @@ void SCIPreoptnodeGetPath(
       return;
 
    /* add all bound changes made by branching (including dual reductions) */
-   for( v = 0; v < *nbndchgs; v++ )
+   for( v = 0; v < *nbndchgs; ++v )
    {
       vars[v] = reoptnode->vars[v];
       vals[v] = reoptnode->varbounds[v];
@@ -7317,7 +7209,7 @@ void SCIPreoptnodeGetPath(
    }
 
    /* add all bound changes made applied after a dual reduction */
-   for( ; v < *nbndchgs + *nbndchgsafterdual; v++ )
+   for( ; v < *nbndchgs + *nbndchgsafterdual; ++v )
    {
       vars[v] = reoptnode->afterdualvars[v-(*nbndchgs)];
       vals[v] = reoptnode->afterdualvarbounds[v-(*nbndchgs)];
@@ -7369,6 +7261,7 @@ SCIP_RETCODE SCIPreoptApply(
    SCIP_LP*              lp,                 /**< current LP */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table */
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_REOPTNODE*       reoptnode,          /**< node of the reoptimization tree to reactivate */
@@ -7407,8 +7300,6 @@ SCIP_RETCODE SCIPreoptApply(
    if( reoptnode->reopttype == (unsigned int)SCIP_REOPTTYPE_STRBRANCHED
       || reoptnode->reopttype == (unsigned int)SCIP_REOPTTYPE_INFSUBTREE )
    {
-      int c;
-
       assert(reoptnode->dualreds);
 
       /* we want use a constraint to split the node into two disjoint node */
@@ -7434,7 +7325,7 @@ SCIP_RETCODE SCIPreoptApply(
             return SCIP_OKAY;
 
          /* generate the nodes */
-         for( c = 0; c < *ncreatedchilds; c++ )
+         for( int c = 0; c < *ncreatedchilds; ++c )
          {
             /* create the child node */
             SCIP_CALL( SCIPnodeCreateChild(&childnodes[c], blkmem, set, stat, tree, 1.0, estimate) );
@@ -7444,7 +7335,7 @@ SCIP_RETCODE SCIPreoptApply(
              * changes anyway.
              */
             SCIP_CALL( changeAncestorBranchings(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue,
-                  cliquetable, blkmem, childnodes[c], id, c == 1) );
+                  eventfilter, cliquetable, blkmem, childnodes[c], id, c == 1) );
 
             /* add all local constraints */
             SCIP_CALL( addLocalConss(scip, reopt, set, stat, blkmem, childnodes[c], id) );
@@ -7461,7 +7352,7 @@ SCIP_RETCODE SCIPreoptApply(
                /* add the constraint to the node */
                assert(reopt->reopttree->reoptnodes[id]->dualredscur != NULL);
                SCIP_CALL( addSplitcons(reopt, scip, set, stat, blkmem, transprob, origprob, tree, lp, branchcand,
-                     eventqueue, cliquetable, childnodes[c], id) );
+                     eventqueue, eventfilter, cliquetable, childnodes[c], id) );
 
                /* fixBounds() does the same, but in this case we go not into it */
                if( reoptnode->dualredscur->constype == REOPT_CONSTYPE_INFSUBTREE )
@@ -7492,8 +7383,8 @@ SCIP_RETCODE SCIPreoptApply(
 
                /* fix all bound changes based on dual information and convert them into branchings */
                assert(reopt->reopttree->reoptnodes[id]->dualredscur != NULL);
-               SCIP_CALL( fixBounds(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue, cliquetable,
-                     blkmem, childnodes[c], id, TRUE) );
+               SCIP_CALL( fixBounds(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue, eventfilter,
+                     cliquetable, blkmem, childnodes[c], id, TRUE) );
 
                /* set the unique id the id of the original node */
                SCIPnodeSetReoptID(childnodes[c], id);
@@ -7533,7 +7424,7 @@ SCIP_RETCODE SCIPreoptApply(
 
          /* create and fill permutation array */
          SCIP_CALL( SCIPsetAllocBufferArray(set, &perm, nvars) );
-         for( c = 0; c < nvars; c++ )
+         for( int c = 0; c < nvars; ++c )
             perm[c] = c;
 
          /* calculate the order of the variables */
@@ -7567,7 +7458,7 @@ SCIP_RETCODE SCIPreoptApply(
           * we need to do this in the reverse order because we want to transform the bound changes based on dual information
           * into branching decisions at nodes[0].
           */
-         for( c = nvars; c >= 0; c-- )
+         for( int c = nvars; c >= 0; --c )
          {
             /* create the child node */
             SCIP_CALL( SCIPnodeCreateChild(&childnodes[c], blkmem, set, stat, tree, 1.0, estimate) );
@@ -7578,14 +7469,14 @@ SCIP_RETCODE SCIPreoptApply(
 
             /* change all bounds */
             SCIP_CALL( changeAncestorBranchings(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue,
-                  cliquetable, blkmem, childnodes[c], id, FALSE) );
+                  eventfilter, cliquetable, blkmem, childnodes[c], id, FALSE) );
 
             /* reconstruct the original node and the pruned part, respectively */
             if( c == 0 )
             {
                /* fix bound changes based on dual information and convert all these bound changes to normal bound changes */
-               SCIP_CALL( fixBounds(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue, cliquetable,
-                     blkmem, childnodes[c], id, TRUE) );
+               SCIP_CALL( fixBounds(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue, eventfilter,
+                     cliquetable, blkmem, childnodes[c], id, TRUE) );
 
                /* set the reopttype of the node */
                SCIPnodeSetReopttype(childnodes[c], SCIP_REOPTTYPE_TRANSIT);
@@ -7596,8 +7487,8 @@ SCIP_RETCODE SCIPreoptApply(
             else
             {
                /* fix the first c bound changes and negate the (c+1)th */
-               SCIP_CALL( fixInterdiction(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue, cliquetable,
-                     blkmem, childnodes[c], id, perm, vars, bounds, boundtypes, nvars, c) );
+               SCIP_CALL( fixInterdiction(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue, eventfilter,
+                     cliquetable, blkmem, childnodes[c], id, perm, vars, bounds, boundtypes, nvars, c) );
             }
 
             /* add all local constraints */
@@ -7638,7 +7529,7 @@ SCIP_RETCODE SCIPreoptApply(
       /* change all bounds */
       assert(reoptnode->nafterdualvars == 0);
       SCIP_CALL( changeAncestorBranchings(reopt, set, stat, transprob, origprob, tree, lp, branchcand, eventqueue,
-            cliquetable, blkmem, childnodes[0], id, FALSE) );
+            eventfilter, cliquetable, blkmem, childnodes[0], id, FALSE) );
 
       /* add all local constraints */
       SCIP_CALL( addLocalConss(scip, reopt, set, stat, blkmem, childnodes[0], id) );
@@ -7681,7 +7572,6 @@ SCIP_RETCODE SCIPreoptApplyGlbConss(
    )
 {
    char name[SCIP_MAXSTRLEN];
-   int c;
 
    assert(scip != NULL);
    assert(reopt != NULL);
@@ -7692,13 +7582,12 @@ SCIP_RETCODE SCIPreoptApplyGlbConss(
    if( reopt->glbconss == NULL || reopt->nglbconss == 0 )
       return SCIP_OKAY;
 
-   for( c = reopt->nglbconss-1; c >= 0; c-- )
+   for( int c = reopt->nglbconss-1; c >= 0; --c )
    {
       SCIP_CONS* cons;
       SCIP_VAR** consvars;
       int nbinvars;
       int nintvars;
-      int v;
 
       assert(reopt->glbconss[c] != NULL);
       assert(reopt->glbconss[c]->nvars > 0);
@@ -7709,12 +7598,12 @@ SCIP_RETCODE SCIPreoptApplyGlbConss(
       nintvars = 0;
 
       /* check if we can use a logic-or or if we have to use a bounddisjuction constraint */
-      for( v = 0; v < reopt->glbconss[c]->nvars; v++ )
+      for( int v = 0; v < reopt->glbconss[c]->nvars; ++v )
       {
-         if( SCIPvarGetType(reopt->glbconss[c]->vars[v]) == SCIP_VARTYPE_BINARY )
+         if( SCIPvarGetType(reopt->glbconss[c]->vars[v]) == SCIP_VARTYPE_BINARY
+            && !SCIPvarIsImpliedIntegral(reopt->glbconss[c]->vars[v]) )
             ++nbinvars;
-         else if( SCIPvarGetType(reopt->glbconss[c]->vars[v]) == SCIP_VARTYPE_INTEGER
-               || SCIPvarGetType(reopt->glbconss[c]->vars[v]) == SCIP_VARTYPE_IMPLINT )
+         else if( SCIPvarIsIntegral(reopt->glbconss[c]->vars[v]) )
             ++nintvars;
          else
          {
@@ -7736,7 +7625,7 @@ SCIP_RETCODE SCIPreoptApplyGlbConss(
          /* allocate buffer */
          SCIP_CALL( SCIPallocBufferArray(scip, &consvars, reopt->glbconss[c]->nvars) );
 
-         for( v = 0; v < reopt->glbconss[c]->nvars; v++ )
+         for( int v = 0; v < reopt->glbconss[c]->nvars; ++v )
          {
             consvars[v] = reopt->glbconss[c]->vars[v];
             assert(SCIPvarIsOriginal(consvars[v]));
@@ -7814,7 +7703,6 @@ SCIP_RETCODE SCIPreoptApplyCuts(
    SCIP_Bool infeasible;
    unsigned int id;
    int ncuts;
-   int c;
 
    assert(reopt != NULL);
    assert(node != NULL);
@@ -7837,7 +7725,7 @@ SCIP_RETCODE SCIPreoptApplyCuts(
    assert(reoptnode != NULL);
 
    ncuts = 0;
-   for( c = reoptnode->nconss-1; c >= 0; c-- )
+   for( int c = reoptnode->nconss-1; c >= 0; --c )
    {
       SCIP_REOPTCONSDATA* cons;
 
@@ -7851,13 +7739,12 @@ SCIP_RETCODE SCIPreoptApplyCuts(
          SCIP_Real* vals;
          char cutname[SCIP_MAXSTRLEN];
          int ncols;
-         int v;
 
          SCIP_CALL( SCIPsetAllocBufferArray(set, &cols, cons->nvars) );
          SCIP_CALL( SCIPsetAllocBufferArray(set, &vals, cons->nvars) );
 
          ncols = 0;
-         for( v = 0; v < cons->nvars; v++ )
+         for( int v = 0; v < cons->nvars; ++v )
          {
             SCIP_VAR* transvar;
 
@@ -7917,8 +7804,7 @@ SCIP_RETCODE SCIPreoptApplyCuts(
       else
       {
 #ifndef NDEBUG
-         int i;
-         for( i = c-1; i >= 0; i-- )
+         for( int i = c-1; i >= 0; --i )
             assert(reoptnode->conss[i]->constype != REOPT_CONSTYPE_CUT);
 #endif
          break;
@@ -8100,6 +7986,7 @@ SCIP_RETCODE SCIPreoptnodeAddCons(
 
       SCIPsetDebugMsg(set, "-> constraint has size 1 -> save as normal bound change.\n");
 
+      assert(!SCIPvarIsImpliedIntegral(vars[0]));
       if( SCIPvarGetType(vars[0]) == SCIP_VARTYPE_BINARY )
       {
          SCIP_CALL( SCIPreoptnodeAddBndchg(reoptnode, set, blkmem, vars[0], 1-bounds[0],
@@ -8220,7 +8107,6 @@ SCIP_RETCODE SCIPreoptSaveGlobalBounds(
 {
    SCIP_VAR** vars;
    int nvars;
-   int i;
 
    assert(reopt != NULL);
    assert(transprob != NULL);
@@ -8234,8 +8120,11 @@ SCIP_RETCODE SCIPreoptSaveGlobalBounds(
    SCIP_CALL( SCIPhashmapCreate(&reopt->glblb, blkmem, nvars) );
 
    /* store the global bounds */
-   for( i = 0; i < nvars; i++ )
+   for( int i = 0; i < nvars; ++i )
    {
+      if( SCIPvarIsRelaxationOnly(vars[i]) )
+         continue;
+
       assert(!SCIPhashmapExists(reopt->glblb, (void*)vars[i]));
       assert(!SCIPhashmapExists(reopt->glbub, (void*)vars[i]));
 
@@ -8259,7 +8148,6 @@ SCIP_RETCODE SCIPreoptSaveActiveConss(
 {
    SCIP_CONS** conss;
    int nconss;
-   int i;
 
    assert(reopt != NULL);
    assert(transprob != NULL);
@@ -8268,8 +8156,8 @@ SCIP_RETCODE SCIPreoptSaveActiveConss(
    assert(reopt->nactiveconss == 0);
    assert(reopt->nmaxactiveconss == 0);
 
-   conss = transprob->conss;
-   nconss = transprob->nconss;
+   conss = SCIPprobGetConss(transprob);
+   nconss = SCIPprobGetNConss(transprob);
 
    SCIPsetDebugMsg(set, "save %d active conss\n", nconss);
 
@@ -8277,7 +8165,7 @@ SCIP_RETCODE SCIPreoptSaveActiveConss(
    SCIP_CALL( SCIPhashsetCreate(&reopt->activeconssset, blkmem, nconss) );
    SCIP_CALL( ensureActiveconssSize(reopt, set, blkmem, nconss) );
 
-   for( i = 0; i < nconss; i++ )
+   for( int i = 0; i < nconss; ++i )
    {
       assert(SCIPconsIsActive(conss[i]));
       assert(!SCIPhashsetExists(reopt->activeconssset, (void*)conss[i]));
@@ -8305,7 +8193,6 @@ SCIP_RETCODE SCIPreoptInstallBounds(
 {
    SCIP_VAR** vars;
    int nvars;
-   int i;
 
    assert(reopt != NULL);
    assert(transprob != NULL);
@@ -8316,10 +8203,13 @@ SCIP_RETCODE SCIPreoptInstallBounds(
    vars = SCIPprobGetVars(transprob);
 
    /* install global lower and upper bounds */
-   for( i = 0; i < nvars; i++ )
+   for( int i = 0; i < nvars; ++i )
    {
       SCIP_Real lb;
       SCIP_Real ub;
+
+      if( SCIPvarIsRelaxationOnly(vars[i]) )
+         continue;
 
       assert(SCIPhashmapExists(reopt->glblb, (void*)vars[i]));
       assert(SCIPhashmapExists(reopt->glbub, (void*)vars[i]));
@@ -8347,8 +8237,6 @@ SCIP_RETCODE SCIPreoptResetActiveConss(
    SCIP_STAT*            stat                /**< dynamic SCIP statistics */
    )
 {
-   int i;
-
    assert(reopt != NULL);
    assert(reopt->activeconss != NULL || reopt->nmaxactiveconss == 0);
    assert(reopt->activeconssset != NULL || reopt->nmaxactiveconss == 0);
@@ -8357,7 +8245,7 @@ SCIP_RETCODE SCIPreoptResetActiveConss(
    SCIPsetDebugMsg(set, "Reset %d active conss.\n", reopt->nactiveconss);
 
    /* loop over all storeed active constraints and reactivate deactivated constraints */
-   for( i = 0; i < reopt->nactiveconss; i++ )
+   for( int i = 0; i < reopt->nactiveconss; ++i )
    {
       SCIP_CONS* cons;
 

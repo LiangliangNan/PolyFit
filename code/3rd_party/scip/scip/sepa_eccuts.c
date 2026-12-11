@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -32,9 +32,6 @@
 /**@todo only add nonlinear row aggregations where at least ...% of the variables (bilinear terms?) are in edge concave
  * terms */
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-
-#include <assert.h>
-#include <string.h>
 
 #include "scip/scipdefplugins.h"
 #include "scip/sepa_eccuts.h"
@@ -1180,7 +1177,9 @@ SCIP_RETCODE storeAggrFromMIP(
    assert(backwardarcs != NULL);
    assert(quadvar2aggr != NULL);
    assert(nfoundsofar >= 0);
-   assert(SCIPgetStatus(subscip) < SCIP_STATUS_INFEASIBLE);
+   assert(SCIPgetStatus(subscip) != SCIP_STATUS_INFEASIBLE);
+   assert(SCIPgetStatus(subscip) != SCIP_STATUS_UNBOUNDED);
+   assert(SCIPgetStatus(subscip) != SCIP_STATUS_INFORUNBD);
    assert(SCIPgetNSols(subscip) > 0);
 
    sol = SCIPgetBestSol(subscip);
@@ -1280,7 +1279,7 @@ SCIP_RETCODE searchEcAggrWithMIP(
    SCIP_CALL( SCIPsolve(subscip) );
 
    /* no more aggregation left if the MIP is infeasible */
-   if( SCIPgetStatus(subscip) >= SCIP_STATUS_INFEASIBLE )
+   if( SCIPgetStatus(subscip) == SCIP_STATUS_INFEASIBLE )
    {
       *found = FALSE;
       *aggrleft = FALSE;
@@ -3009,7 +3008,8 @@ SCIP_DECL_SEPACOPY(sepaCopyEccuts)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaEccuts(scip) );

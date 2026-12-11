@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -101,7 +101,7 @@
 #include "scip/scip_prop.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 /**@name Propagator properties
  *
@@ -1313,7 +1313,7 @@ SCIP_RETCODE initData(
           * to a binary variable later during presolving when its upper bound was changed to 1. In this case,
           * the implication might not have been created.
           */
-         if( SCIPvarGetType(vbvar) == SCIP_VARTYPE_BINARY
+         if( SCIPvarGetType(vbvar) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(vbvar)
             && SCIPvarHasImplic(vbvar, isIndexLowerbound(startidx), var, getBoundtype(v)) )
          {
             SCIPdebugMsg(scip, "varbound <%s> %s %g * <%s> + %g not added to propagator data due to reverse implication\n",
@@ -2123,7 +2123,8 @@ SCIP_DECL_PROPCOPY(propCopyVbounds)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(prop != NULL);
-   assert(strcmp(SCIPpropGetName(prop), PROP_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of propagator */
    SCIP_CALL( SCIPincludePropVbounds(scip) );
@@ -3103,7 +3104,8 @@ SCIP_DECL_EVENTEXEC(eventExecVbound)
 
    assert(getVarIndex(propdata->topoorder[idx]) < SCIPgetNVars(scip));
    assert(SCIPvarGetType(propdata->vars[getVarIndex(propdata->topoorder[idx])]) != SCIP_VARTYPE_BINARY
-      || (isIndexLowerbound(propdata->topoorder[idx]) == (SCIPeventGetNewbound(event) > 0.5)));
+         || SCIPvarIsImpliedIntegral(propdata->vars[getVarIndex(propdata->topoorder[idx])])
+         || (isIndexLowerbound(propdata->topoorder[idx]) == (SCIPeventGetNewbound(event) > 0.5)));
 
    /* add the bound change to the propagation queue, if it is not already contained */
    if( !propdata->inqueue[idx] )

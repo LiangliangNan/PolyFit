@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -40,29 +40,26 @@ extern "C" {
 enum SCIP_Status
 {
    SCIP_STATUS_UNKNOWN        =  0,     /**< the solving status is not yet known */
-   SCIP_STATUS_USERINTERRUPT  =  1,     /**< the user interrupted the solving process (by pressing CTRL-C) */
-   SCIP_STATUS_NODELIMIT      =  2,     /**< the solving process was interrupted because the node limit was reached */
-   SCIP_STATUS_TOTALNODELIMIT =  3,     /**< the solving process was interrupted because the total node limit was
-                                         *   reached (incl. restarts)
-                                         */
-   SCIP_STATUS_STALLNODELIMIT =  4,     /**< the solving process was interrupted because the stalling node limit was
-                                         *   reached (no inprovement w.r.t. primal bound)
-                                         */
-   SCIP_STATUS_TIMELIMIT      =  5,     /**< the solving process was interrupted because the time limit was reached */
-   SCIP_STATUS_MEMLIMIT       =  6,     /**< the solving process was interrupted because the memory limit was reached */
-   SCIP_STATUS_GAPLIMIT       =  7,     /**< the solving process was interrupted because the gap limit was reached */
-   SCIP_STATUS_SOLLIMIT       =  8,     /**< the solving process was interrupted because the solution limit was
-                                          *  reached
-                                          */
-   SCIP_STATUS_BESTSOLLIMIT   =  9,    /**< the solving process was interrupted because the solution improvement limit
-                                          *   was reached
-                                          */
-   SCIP_STATUS_RESTARTLIMIT   = 10,     /**< the solving process was interrupted because the restart limit was reached */
-   SCIP_STATUS_OPTIMAL        = 11,     /**< the problem was solved to optimality, an optimal solution is available */
-   SCIP_STATUS_INFEASIBLE     = 12,     /**< the problem was proven to be infeasible */
-   SCIP_STATUS_UNBOUNDED      = 13,     /**< the problem was proven to be unbounded */
-   SCIP_STATUS_INFORUNBD      = 14,     /**< the problem was proven to be either infeasible or unbounded */
-   SCIP_STATUS_TERMINATE      = 15      /**< status if the process received a SIGTERM signal */
+   SCIP_STATUS_OPTIMAL        =  1,     /**< the problem was solved to optimality, an optimal solution is available */
+   SCIP_STATUS_INFEASIBLE     =  2,     /**< the problem was proven to be infeasible */
+   SCIP_STATUS_UNBOUNDED      =  3,     /**< the problem was proven to be unbounded */
+   SCIP_STATUS_INFORUNBD      =  4,     /**< the problem was proven to be either infeasible or unbounded */
+   SCIP_STATUS_USERINTERRUPT  = 10,     /**< the user interrupted the solving process (SIGINT or SCIPinterruptSolve()) */
+   SCIP_STATUS_TERMINATE      = 11,     /**< the process received a SIGTERM signal */
+   SCIP_STATUS_NODELIMIT      = 20,     /**< the solving process was interrupted because the node limit was reached */
+   SCIP_STATUS_TOTALNODELIMIT = 21,     /**< the solving process was interrupted because the total node limit was
+                                         *   reached (incl. restarts) */
+   SCIP_STATUS_STALLNODELIMIT = 22,     /**< the solving process was interrupted because the stalling node limit was
+                                         *   reached (no improvement w.r.t. primal bound) */
+   SCIP_STATUS_TIMELIMIT      = 23,     /**< the solving process was interrupted because the time limit was reached */
+   SCIP_STATUS_MEMLIMIT       = 24,     /**< the solving process was interrupted because the memory limit was reached */
+   SCIP_STATUS_GAPLIMIT       = 25,     /**< the solving process was interrupted because the gap limit was reached */
+   SCIP_STATUS_PRIMALLIMIT    = 26,     /**< the solving process was interrupted because the primal limit was reached */
+   SCIP_STATUS_DUALLIMIT      = 27,     /**< the solving process was interrupted because the dual limit was reached */
+   SCIP_STATUS_SOLLIMIT       = 28,     /**< the solving process was interrupted because the solution limit was reached */
+   SCIP_STATUS_BESTSOLLIMIT   = 29,     /**< the solving process was interrupted because the solution improvement limit
+                                         *   was reached */
+   SCIP_STATUS_RESTARTLIMIT   = 30,     /**< the solving process was interrupted because the restart limit was reached */
 };
 typedef enum SCIP_Status SCIP_STATUS;
 

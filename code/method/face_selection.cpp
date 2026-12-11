@@ -450,7 +450,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	// the program is built: the solver needs the rest of the time
 	Method::report_progress(0.5f);
 
-	LOG(INFO) << "solving the binary program. Please wait...";
+	LOG(INFO) << "solving the binary program...";
 	w.start();
 
 #if 0
@@ -579,7 +579,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
     // binary variables:
     // x[0] ... x[num_faces - 1] : 1 if the face must be reversed, 0 otherwise
 
-    LOG(INFO) << "formulating binary program...";
+    // LOG(INFO) << "formulating binary program...";
     w.start();
 
     program_.clear();
@@ -629,22 +629,22 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
         }
     }
 
-    LOG(INFO) << "#total variables: " << program_.variables().size();
-    LOG(INFO) << "#total constraints: " << program_.constraints().size();
-    LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec.";
+    // LOG(INFO) << "#total variables: " << program_.variables().size();
+    // LOG(INFO) << "#total constraints: " << program_.constraints().size();
+    // LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec.";
 
     //////////////////////////////////////////////////////////////////////////
 
     // Optimize model
-    LOG(INFO) << "solving the binary program. Please wait...";
+    // LOG(INFO) << "solving the binary program. Please wait...";
     w.start();
 
     LinearProgramSolver solver;
     if (!solver.solve(&program_, solver_name)) {
-        LOG(INFO) << "solving the binary program failed. " << w.elapsed_seconds() << " sec.";
+        LOG(INFO) << "solving the binary program for reorientation failed. " << w.elapsed_seconds() << " sec.";
         return;
     }
-    LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec.";
+    // LOG(INFO) << "solving the binary program done. " << w.elapsed_seconds() << " sec.";
 
     const std::vector<double>& X = solver.solution();
 
@@ -674,7 +674,7 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
     // open for the model as a whole: a positive volume means that the normals point outwards.
     LOG(INFO) << "signed volume of the model: " << volume;
     if (volume < 0.0) {
-        LOG(INFO) << "the normals point inwards. Reversing all the faces...";
+        LOG(INFO) << "normals inwards, reversing all faces...";
         for (auto& record : records)
             record.flip = !record.flip;
     }
@@ -687,5 +687,6 @@ void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolve
     if (changed && !recreate_faces(model_, records, has_colors))
         return;
 
+	LOG(INFO) << "reorientation done";
     model_->update_face_normals();
 }

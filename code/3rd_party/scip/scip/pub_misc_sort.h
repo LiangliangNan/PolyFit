@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -37,6 +37,7 @@
 
 #include "scip/def.h"
 #include "type_misc.h"
+#include "intervalarith.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -58,6 +59,21 @@ extern "C" {
 /** default comparer for integers */
 SCIP_EXPORT
 SCIP_DECL_SORTPTRCOMP(SCIPsortCompInt);
+
+
+/** implements argsort
+ *
+ * The data pointer is a lookup array of integers.
+ */
+SCIP_EXPORT
+SCIP_DECL_SORTINDCOMP(SCIPsortArgsortInt);
+
+/** implements argsort
+ *
+ * The data pointer is a lookup array, which are pointer arrays.
+ */
+SCIP_EXPORT
+SCIP_DECL_SORTINDCOMP(SCIPsortArgsortPtr);
 
 /* first all upwards-sorting methods */
 
@@ -185,16 +201,6 @@ void SCIPsortPtrRealBool(
    void**                ptrarray,           /**< pointer array to be sorted */
    SCIP_Real*            realarray,          /**< SCIP_Real array to be permuted in the same way */
    SCIP_Bool*            boolarray,          /**< SCIP_Bool array to be permuted in the same way */
-   SCIP_DECL_SORTPTRCOMP((*ptrcomp)),        /**< data element comparator */
-   int                   len                 /**< length of arrays */
-   );
-
-/** sort of three joint arrays of pointers/Reals/Reals, sorted by first array in non-decreasing order */
-SCIP_EXPORT
-void SCIPsortPtrRealReal(
-   void**                ptrarray,           /**< pointer array to be sorted */
-   SCIP_Real*            realarray1,         /**< first SCIP_Real array to be permuted in the same way */
-   SCIP_Real*            realarray2,         /**< second SCIP_Real array to be permuted in the same way */
    SCIP_DECL_SORTPTRCOMP((*ptrcomp)),        /**< data element comparator */
    int                   len                 /**< length of arrays */
    );
@@ -342,6 +348,15 @@ void SCIPsortRealIntPtr(
    SCIP_Real*            realarray,          /**< SCIP_Real array to be sorted */
    int*                  intarray,           /**< int array to be permuted in the same way */
    void**                ptrarray,           /**< pointer array to be permuted in the same way */
+   int                   len                 /**< length of arrays */
+   );
+
+/** sort of three joint arrays of Reals/Pointers/Pointers, sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortRealPtrPtr(
+   SCIP_Real*            realarray,          /**< SCIP_Real array to be sorted */
+   void**                ptrarray1,          /**< first pointer array to be permuted in the same way */
+   void**                ptrarray2,          /**< second pointer array to be permuted in the same way */
    int                   len                 /**< length of arrays */
    );
 
@@ -550,6 +565,27 @@ void SCIPsortIntPtrIntReal(
    void**                ptrarray,           /**< pointer array to be permuted in the same way */
    int*                  intarray2,          /**< int array to be permuted in the same way */
    SCIP_Real*            realarray,          /**< SCIP_Real array to be permuted in the same way */
+   int                   len                 /**< length of arrays */
+   );
+
+/** sort of four joint arrays of ints/ints/pointers/pointers/ sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortIntIntPtrPtr(
+   int*                  intarray1,          /**< int array to be sorted */
+   int*                  intarray2,          /**< int array to be permuted in the same way */
+   void**                ptrarray,           /**< pointer array to be permuted in the same way */
+   void**                ptrarray2,          /**< pointer array to be permuted in the same way */
+   int                   len                 /**< length of arrays */
+   );
+
+/** sort of five joint arrays of ints/ints/pointers/pointers/pointers sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortIntIntPtrPtrInterval(
+   int*                  intarray1,          /**< int array to be sorted */
+   int*                  intarray2,          /**< int array to be permuted in the same way */
+   void**                ptrarray,           /**< pointer array to be permuted in the same way */
+   void**                ptrarray2,          /**< pointer array to be permuted in the same way */
+   SCIP_INTERVAL*        intervalarray,      /**< pointer array to be permuted in the same way */
    int                   len                 /**< length of arrays */
    );
 
@@ -906,6 +942,15 @@ void SCIPsortDownRealIntPtr(
    int                   len                 /**< length of arrays */
    );
 
+/** sort of three joint arrays of Reals/Pointer/Pointer, sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortDownRealPtrPtr(
+   SCIP_Real*            realarray,          /**< SCIP_Real array to be sorted */
+   void**                ptrarray1,          /**< first pointer array to be permuted in the same way */
+   void**                ptrarray2,          /**< second pointer array to be permuted in the same way */
+   int                   len                 /**< length of arrays */
+   );
+
 /** sort of three joint arrays of Reals/Reals/ints, sorted by first array in non-increasing order */
 SCIP_EXPORT
 void SCIPsortDownRealRealInt(
@@ -993,15 +1038,6 @@ void SCIPsortDownRealRealRealPtr(
    SCIP_Real*            realarray2,         /**< SCIP_Real array to be permuted in the same way */
    SCIP_Real*            realarray3,         /**< SCIP_Real array to be permuted in the same way */
    void**                ptrarray,           /**< pointer array to be permuted in the same way */
-   int                   len                 /**< length of arrays */
-   );
-
-/** sort of three joint arrays of Reals/pointers, sorted by first array in non-decreasing order */
-SCIP_EXPORT
-void SCIPsortDownRealPtrPtr(
-   SCIP_Real*            realarray,          /**< SCIP_Real array to be sorted */
-   void**                ptrarray1,          /**< pointer array to be permuted in the same way */
-   void**                ptrarray2,          /**< pointer array to be permuted in the same way */
    int                   len                 /**< length of arrays */
    );
 
@@ -1616,6 +1652,19 @@ void SCIPsortedvecInsertRealIntPtr(
    int*                  pos                 /**< pointer to store the insertion position, or NULL */
    );
 
+/** insert a new element into three joint arrays of Reals/Pointer/Pointer, sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortedvecInsertRealPtrPtr(
+   SCIP_Real*            realarray,          /**< SCIP_Real array where an element is to be inserted */
+   void**                ptrarray1,          /**< first pointer array where an element is to be inserted */
+   void**                ptrarray2,          /**< second pointer array where an element is to be inserted  */
+   SCIP_Real             keyval,             /**< key value of new element */
+   void*                 field1val,          /**< additional value of new element */
+   void*                 field2val,          /**< additional value of new element */
+   int*                  len,                /**< pointer to length of arrays (will be increased by 1) */
+   int*                  pos                 /**< pointer to store the insertion position, or NULL */
+   );
+
 /** insert a new element into three joint arrays of Reals/Reals/Pointer, sorted by first array in non-decreasing order */
 SCIP_EXPORT
 void SCIPsortedvecInsertRealRealPtr(
@@ -1847,6 +1896,38 @@ void SCIPsortedvecInsertIntIntPtr(
    int                   keyval,             /**< key value of new element */
    int                   field1val,          /**< additional value of new element */
    void*                 field2val,          /**< additional value of new element */
+   int*                  len,                /**< pointer to length of arrays (will be increased by 1) */
+   int*                  pos                 /**< pointer to store the insertion position, or NULL */
+   );
+
+/** insert a new element into three joint arrays of ints/ints/pointers, sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortedvecInsertIntIntPtrPtr(
+   int*                  intarray1,          /**< first int array where an element is to be inserted */
+   int*                  intarray2,          /**< second int array where an element is to be inserted */
+   void**                ptrarray1,          /**< pointer array where an element is to be inserted */
+   void**                ptrarray2,          /**< pointer array where an element is to be inserted */
+   int                   keyval,             /**< key value of new element */
+   int                   field1val,          /**< additional value of new element */
+   void*                 field2val,          /**< additional value of new element */
+   void*                 field3val,          /**< additional value of new element */
+   int*                  len,                /**< pointer to length of arrays (will be increased by 1) */
+   int*                  pos                 /**< pointer to store the insertion position, or NULL */
+   );
+
+/** insert a new element into three joint arrays of ints/ints/pointers, sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortedvecInsertIntIntPtrPtrInterval(
+   int*                  intarray1,          /**< first int array where an element is to be inserted */
+   int*                  intarray2,          /**< second int array where an element is to be inserted */
+   void**                ptrarray1,          /**< pointer array where an element is to be inserted */
+   void**                ptrarray2,          /**< pointer array where an element is to be inserted */
+   SCIP_INTERVAL*        intervalarray,      /**< interval array where an element is to be inserted */
+   int                   keyval,             /**< key value of new element */
+   int                   field1val,          /**< additional value of new element */
+   void*                 field2val,          /**< additional value of new element */
+   void*                 field3val,          /**< additional value of new element */
+   SCIP_INTERVAL         field4val,          /**< additional value of new element */
    int*                  len,                /**< pointer to length of arrays (will be increased by 1) */
    int*                  pos                 /**< pointer to store the insertion position, or NULL */
    );
@@ -2366,19 +2447,6 @@ void SCIPsortedvecInsertDownRealPtr(
    int*                  pos                 /**< pointer to store the insertion position, or NULL */
    );
 
-/** insert a new element into three joint arrays of Reals/pointers, sorted by first array in non-increasing order */
-SCIP_EXPORT
-void SCIPsortedvecInsertDownRealPtrPtr(
-   SCIP_Real*            realarray,          /**< SCIP_Real array where an element is to be inserted */
-   void**                ptrarray1,          /**< first pointer array where an element is to be inserted */
-   void**                ptrarray2,          /**< second pointer array where an element is to be inserted */
-   SCIP_Real             keyval,             /**< key value of new element */
-   void*                 field1val,          /**< additional value of new element */
-   void*                 field2val,          /**< additional value of new element */
-   int*                  len,                /**< pointer to length of arrays (will be increased by 1) */
-   int*                  pos                 /**< pointer to store the insertion position, or NULL */
-   );
-
 /** insert a new element into two joint arrays of Reals/ints, sorted by first array in non-increasing order */
 SCIP_EXPORT
 void SCIPsortedvecInsertDownRealInt(
@@ -2442,6 +2510,18 @@ void SCIPsortedvecInsertDownRealIntPtr(
    int*                  pos                 /**< pointer to store the insertion position, or NULL */
    );
 
+/** insert a new element into three joint arrays of Reals/Pointer/Pointer, sorted by first array in non-increasing order */
+SCIP_EXPORT
+void SCIPsortedvecInsertDownRealPtrPtr(
+   SCIP_Real*            realarray,          /**< SCIP_Real array where an element is to be inserted */
+   void**                ptrarray1,          /**< first pointer array where an element is to be inserted */
+   void**                ptrarray2,          /**< second pointer array where an element is to be inserted */
+   SCIP_Real             keyval,             /**< key value of new element */
+   void*                 field1val,          /**< additional value of new element */
+   void*                 field2val,          /**< additional value of new element */
+   int*                  len,                /**< pointer to length of arrays (will be increased by 1) */
+   int*                  pos                 /**< pointer to store the insertion position, or NULL */
+   );
 
 /** insert a new element into three joint arrays of Reals/Reals/Pointer, sorted by first array in non-increasing order */
 SCIP_EXPORT
@@ -3201,6 +3281,16 @@ void SCIPsortedvecDelPosRealIntPtr(
    int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
    );
 
+/** delete the element at the given position from three joint arrays of Reals/Pointer/Pointer, sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortedvecDelPosRealPtrPtr(
+   SCIP_Real*            realarray,          /**< SCIP_Real array where an element is to be deleted */
+   void**                ptrarray1,          /**< first pointer array where an element is to be deleted */
+   void**                ptrarray2,          /**< first pointer array where an element is to be deleted */
+   int                   pos,                /**< array position of element to be deleted */
+   int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
+   );
+
 /** delete the element at the given position from three joint arrays of Reals/Reals/Pointer, sorted by first array in non-decreasing order */
 SCIP_EXPORT
 void SCIPsortedvecDelPosRealRealPtr(
@@ -3365,6 +3455,29 @@ void SCIPsortedvecDelPosIntIntPtr(
    int*                  intarray1,          /**< int array where an element is to be deleted */
    int*                  intarray2,          /**< second int array where an element is to be deleted */
    void**                ptrarray,           /**< pointer array where an element is to be deleted */
+   int                   pos,                /**< array position of element to be deleted */
+   int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
+   );
+
+/** delete the element at the given position from four joint arrays of ints/ints/pointers/pointers, sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortedvecDelPosIntIntPtrPtr(
+   int*                  intarray1,          /**< int array where an element is to be deleted */
+   int*                  intarray2,          /**< second int array where an element is to be deleted */
+   void**                ptrarray1,          /**< pointer array where an element is to be deleted */
+   void**                ptrarray2,          /**< pointer array where an element is to be deleted */
+   int                   pos,                /**< array position of element to be deleted */
+   int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
+   );
+
+/** delete the element at the given position from five joint arrays of ints/ints/pointers/pointers/interval, sorted by first array in non-decreasing order */
+SCIP_EXPORT
+void SCIPsortedvecDelPosIntIntPtrPtrInterval(
+   int*                  intarray1,          /**< int array where an element is to be deleted */
+   int*                  intarray2,          /**< second int array where an element is to be deleted */
+   void**                ptrarray1,          /**< pointer array where an element is to be deleted */
+   void**                ptrarray2,          /**< pointer array where an element is to be deleted */
+   SCIP_INTERVAL*        intervalarray,      /**< interval array where an element is to be deleted */
    int                   pos,                /**< array position of element to be deleted */
    int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
    );
@@ -3811,6 +3924,16 @@ void SCIPsortedvecDelPosDownRealIntPtr(
    int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
    );
 
+/** delete the element at the given position from three joint arrays of Reals/Pointer/Pointer, sorted by first array in non-increasing order */
+SCIP_EXPORT
+void SCIPsortedvecDelPosDownRealPtrPtr(
+   SCIP_Real*            realarray,          /**< SCIP_Real array where an element is to be deleted */
+   void**                ptrarray1,          /**< first pointer array where an element is to be deleted */
+   void**                ptrarray2,          /**< second pointer array where an element is to be deleted */
+   int                   pos,                /**< array position of element to be deleted */
+   int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
+   );
+
 /** delete the element at the given position from three joint arrays of Reals/Reals/ints, sorted by first array in non-increasing order */
 SCIP_EXPORT
 void SCIPsortedvecDelPosDownRealRealInt(
@@ -3838,16 +3961,6 @@ void SCIPsortedvecDelPosDownRealRealPtrPtr(
    SCIP_Real*            realarray2,         /**< second SCIP_Real array where an element is to be deleted */
    void**                ptrarray1,          /**< pointer array where an element is to be deleted */
    void**                ptrarray2,          /**< pointer array where an element is to be deleted */
-   int                   pos,                /**< array position of element to be deleted */
-   int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
-   );
-
-/** delete the element at the given position from three joint arrays of Reals/Reals/Pointer, sorted by first array in non-increasing order */
-SCIP_EXPORT
-void SCIPsortedvecDelPosDownRealPtrPtr(
-   SCIP_Real*            realarray,          /**< first SCIP_Real array where an element is to be deleted */
-   void**                ptrarray1,          /**< first pointer array where an element is to be deleted */
-   void**                ptrarray2,          /**< second pointer array where an element is to be deleted */
    int                   pos,                /**< array position of element to be deleted */
    int*                  len                 /**< pointer to length of arrays (will be decreased by 1) */
    );

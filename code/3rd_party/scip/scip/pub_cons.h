@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -55,17 +55,21 @@ extern "C" {
  * @{
  */
 
-/** compares two constraint handlers w. r. to their separation priority */
+/** compares two constraint handlers w.r.t. their separation priority */
 SCIP_EXPORT
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompSepa);
 
-/** compares two constraint handlers w. r. to their enforcing priority */
+/** compares two constraint handlers w.r.t. their enforcing priority */
 SCIP_EXPORT
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompEnfo);
 
-/** compares two constraint handlers w. r. to their feasibility check priority */
+/** compares two constraint handlers w.r.t. their feasibility check priority */
 SCIP_EXPORT
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompCheck);
+
+/** compares two constraints w.r.t. their feasibility check priority */
+SCIP_EXPORT
+SCIP_DECL_SORTPTRCOMP(SCIPconsCompCheck);
 
 /** gets name of constraint handler */
 SCIP_EXPORT
@@ -90,6 +94,21 @@ SCIP_EXPORT
 void SCIPconshdlrSetData(
    SCIP_CONSHDLR*        conshdlr,           /**< constraint handler */
    SCIP_CONSHDLRDATA*    conshdlrdata        /**< new constraint handler user data */
+   );
+
+/** is constraint handler safe to use in exact solving mode? */
+SCIP_EXPORT
+SCIP_Bool SCIPconshdlrIsExact(
+   SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
+   );
+
+/** marks the constraint handler as safe to use in exact solving mode
+ *
+ *  @note Constraint handlers that are not marked as exact are skipped during exact solving mode.
+ */
+SCIP_EXPORT
+void SCIPconshdlrMarkExact(
+   SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
    );
 
 /** sets all separation related callbacks of the constraint handler */
@@ -125,7 +144,7 @@ void SCIPconshdlrSetEnforelax(
  *
  *  @note A constraint is active if it is global and was not removed or it was added locally (in that case the local
  *        flag is TRUE) and the current node belongs to the corresponding sub tree.
- */ 
+ */
 SCIP_EXPORT
 SCIP_CONS** SCIPconshdlrGetConss(
    SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
@@ -174,7 +193,7 @@ int SCIPconshdlrGetNCheckConss(
  *
  *  @note A constraint is active if it is global and was not removed or it was added locally (in that case the local
  *        flag is TRUE) and the current node belongs to the corresponding sub tree.
- */ 
+ */
 SCIP_EXPORT
 int SCIPconshdlrGetNActiveConss(
    SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
@@ -444,10 +463,17 @@ int SCIPconshdlrGetEagerFreq(
    SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
    );
 
-/** needs constraint handler a constraint to be called? */
+/** does the constraint handler need a constraint in order to be called? */
 SCIP_EXPORT
 SCIP_Bool SCIPconshdlrNeedsCons(
    SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
+   );
+
+/** sets the needscons flag of constraint handler, for example to disable without constraints */
+SCIP_EXPORT
+void SCIPconshdlrSetNeedsCons(
+   SCIP_CONSHDLR*        conshdlr,           /**< constraint handler */
+   SCIP_Bool             needscons           /**< should be skipped, if no constraints are available? */
    );
 
 /** does the constraint handler perform presolving? */
@@ -507,6 +533,7 @@ SCIP_PROPTIMING SCIPconshdlrGetPropTiming(
 /*
  * Methods for constraint change sets
  */
+
 /** gets added constraints data for a constraint set change */
 SCIP_EXPORT
 void SCIPconssetchgGetAddedConsData(
@@ -536,6 +563,18 @@ void SCIPconshdlrSetPresolTiming(
    SCIP_PRESOLTIMING     presoltiming        /** timing mask to be set */
    );
 
+/** returns whether conshdlr supports permutation symmetry detection */
+SCIP_EXPORT
+SCIP_Bool SCIPconshdlrSupportsPermsymDetection(
+   SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
+   );
+
+/** returns whether conshdlr supports signed permutation symmetry detection */
+SCIP_EXPORT
+SCIP_Bool SCIPconshdlrSupportsSignedPermsymDetection(
+   SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
+   );
+
 /** @} */
 
 /*
@@ -548,7 +587,7 @@ void SCIPconshdlrSetPresolTiming(
  */
 
 
-/** returns the name of the constraint 
+/** returns the name of the constraint
  *
  *  @note to change the name of a constraint, use SCIPchgConsName() from scip.h
  */

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -30,15 +30,15 @@
  * Because the message functions are implemented as defines with more than one
  * function call, they shouldn't be used as a single statement like in:
  *   if( error )
- *      SCIPerrorMessage("an error occured");
+ *      SCIPerrorMessage("an error occurred");
  * because this would produce the following macro extension:
  *   if( error )
  *      printf(("[%s:%d] ERROR: ", __FILE__, __LINE__);
- *   printf(("an error occured");
+ *   printf(("an error occurred");
  * Instead, they should be protected with brackets:
  *   if( error )
  *   {
- *      SCIPerrorMessage("an error occured");
+ *      SCIPerrorMessage("an error occurred");
  *   }
  */
 

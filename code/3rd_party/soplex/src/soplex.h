@@ -3,13 +3,22 @@
 /*                  This file is part of the class library                   */
 /*       SoPlex --- the Sequential object-oriented simPlex.                  */
 /*                                                                           */
-/*    Copyright (C) 1996-2018 Konrad-Zuse-Zentrum                            */
-/*                            fuer Informationstechnik Berlin                */
+/*  Copyright (c) 1996-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
-/*  SoPlex is distributed under the terms of the ZIB Academic Licence.       */
+/*  Licensed under the Apache License, Version 2.0 (the "License");          */
+/*  you may not use this file except in compliance with the License.         */
+/*  You may obtain a copy of the License at                                  */
 /*                                                                           */
-/*  You should have received a copy of the ZIB Academic License              */
-/*  along with SoPlex; see the file COPYING. If not email to soplex@zib.de.  */
+/*      http://www.apache.org/licenses/LICENSE-2.0                           */
+/*                                                                           */
+/*  Unless required by applicable law or agreed to in writing, software      */
+/*  distributed under the License is distributed on an "AS IS" BASIS,        */
+/*  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. */
+/*  See the License for the specific language governing permissions and      */
+/*  limitations under the License.                                           */
+/*                                                                           */
+/*  You should have received a copy of the Apache-2.0 license                */
+/*  along with SoPlex; see the file LICENSE. If not email to soplex@zib.de.  */
 /*                                                                           */
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
@@ -20,48 +29,69 @@
 #ifndef _SOPLEX_H_
 #define _SOPLEX_H_
 
-#ifndef SOPLEX_LEGACY
 #include <string.h>
 
-///@todo SoPlex should also have an spxout object to avoid using a global one
-#include "spxdefines.h"
-#include "basevectors.h"
-#include "spxsolver.h"
-#include "slufactor.h"
-#include "slufactor_rational.h"
+#include "soplex/spxgithash.h"
+#include "soplex/spxdefines.h"
+#include "soplex/basevectors.h"
+#include "soplex/spxsolver.h"
+#include "soplex/slufactor.h"
+#include "soplex/slufactor_rational.h"
 
 ///@todo try to move to cpp file by forward declaration
-#include "spxsimplifier.h"
-#include "spxmainsm.h"
+#include "soplex/spxsimplifier.h"
+#include "soplex/spxmainsm.h"
 
-#include "spxscaler.h"
-#include "spxequilisc.h"
-#include "spxleastsqsc.h"
-#include "spxgeometsc.h"
+#include "soplex/spxscaler.h"
+#include "soplex/spxequilisc.h"
+#include "soplex/spxleastsqsc.h"
+#include "soplex/spxgeometsc.h"
 
-#include "spxstarter.h"
-#include "spxweightst.h"
-#include "spxsumst.h"
-#include "spxvectorst.h"
+#include "soplex/spxstarter.h"
+#include "soplex/spxweightst.h"
+#include "soplex/spxsumst.h"
+#include "soplex/spxvectorst.h"
 
-#include "spxpricer.h"
-#include "spxautopr.h"
-#include "spxdantzigpr.h"
-#include "spxparmultpr.h"
-#include "spxdevexpr.h"
-#include "spxsteeppr.h"
-#include "spxsteepexpr.h"
-#include "spxhybridpr.h"
+#include "soplex/spxpricer.h"
+#include "soplex/spxautopr.h"
+#include "soplex/spxdantzigpr.h"
+#include "soplex/spxparmultpr.h"
+#include "soplex/spxdevexpr.h"
+#include "soplex/spxsteeppr.h"
+#include "soplex/spxsteepexpr.h"
+#include "soplex/spxhybridpr.h"
 
-#include "spxratiotester.h"
-#include "spxdefaultrt.h"
-#include "spxharrisrt.h"
-#include "spxfastrt.h"
-#include "spxboundflippingrt.h"
+#include "soplex/spxratiotester.h"
+#include "soplex/spxdefaultrt.h"
+#include "soplex/spxharrisrt.h"
+#include "soplex/spxfastrt.h"
+#include "soplex/spxboundflippingrt.h"
 
-#include "sol.h"
+#include "soplex/solbase.h"
+#include "soplex/sol.h"
 
-#define DEFAULT_RANDOM_SEED   0   // used to suppress output when the seed was not changed
+#include "soplex/spxlpbase.h"
+
+#include "soplex/spxpapilo.h"
+
+#ifdef SOPLEX_WITH_GMP
+#include <gmp.h>
+#endif
+
+#ifdef SOPLEX_WITH_BOOST
+#ifdef SOPLEX_WITH_MPFR
+// For multiple precision
+#include <boost/multiprecision/mpfr.hpp>
+#endif
+#ifdef SOPLEX_WITH_CPPMPF
+#include <boost/multiprecision/cpp_dec_float.hpp>
+#endif
+
+// An alias for boost multiprecision
+namespace mpf = boost::multiprecision;
+#endif
+
+#define SOPLEX_DEFAULT_RANDOM_SEED   0   // used to suppress output when the seed was not changed
 
 ///@todo implement automatic rep switch, based on row/col dim
 ///@todo introduce status codes for SoPlex, especially for rational solving
@@ -75,7 +105,6 @@
 
 ///@todo interface rational reconstruction code for rational vectors
 ///@todo integrate rational reconstruction into IR loop
-///@todo templatize SPxSolver and necessary components (SLUFactor, pricer, ratiotester)
 ///@todo integrate rational SPxSolver and distinguish between original and transformed rational LP
 ///@todo rational scalers
 ///@todo rational simplifier
@@ -87,140 +116,139 @@ namespace soplex
  * @brief   Preconfigured SoPlex LP-solver.
  * @ingroup Algo
  */
-class SoPlex
+template <class R>
+class SoPlexBase
 {
 public:
 
-   //**@name Construction and destruction */
-   //@{
+   ///@name Construction and destruction
+   ///@{
 
    /// default constructor
-   SoPlex();
+   SoPlexBase();
 
    /// assignment operator
-   SoPlex& operator=(const SoPlex& rhs);
+   SoPlexBase<R>& operator=(const SoPlexBase<R>& rhs);
 
    /// copy constructor
-   SoPlex(const SoPlex& rhs);
+   SoPlexBase(const SoPlexBase<R>& rhs);
 
    /// destructor
-   virtual ~SoPlex();
+   virtual ~SoPlexBase();
 
-   //@}
+   ///@}
 
 
-   //**@name Access to the real LP */
-   //@{
+   ///@name Access to the real LP
+   ///@{
 
    /// returns number of rows
-   int numRowsReal() const;
+   int numRows() const;
+   int numRowsReal() const;     /* For SCIP compatibility */
+   int numRowsRational() const;
 
+   /// Templated function that
    /// returns number of columns
-   int numColsReal() const;
+   int numCols() const;
+   int numColsReal() const;     /* For SCIP compatibility */
+   int numColsRational() const;
 
    /// returns number of nonzeros
-   int numNonzerosReal() const;
+   int numNonzeros() const;
+
+   int numNonzerosRational() const;
 
    /// returns smallest non-zero element in absolute value
-   Real minAbsNonzeroReal() const;
+   R minAbsNonzeroReal() const;
 
    /// returns biggest non-zero element in absolute value
-   Real maxAbsNonzeroReal() const;
+   R maxAbsNonzeroReal() const;
 
    /// returns (unscaled) coefficient
-   Real coefReal(int row, int col) const;
+   R coefReal(int row, int col) const;
 
    /// returns vector of row \p i, ignoring scaling
-   const SVectorReal& rowVectorRealInternal(int i) const;
+   const SVectorBase<R>& rowVectorRealInternal(int i) const;
 
    /// gets vector of row \p i
-   void getRowVectorReal(int i, DSVectorReal& row) const;
+   void getRowVectorReal(int i, DSVectorBase<R>& row) const;
 
    /// returns right-hand side vector, ignoring scaling
-   const VectorReal& rhsRealInternal() const;
+   const VectorBase<R>& rhsRealInternal() const;
 
    /// gets right-hand side vector
-   void getRhsReal(DVectorReal& rhs) const;
+   void getRhsReal(VectorBase<R>& rhs) const;
 
    /// returns right-hand side of row \p i
-   Real rhsReal(int i) const;
+   R rhsReal(int i) const;
 
    /// returns left-hand side vector, ignoring scaling
-   const VectorReal& lhsRealInternal() const;
+   const VectorBase<R>& lhsRealInternal() const;
 
    /// gets left-hand side vector
-   void getLhsReal(DVectorReal& lhs) const;
+   void getLhsReal(VectorBase<R>& lhs) const;
 
    /// returns left-hand side of row \p i
-   Real lhsReal(int i) const;
+   R lhsReal(int i) const;
 
    /// returns inequality type of row \p i
-   LPRowReal::Type rowTypeReal(int i) const;
+   typename LPRowBase<R>::Type rowTypeReal(int i) const;
 
    /// returns vector of col \p i, ignoring scaling
-   const SVectorReal& colVectorRealInternal(int i) const;
+   const SVectorBase<R>& colVectorRealInternal(int i) const;
 
    /// gets vector of col \p i
-   void getColVectorReal(int i, DSVectorReal& col) const;
+   void getColVectorReal(int i, DSVectorBase<R>& col) const;
 
    /// returns upper bound vector
-   const VectorReal& upperRealInternal() const;
+   const VectorBase<R>& upperRealInternal() const;
 
    /// returns upper bound of column \p i
-   Real upperReal(int i) const;
+   R upperReal(int i) const;
 
    /// gets upper bound vector
-   void getUpperReal(DVectorReal& upper) const;
+   void getUpperReal(VectorBase<R>& upper) const;
 
    /// returns lower bound vector
-   const VectorReal& lowerRealInternal() const;
+   const VectorBase<R>& lowerRealInternal() const;
 
    /// returns lower bound of column \p i
-   Real lowerReal(int i) const;
+   R lowerReal(int i) const;
 
    /// gets lower bound vector
-   void getLowerReal(DVectorReal& lower) const;
+   void getLowerReal(VectorBase<R>& lower) const;
 
    /// gets objective function vector
-   void getObjReal(VectorReal& obj) const;
+   void getObjReal(VectorBase<R>& obj) const;
 
    /// returns objective value of column \p i
-   Real objReal(int i) const;
+   R objReal(int i) const;
 
    /// returns objective function vector after transformation to a maximization problem; since this is how it is stored
    /// internally, this is generally faster
-   const VectorReal& maxObjRealInternal() const;
+   const VectorBase<R>& maxObjRealInternal() const;
 
    /// returns objective value of column \p i after transformation to a maximization problem; since this is how it is
    /// stored internally, this is generally faster
-   Real maxObjReal(int i) const;
+   R maxObjReal(int i) const;
 
    /// gets number of available dual norms
    void getNdualNorms(int& nnormsRow, int& nnormsCol) const;
 
    /// gets steepest edge norms and returns false if they are not available
-   bool getDualNorms(int& nnormsRow, int& nnormsCol, Real* norms) const;
+   bool getDualNorms(int& nnormsRow, int& nnormsCol, R* norms) const;
 
    /// sets steepest edge norms and returns false if that's not possible
-   bool setDualNorms(int nnormsRow, int nnormsCol, Real* norms);
+   bool setDualNorms(int nnormsRow, int nnormsCol, R* norms);
 
    /// pass integrality information about the variables to the solver
    void setIntegralityInformation(int ncols, int* intInfo);
 
-   //@}
+   ///@}
 
 
-   //**@name Access to the rational LP */
-   //@{
-
-   /// returns number of rows
-   int numRowsRational() const;
-
-   /// returns number of columns
-   int numColsRational() const;
-
-   /// returns number of nonzeros
-   int numNonzerosRational() const;
+   ///@name Access to the rational LP
+   ///@{
 
    /// returns smallest non-zero element in absolute value
    Rational minAbsNonzeroRational() const;
@@ -290,90 +318,90 @@ public:
    /// stored internally, this is generally faster
    const Rational& maxObjRational(int i) const;
 
-   //@}
+   ///@}
 
 
-   //**@name Modification of the real LP */
-   //@{
+   ///@name Modification of the real LP
+   ///@{
 
    /// adds a single row
-   void addRowReal(const LPRowReal& lprow);
+   void addRowReal(const LPRowBase<R>& lprow);
 
    /// adds multiple rows
-   void addRowsReal(const LPRowSetReal& lprowset);
+   void addRowsReal(const LPRowSetBase<R>& lprowset);
 
    /// adds a single column
-   void addColReal(const LPCol& lpcol);
+   void addColReal(const LPColBase<R>& lpcol);
 
    /// adds multiple columns
-   void addColsReal(const LPColSetReal& lpcolset);
+   void addColsReal(const LPColSetBase<R>& lpcolset);
 
    /// replaces row \p i with \p lprow
-   void changeRowReal(int i, const LPRowReal& lprow);
+   void changeRowReal(int i, const LPRowBase<R>& lprow);
 
    /// changes left-hand side vector for constraints to \p lhs
-   void changeLhsReal(const VectorReal& lhs);
+   void changeLhsReal(const VectorBase<R>& lhs);
 
    /// changes left-hand side of row \p i to \p lhs
-   void changeLhsReal(int i, const Real& lhs);
+   void changeLhsReal(int i, const R& lhs);
 
    /// changes right-hand side vector to \p rhs
-   void changeRhsReal(const VectorReal& rhs);
+   void changeRhsReal(const VectorBase<R>& rhs);
 
    /// changes right-hand side of row \p i to \p rhs
-   void changeRhsReal(int i, const Real& rhs);
+   void changeRhsReal(int i, const R& rhs);
 
    /// changes left- and right-hand side vectors
-   void changeRangeReal(const VectorReal& lhs, const VectorReal& rhs);
+   void changeRangeReal(const VectorBase<R>& lhs, const VectorBase<R>& rhs);
 
    /// changes left- and right-hand side of row \p i
-   void changeRangeReal(int i, const Real& lhs, const Real& rhs);
+   void changeRangeReal(int i, const R& lhs, const R& rhs);
 
    /// replaces column \p i with \p lpcol
    void changeColReal(int i, const LPColReal& lpcol);
 
    /// changes vector of lower bounds to \p lower
-   void changeLowerReal(const VectorReal& lower);
+   void changeLowerReal(const VectorBase<R>& lower);
 
    /// changes lower bound of column i to \p lower
-   void changeLowerReal(int i, const Real& lower);
+   void changeLowerReal(int i, const R& lower);
 
    /// changes vector of upper bounds to \p upper
-   void changeUpperReal(const VectorReal& upper);
+   void changeUpperReal(const VectorBase<R>& upper);
 
    /// changes \p i 'th upper bound to \p upper
-   void changeUpperReal(int i, const Real& upper);
+   void changeUpperReal(int i, const R& upper);
 
    /// changes vectors of column bounds to \p lower and \p upper
-   void changeBoundsReal(const VectorReal& lower, const VectorReal& upper);
+   void changeBoundsReal(const VectorBase<R>& lower, const VectorBase<R>& upper);
 
    /// changes bounds of column \p i to \p lower and \p upper
-   void changeBoundsReal(int i, const Real& lower, const Real& upper);
+   void changeBoundsReal(int i, const R& lower, const R& upper);
 
    /// changes objective function vector to \p obj
-   void changeObjReal(const VectorReal& obj);
+   void changeObjReal(const VectorBase<R>& obj);
 
    /// changes objective coefficient of column i to \p obj
-   void changeObjReal(int i, const Real& obj);
+   void changeObjReal(int i, const R& obj);
 
    /// changes matrix entry in row \p i and column \p j to \p val
-   void changeElementReal(int i, int j, const Real& val);
+   void changeElementReal(int i, int j, const R& val);
 
    /// removes row \p i
    void removeRowReal(int i);
 
    /// removes all rows with an index \p i such that \p perm[i] < 0; upon completion, \p perm[i] >= 0 indicates the
    /// new index where row \p i has been moved to; note that \p perm must point to an array of size at least
-   /// #numRowsReal()
+   /// #numRows()
    void removeRowsReal(int perm[]);
 
-   /// remove all rows with indices in array \p idx of size \p n; an array \p perm of size #numRowsReal() may be passed
+   /// remove all rows with indices in array \p idx of size \p n; an array \p perm of size #numRows() may be passed
    /// as buffer memory
-   void removeRowsReal(int idx[], int n, int perm[] = 0);
+   void removeRowsReal(int idx[], int n, int perm[] = nullptr);
 
-   /// removes rows \p start to \p end including both; an array \p perm of size #numRowsReal() may be passed as buffer
+   /// removes rows \p start to \p end including both; an array \p perm of size #numRows() may be passed as buffer
    /// memory
-   void removeRowRangeReal(int start, int end, int perm[] = 0);
+   void removeRowRangeReal(int start, int end, int perm[] = nullptr);
 
    /// removes column i
    void removeColReal(int i);
@@ -385,11 +413,11 @@ public:
 
    /// remove all columns with indices in array \p idx of size \p n; an array \p perm of size #numColsReal() may be
    /// passed as buffer memory
-   void removeColsReal(int idx[], int n, int perm[] = 0);
+   void removeColsReal(int idx[], int n, int perm[] = nullptr);
 
    /// removes columns \p start to \p end including both; an array \p perm of size #numColsReal() may be passed as
    /// buffer memory
-   void removeColRangeReal(int start, int end, int perm[] = 0);
+   void removeColRangeReal(int start, int end, int perm[] = nullptr);
 
    /// clears the LP
    void clearLPReal();
@@ -397,21 +425,24 @@ public:
    /// synchronizes real LP with rational LP, i.e., copies (rounded) rational LP into real LP, if sync mode is manual
    void syncLPReal();
 
-   //@}
+   ///@}
 
 
-   //**@name Modification of the rational LP */
-   //@{
+   ///@name Modification of the rational LP
+   ///@{
 
    /// adds a single row
    void addRowRational(const LPRowRational& lprow);
 
 #ifdef SOPLEX_WITH_GMP
-   /// adds a single row
-   void addRowRational(const mpq_t* lhs, const mpq_t* rowValues, const int* rowIndices, const int rowSize, const mpq_t* rhs);
+   /// adds a single row (GMP only method)
+   void addRowRational(const mpq_t* lhs, const mpq_t* rowValues, const int* rowIndices,
+                       const int rowSize, const mpq_t* rhs);
 
-   /// adds a set of rows
-   void addRowsRational(const mpq_t* lhs, const mpq_t* rowValues, const int* rowIndices, const int* rowStarts, const int* rowLengths, const int numRows, const int numValues, const mpq_t* rhs);
+   /// adds a set of rows (GMP only method)
+   void addRowsRational(const mpq_t* lhs, const mpq_t* rowValues, const int* rowIndices,
+                        const int* rowStarts, const int* rowLengths, const int numRows, const int numValues,
+                        const mpq_t* rhs);
 #endif
 
    /// adds multiple rows
@@ -421,11 +452,14 @@ public:
    void addColRational(const LPColRational& lpcol);
 
 #ifdef SOPLEX_WITH_GMP
-   /// adds a single column
-   void addColRational(const mpq_t* obj, const mpq_t* lower, const mpq_t* colValues, const int* colIndices, const int colSize, const mpq_t* upper);
+   /// adds a single column (GMP only method)
+   void addColRational(const mpq_t* obj, const mpq_t* lower, const mpq_t* colValues,
+                       const int* colIndices, const int colSize, const mpq_t* upper);
 
-   /// adds a set of columns
-   void addColsRational(const mpq_t* obj, const mpq_t* lower, const mpq_t* colValues, const int* colIndices, const int* colStarts, const int* colLengths, const int numCols, const int numValues, const mpq_t* upper);
+   /// adds a set of columns (GMP only method)
+   void addColsRational(const mpq_t* obj, const mpq_t* lower, const mpq_t* colValues,
+                        const int* colIndices, const int* colStarts, const int* colLengths, const int numCols,
+                        const int numValues, const mpq_t* upper);
 #endif
 
    /// adds multiple columns
@@ -441,7 +475,7 @@ public:
    void changeLhsRational(int i, const Rational& lhs);
 
 #ifdef SOPLEX_WITH_GMP
-   /// changes left-hand side of row \p i to \p lhs
+   /// changes left-hand side of row \p i to \p lhs (GMP only method)
    void changeLhsRational(int i, const mpq_t* lhs);
 #endif
 
@@ -449,7 +483,7 @@ public:
    void changeRhsRational(const VectorRational& rhs);
 
 #ifdef SOPLEX_WITH_GMP
-   /// changes right-hand side vector to \p rhs
+   /// changes right-hand side vector to \p rhs (GMP only method)
    void changeRhsRational(const mpq_t* rhs, int rhsSize);
 #endif
 
@@ -463,7 +497,7 @@ public:
    void changeRangeRational(int i, const Rational& lhs, const Rational& rhs);
 
 #ifdef SOPLEX_WITH_GMP
-   /// changes left- and right-hand side of row \p i
+   /// changes left- and right-hand side of row \p i (GMP only method)
    void changeRangeRational(int i, const mpq_t* lhs, const mpq_t* rhs);
 #endif
 
@@ -477,7 +511,7 @@ public:
    void changeLowerRational(int i, const Rational& lower);
 
 #ifdef SOPLEX_WITH_GMP
-   /// changes lower bound of column i to \p lower
+   /// changes lower bound of column i to \p lower (GMP only method)
    void changeLowerRational(int i, const mpq_t* lower);
 #endif
 
@@ -488,7 +522,7 @@ public:
    void changeUpperRational(int i, const Rational& upper);
 
 #ifdef SOPLEX_WITH_GMP
-   /// changes upper bound of column i to \p upper
+   /// changes upper bound of column i to \p upper (GMP only method)
    void changeUpperRational(int i, const mpq_t* upper);
 #endif
 
@@ -499,7 +533,7 @@ public:
    void changeBoundsRational(int i, const Rational& lower, const Rational& upper);
 
 #ifdef SOPLEX_WITH_GMP
-   /// changes bounds of column \p i to \p lower and \p upper
+   /// changes bounds of column \p i to \p lower and \p upper (GMP only method)
    void changeBoundsRational(int i, const mpq_t* lower, const mpq_t* upper);
 #endif
 
@@ -510,7 +544,7 @@ public:
    void changeObjRational(int i, const Rational& obj);
 
 #ifdef SOPLEX_WITH_GMP
-   /// changes objective coefficient of column i to \p obj
+   /// changes objective coefficient of column i to \p obj (GMP only method)
    void changeObjRational(int i, const mpq_t* obj);
 #endif
 
@@ -518,7 +552,7 @@ public:
    void changeElementRational(int i, int j, const Rational& val);
 
 #ifdef SOPLEX_WITH_GMP
-   /// changes matrix entry in row \p i and column \p j to \p val
+   /// changes matrix entry in row \p i and column \p j to \p val (GMP only method)
    void changeElementRational(int i, int j, const mpq_t* val);
 #endif
 
@@ -532,11 +566,11 @@ public:
 
    /// remove all rows with indices in array \p idx of size \p n; an array \p perm of size #numRowsRational() may be
    /// passed as buffer memory
-   void removeRowsRational(int idx[], int n, int perm[] = 0);
+   void removeRowsRational(int idx[], int n, int perm[] = nullptr);
 
    /// removes rows \p start to \p end including both; an array \p perm of size #numRowsRational() may be passed as
    /// buffer memory
-   void removeRowRangeRational(int start, int end, int perm[] = 0);
+   void removeRowRangeRational(int start, int end, int perm[] = nullptr);
 
    /// removes column i
    void removeColRational(int i);
@@ -548,11 +582,11 @@ public:
 
    /// remove all columns with indices in array \p idx of size \p n; an array \p perm of size #numColsRational() may be
    /// passed as buffer memory
-   void removeColsRational(int idx[], int n, int perm[] = 0);
+   void removeColsRational(int idx[], int n, int perm[] = nullptr);
 
    /// removes columns \p start to \p end including both; an array \p perm of size #numColsRational() may be passed as
    /// buffer memory
-   void removeColRangeRational(int start, int end, int perm[] = 0);
+   void removeColRangeRational(int start, int end, int perm[] = nullptr);
 
    /// clears the LP
    void clearLPRational();
@@ -560,29 +594,40 @@ public:
    /// synchronizes rational LP with real LP, i.e., copies real LP to rational LP, if sync mode is manual
    void syncLPRational();
 
-   //@}
+   ///@}
 
-
-   //**@name Solving and general solution query */
-   //@{
+   ///@name Solving and general solution query
+   ///@{
 
    /// optimize the given LP
-   SPxSolver::Status optimize();
+   typename SPxSolverBase<R>::Status optimize(volatile bool* interrupt = nullptr);
 
    // old name for backwards compatibility
-   SPxSolver::Status solve()
+   typename SPxSolverBase<R>::Status solve(volatile bool* interrupt = nullptr)
    {
-      return optimize();
+      return optimize(interrupt);
    }
 
    /// returns the current solver status
-   SPxSolver::Status status() const;
+   typename SPxSolverBase<R>::Status status() const;
 
    /// is stored primal solution feasible?
    bool isPrimalFeasible() const;
 
-   /// is a primal feasible solution available?
-   bool hasPrimal() const;
+   /// is a solution available (not neccessarily feasible)?
+   bool hasSol() const;
+
+   /// deprecated: use #hasSol() instead
+   bool hasPrimal() const
+   {
+      return hasSol();
+   }
+
+   /// deprecated: use #hasSol() instead
+   bool hasDual() const
+   {
+      return hasSol();
+   }
 
    /// is a primal unbounded ray available?
    bool hasPrimalRay() const;
@@ -590,107 +635,137 @@ public:
    /// is stored dual solution feasible?
    bool isDualFeasible() const;
 
-   /// is a dual feasible solution available?
-   bool hasDual() const;
-
    /// is Farkas proof of infeasibility available?
    bool hasDualFarkas() const;
 
-   //@}
+   /// sets the status to OPTIMAL in case the LP has been solved with unscaled violations
+   bool ignoreUnscaledViolations()
+   {
+      if(_status == SPxSolverBase<R>::OPTIMAL_UNSCALED_VIOLATIONS)
+      {
+         _status = SPxSolverBase<R>::OPTIMAL;
+         return true;
+      }
+      else
+         return false;
+   }
+   ///@}
 
 
-   //**@name Query for the real solution data */
-   //@{
+   ///@name Query for the real solution data
+   ///@{
 
    /// returns the objective value if a primal solution is available
-   Real objValueReal();
+   R objValueReal();
 
    /// gets the primal solution vector if available; returns true on success
-   bool getPrimalReal(VectorReal& vector);
+   bool getPrimal(VectorBase<R>& vector);
+   bool getPrimalReal(R* p_vector, int size);      // For SCIP compatibility
+   bool getPrimalRational(VectorRational& vector);
+
+   /// gets the activity for the \p i 'th row given the current primal solution
+   bool getRowActivity(int i, R& value);
+   bool getRowActivityRational(int i, Rational& value);
+
+   /// gets the activities for the rows in \p indices given the current primal solution;
+   /// all other elements of \p vector are left unchanged;
+   /// \p vector must have the same size as the total number of rows
+   bool getRowsActivity(const std::vector<int>& indices, VectorBase<R>& vector);
+   bool getRowsActivityReal(const std::vector<int>& indices, R* p_vector, int dim);
+   bool getRowsActivityRational(const std::vector<int>& indices, VectorRational& vector);
+
+   /// gets the activities for all rows given the current primal solution;
+   /// \p vector must have the same size as the total number of rows
+   bool getRowsActivity(VectorBase<R>& vector);
+   bool getRowsActivityReal(R* p_vector, int dim);
+   bool getRowsActivityRational(VectorRational& vector);
 
    /// gets the vector of slack values if available; returns true on success
-   bool getSlacksReal(VectorReal& vector);
+   bool getSlacksReal(VectorBase<R>& vector);
+   bool getSlacksReal(R* p_vector, int dim);
 
    /// gets the primal ray if available; returns true on success
-   bool getPrimalRayReal(VectorReal& vector);
+   bool getPrimalRay(VectorBase<R>& vector);
+   bool getPrimalRayReal(R* vector, int dim); /* For SCIP compatibility */
+   bool getPrimalRayRational(VectorRational& vector);
 
    /// gets the dual solution vector if available; returns true on success
-   bool getDualReal(VectorReal& vector);
+   bool getDual(VectorBase<R>& vector);
+   bool getDualReal(R* p_vector, int dim); /* For SCIP compatibility */
+   bool getDualRational(VectorRational& vector);
+
+   /// gets the activity for the \p i 'th column given the current dual solution
+   bool getColActivity(const int i, R& value);
+   bool getColActivityRational(const int i, Rational& value);
+
+   /// gets the activities for the columns in \p indices given the current dual solution;
+   /// all other elements of \p vector are left unchanged;
+   /// \p vector must have the same size as the total number of columns
+   bool getColsActivity(const std::vector<int>& indices, VectorBase<R>& vector);
+   bool getColsActivityReal(const std::vector<int>& indices, R* p_vector, const int dim);
+   bool getColsActivityRational(const std::vector<int>& indices, VectorRational& vector);
+
+   /// gets the activities for all columns given the current dual solution;
+   /// \p vector must have the same size as the total number of columns
+   bool getColsActivity(VectorBase<R>& vector);
+   bool getColsActivityReal(R* p_vector, const int dim);
+   bool getColsActivityRational(VectorRational& vector);
 
    /// gets the vector of reduced cost values if available; returns true on success
-   bool getRedCostReal(VectorReal& vector);
+   bool getRedCost(VectorBase<R>& vector);
+   bool getRedCostReal(R* vector, int dim); /* For SCIP compatibility */
+   bool getRedCostRational(VectorRational& vector);
 
    /// gets the Farkas proof if available; returns true on success
-   bool getDualFarkasReal(VectorReal& vector);
+   bool getDualFarkas(VectorBase<R>& vector);
+   bool getDualFarkasReal(R* vector, int dim);
+   bool getDualFarkasRational(VectorRational& vector);
 
    /// gets violation of bounds; returns true on success
-   bool getBoundViolationReal(Real& maxviol, Real& sumviol);
+   bool getBoundViolation(R& maxviol, R& sumviol);
+   bool getBoundViolationRational(Rational& maxviol, Rational& sumviol);
 
    /// gets violation of constraints; returns true on success
-   bool getRowViolationReal(Real& maxviol, Real& sumviol);
+   bool getRowViolation(R& maxviol, R& sumviol);
+   bool getRowViolationRational(Rational& maxviol, Rational& sumviol);
 
    /// gets violation of reduced costs; returns true on success
-   bool getRedCostViolationReal(Real& maxviol, Real& sumviol);
+   bool getRedCostViolation(R& maxviol, R& sumviol);
+   bool getRedCostViolationRational(Rational& maxviol, Rational& sumviol);
 
    /// gets violation of dual multipliers; returns true on success
-   bool getDualViolationReal(Real& maxviol, Real& sumviol);
+   bool getDualViolation(R& maxviol, R& sumviol);
+   bool getDualViolationRational(Rational& maxviol, Rational& sumviol);
 
-   //@}
+   ///@}
 
 
-   //**@name Query for the rational solution data */
-   //@{
+   ///@name Query for the rational solution data
+   ///@{
 
    /// returns the objective value if a primal solution is available
    Rational objValueRational();
 
-   /// gets the primal solution vector if available; returns true on success
-   bool getPrimalRational(VectorRational& vector);
-
    /// gets the vector of slack values if available; returns true on success
    bool getSlacksRational(VectorRational& vector);
 
-   /// gets the primal ray if LP is unbounded; returns true on success
-   bool getPrimalRayRational(VectorRational& vector);
-
-   /// gets the dual solution vector if available; returns true on success
-   bool getDualRational(VectorRational& vector);
-
-   /// gets the vector of reduced cost values if available; returns true on success
-   bool getRedCostRational(VectorRational& vector);
-
-   /// gets the Farkas proof if LP is infeasible; returns true on success
-   bool getDualFarkasRational(VectorRational& vector);
-
-   /// gets violation of bounds; returns true on success
-   bool getBoundViolationRational(Rational& maxviol, Rational& sumviol);
-
-   /// gets violation of constraints; returns true on success
-   bool getRowViolationRational(Rational& maxviol, Rational& sumviol);
-
-   /// gets violation of reduced costs; returns true on success
-   bool getRedCostViolationRational(Rational& maxviol, Rational& sumviol);
-
-   /// gets violation of dual multipliers; returns true on success
-   bool getDualViolationRational(Rational& maxviol, Rational& sumviol);
-
 #ifdef SOPLEX_WITH_GMP
-   /// gets the primal solution vector if available; returns true on success
+   /// gets the primal solution vector if available; returns true on success (GMP only method)
    bool getPrimalRational(mpq_t* vector, const int size);
 
-   /// gets the vector of slack values if available; returns true on success
+   /// gets the vector of slack values if available; returns true on success (GMP only method)
    bool getSlacksRational(mpq_t* vector, const int size);
 
-   /// gets the primal ray if LP is unbounded; returns true on success
+   /// gets the primal ray if LP is unbounded; returns true on success (GMP only method)
    bool getPrimalRayRational(mpq_t* vector, const int size);
 
-   /// gets the dual solution vector if available; returns true on success
+   /// gets the dual solution vector if available; returns true on success (GMP only method)
    bool getDualRational(mpq_t* vector, const int size);
 
-   /// gets the vector of reduced cost values if available; returns true on success
+   /// gets the vector of reduced cost values if available; returns true on success (GMP only method)
    bool getRedCostRational(mpq_t* vector, const int size);
 
-   /// gets the Farkas proof if LP is infeasible; returns true on success
+   /// gets the Farkas proof if LP is infeasible; returns true on success (GMP only method)
    bool getDualFarkasRational(mpq_t* vector, const int size);
 #endif
 
@@ -712,70 +787,74 @@ public:
    /// get size of largest denominator in dual solution
    int dmaxSizeDualRational(const int base = 2);
 
-   //@}
+   ///@}
 
 
-   //**@name Access and modification of basis information */
-   //@{
+   ///@name Access and modification of basis information
+   ///@{
 
    /// is an advanced starting basis available?
    bool hasBasis() const;
 
    /// returns the current basis status
-   SPxBasis::SPxStatus basisStatus() const;
+   typename SPxBasisBase<R>::SPxStatus basisStatus() const;
 
    /// returns basis status for a single row
-   SPxSolver::VarStatus basisRowStatus(int row) const;
+   typename  SPxSolverBase<R>::VarStatus basisRowStatus(int row) const;
 
    /// returns basis status for a single column
-   SPxSolver::VarStatus basisColStatus(int col) const;
+   typename SPxSolverBase<R>::VarStatus basisColStatus(int col) const;
 
    /// gets current basis via arrays of statuses
-   void getBasis(SPxSolver::VarStatus rows[], SPxSolver::VarStatus cols[]) const;
+   void getBasis(typename SPxSolverBase<R>::VarStatus rows[],
+                 typename SPxSolverBase<R>::VarStatus cols[]) const;
 
    /// gets the indices of the basic columns and rows; basic column n gives value n, basic row m gives value -1-m
    void getBasisInd(int* bind) const;
 
-   /// compute condition number estimate based on the diagonal of the LU factorization; returns true on success
-   /// type = 0: max/min ratio
-   /// type = 1: trace of U (sum of diagonal elements)
-   /// type = 2: product of diagonal elements
-   bool getFastCondition(Real& condition, int type = 0);
+   /** compute one of several matrix metrics based on the diagonal of the LU factorization
+    *  type = 0: max/min ratio
+    *  type = 1: trace of U (sum of diagonal elements)
+    *  type = 2: determinant (product of diagonal elements)
+    */
+   bool getBasisMetric(R& metric, int type = 0);
 
    /// computes an estimated condition number for the current basis matrix using the power method; returns true on success
-   bool getEstimatedCondition(Real& condition);
+   bool getEstimatedCondition(R& condition);
 
    /// computes the exact condition number for the current basis matrix using the power method; returns true on success
-   bool getExactCondition(Real& condition);
+   bool getExactCondition(R& condition);
 
    /// computes row \p r of basis inverse; returns true on success
    /// @param r which row of the basis inverse is computed
    /// @param coef values of result vector (not packed but scattered)
-   /// @param inds indices of result vector (NULL if not to be used)
+   /// @param inds indices of result vector (nullptr if not to be used)
    /// @param ninds number of nonzeros in result vector
    /// @param unscale determines whether the result should be unscaled according to the original LP data
-   bool getBasisInverseRowReal(int r, Real* coef, int* inds = NULL, int* ninds = NULL, bool unscale = true);
+   bool getBasisInverseRowReal(int r, R* coef, int* inds = nullptr, int* ninds = nullptr,
+                               bool unscale = true);
 
    /// computes column \p c of basis inverse; returns true on success
    /// @param c which column of the basis inverse is computed
    /// @param coef values of result vector (not packed but scattered)
-   /// @param inds indices of result vector (NULL if not to be used)
+   /// @param inds indices of result vector (nullptr if not to be used)
    /// @param ninds number of nonzeros in result vector
    /// @param unscale determines whether the result should be unscaled according to the original LP data
-   bool getBasisInverseColReal(int c, Real* coef, int* inds = NULL, int* ninds = NULL, bool unscale = true);
+   bool getBasisInverseColReal(int c, R* coef, int* inds = nullptr, int* ninds = nullptr,
+                               bool unscale = true);
 
    /// computes dense solution of basis matrix B * \p sol = \p rhs; returns true on success
-   bool getBasisInverseTimesVecReal(Real* rhs, Real* sol, bool unscale = true);
+   bool getBasisInverseTimesVecReal(R* rhs, R* sol, bool unscale = true);
 
    /// multiply with basis matrix; B * \p vec (inplace)
    /// @param vec (dense) vector to be multiplied with
    /// @param unscale determines whether the result should be unscaled according to the original LP data
-   bool multBasis(Real* vec, bool unscale = true);
+   bool multBasis(R* vec, bool unscale = true);
 
    /// multiply with transpose of basis matrix; \p vec * B^T (inplace)
    /// @param vec (dense) vector to be multiplied with
    /// @param unscale determines whether the result should be unscaled according to the original LP data
-   bool multBasisTranspose(Real* vec, bool unscale = true);
+   bool multBasisTranspose(R* vec, bool unscale = true);
 
    /// compute rational basis inverse; returns true on success
    bool computeBasisInverseRational();
@@ -796,19 +875,32 @@ public:
    bool getBasisInverseTimesVecRational(const SVectorRational& rhs, SSVectorRational& sol);
 
    /// sets starting basis via arrays of statuses
-   void setBasis(const SPxSolver::VarStatus rows[], const SPxSolver::VarStatus cols[]);
+   void setBasis(const typename SPxSolverBase<R>::VarStatus rows[],
+                 const typename SPxSolverBase<R>::VarStatus cols[]);
 
    /// clears starting basis
    void clearBasis();
 
-   //@}
+   ///@}
 
 
-   //**@name Statistical information */
-   //@{
+   ///@name Statistical information
+   ///@{
 
    /// number of iterations since last call to solve
    int numIterations() const;
+
+   /// number of iterative refinements
+   int numRefinements() const;
+
+   /// number of precision boosts since last call to solve
+   int numPrecisionBoosts() const;
+
+   /// number of iterations in higher precision since last call to solve
+   int numIterationsBoosted() const;
+
+   /// time spen in higher precision since last call to solve
+   Real precisionBoostTime() const;
 
    /// time spent in last call to solve
    Real solveTime() const;
@@ -831,52 +923,76 @@ public:
    /// name of currently loaded ratiotester
    const char* getRatiotesterName();
 
-   //@}
+   ///@}
 
 
-   //**@name File I/O */
-   //@{
+   ///@name File I/O
+   ///@{
 
    /// reads LP file in LP or MPS format according to READMODE parameter; gets row names, column names, and
    /// integer variables if desired; returns true on success
-   bool readFile(const char* filename, NameSet* rowNames = 0, NameSet* colNames = 0, DIdxSet* intVars = 0);
+   bool readFile(const char* filename, NameSet* rowNames = nullptr, NameSet* colNames = nullptr,
+                 DIdxSet* intVars = nullptr);
 
+   /// Templated write function
+   /// Real
    /// writes real LP to file; LP or MPS format is chosen from the extension in \p filename; if \p rowNames and \p
-   /// colNames are \c NULL, default names are used; if \p intVars is not \c NULL, the variables contained in it are
+   /// colNames are \c nullptr, default names are used; if \p intVars is not \c nullptr, the variables contained in it are
    /// marked as integer; returns true on success
-   bool writeFileReal(const char* filename, const NameSet* rowNames = 0, const NameSet* colNames = 0, const DIdxSet* intvars = 0, const bool unscale = true) const;
-
+   /// Rational
    /// writes rational LP to file; LP or MPS format is chosen from the extension in \p filename; if \p rowNames and \p
-   /// colNames are \c NULL, default names are used; if \p intVars is not \c NULL, the variables contained in it are
+   /// colNames are \c nullptr, default names are used; if \p intVars is not \c nullptr, the variables contained in it are
    /// marked as integer; returns true on success
-   bool writeFileRational(const char* filename, const NameSet* rowNames = 0, const NameSet* colNames = 0, const DIdxSet* intvars = 0) const;
+   bool writeFile(const char* filename, const NameSet* rowNames = nullptr,
+                  const NameSet* colNames = nullptr,
+                  const DIdxSet* intvars = nullptr, const bool unscale = true,
+                  const bool writeZeroObjective = false) const;
+
+   bool writeFileRational(const char* filename, const NameSet* rowNames = nullptr,
+                          const NameSet* colNames = nullptr, const DIdxSet* intvars = nullptr,
+                          const bool writeZeroObjective = false) const;
+
+   /* For SCIP compatibility */
+   bool writeFileReal(const char* filename, const NameSet* rowNames = nullptr,
+                      const NameSet* colNames = nullptr,
+                      const DIdxSet* intvars = nullptr, const bool unscale = true,
+                      const bool writeZeroObjective = false) const;
 
    /// writes the dual of the real LP to file; LP or MPS format is chosen from the extension in \p filename;
-   /// if \p rowNames and \p colNames are \c NULL, default names are used; if \p intVars is not \c NULL,
+   /// if \p rowNames and \p colNames are \c nullptr, default names are used; if \p intVars is not \c nullptr,
    /// the variables contained in it are marked as integer; returns true on success
-   bool writeDualFileReal(const char* filename, const NameSet* rowNames = 0, const NameSet* colNames = 0, const DIdxSet* intvars = 0) const;
+   bool writeDualFileReal(const char* filename, const NameSet* rowNames = nullptr,
+                          const NameSet* colNames = nullptr, const DIdxSet* intvars = nullptr,
+                          const bool writeZeroObjective = false) const;
 
-   /// reads basis information from \p filename and returns true on success; if \p rowNames and \p colNames are \c NULL,
+   /// reads basis information from \p filename and returns true on success; if \p rowNames and \p colNames are \c nullptr,
    /// default names are assumed; returns true on success
-   bool readBasisFile(const char* filename, const NameSet* rowNames = 0, const NameSet* colNames = 0);
+   bool readBasisFile(const char* filename, const NameSet* rowNames = nullptr,
+                      const NameSet* colNames = nullptr);
 
-   /// writes basis information to \p filename; if \p rowNames and \p colNames are \c NULL, default names are used;
+   /// writes basis information to \p filename; if \p rowNames and \p colNames are \c nullptr, default names are used;
    /// returns true on success
-   bool writeBasisFile(const char* filename, const NameSet* rowNames = 0, const NameSet* colNames = 0, const bool cpxFormat = false) const;
+   bool writeBasisFile(const char* filename, const NameSet* rowNames = nullptr,
+                       const NameSet* colNames = nullptr,
+                       const bool cpxFormat = false) const;
 
-   /// writes internal LP, basis information, and parameter settings; if \p rowNames and \p colNames are \c NULL,
+   /// writes internal LP, basis information, and parameter settings; if \p rowNames and \p colNames are \c nullptr,
    /// default names are used
-   void writeStateReal(const char* filename, const NameSet* rowNames = 0, const NameSet* colNames = 0, const bool cpxFormat = false) const;
+   void writeStateReal(const char* filename, const NameSet* rowNames = nullptr,
+                       const NameSet* colNames = nullptr,
+                       const bool cpxFormat = false, const bool writeZeroObjective = false) const;
 
-   /// writes internal LP, basis information, and parameter settings; if \p rowNames and \p colNames are \c NULL,
+   /// writes internal LP, basis information, and parameter settings; if \p rowNames and \p colNames are \c nullptr,
    /// default names are used
-   void writeStateRational(const char* filename, const NameSet* rowNames = 0, const NameSet* colNames = 0, const bool cpxFormat = false) const;
+   void writeStateRational(const char* filename, const NameSet* rowNames = nullptr,
+                           const NameSet* colNames = nullptr, const bool cpxFormat = false,
+                           const bool writeZeroObjective = false) const;
 
-   //@}
+   ///@}
 
 
-   //**@name Parameters */
-   //@{
+   ///@name Parameters
+   ///@{
 
    /// boolean parameters
    typedef enum
@@ -893,42 +1009,74 @@ public:
       /// should a rational factorization be performed after iterative refinement?
       RATFAC = 3,
 
-      /// should the decomposition based dual simplex be used to solve the LP? Setting this to true forces the solve mode to
-      /// SOLVEMODE_REAL and the basis representation to REPRESENTATION_ROW
-      USEDECOMPDUALSIMPLEX = 4,
-
-      /// should the degeneracy be computed for each basis?
-      COMPUTEDEGEN = 5,
-
-      /// should the dual of the complementary problem be used in the decomposition simplex?
-      USECOMPDUAL = 6,
-
-      /// should row and bound violations be computed explicitly in the update of reduced problem in the decomposition simplex
-      EXPLICITVIOL = 7,
-
       /// should cycling solutions be accepted during iterative refinement?
-      ACCEPTCYCLING = 8,
+      ACCEPTCYCLING = 4,
 
       /// apply rational reconstruction after each iterative refinement?
-      RATREC = 9,
+      RATREC = 5,
 
       /// round scaling factors for iterative refinement to powers of two?
-      POWERSCALING = 10,
+      POWERSCALING = 6,
 
       /// continue iterative refinement with exact basic solution if not optimal?
-      RATFACJUMP = 11,
+      RATFACJUMP = 7,
 
       /// use bound flipping also for row representation?
-      ROWBOUNDFLIPS = 12,
+      ROWBOUNDFLIPS = 8,
 
       /// use persistent scaling?
-      PERSISTENTSCALING = 13,
+      PERSISTENTSCALING = 9,
 
       /// perturb the entire problem or only the relevant bounds of s single pivot?
-      FULLPERTURBATION = 14,
+      FULLPERTURBATION = 10,
+
+      /// re-optimize the original problem to get a proof (ray) of infeasibility/unboundedness?
+      ENSURERAY = 11,
+
+      /// try to enforce that the optimal solution is a basic solution
+      FORCEBASIC = 12,
+
+      // enable presolver SingletonCols in PaPILO?
+      SIMPLIFIER_SINGLETONCOLS = 13,
+
+      // enable presolver ConstraintPropagation in PaPILO?
+      SIMPLIFIER_CONSTRAINTPROPAGATION = 14,
+
+      // enable presolver ParallelRowDetection in PaPILO?
+      SIMPLIFIER_PARALLELROWDETECTION = 15,
+
+      // enable presolver ParallelColDetection in PaPILO?
+      SIMPLIFIER_PARALLELCOLDETECTION = 16,
+
+      // enable presolver SingletonStuffing in PaPILO?
+      SIMPLIFIER_SINGLETONSTUFFING = 17,
+
+      // enable presolver DualFix in PaPILO?
+      SIMPLIFIER_DUALFIX = 18,
+
+      // enable presolver FixContinuous in PaPILO?
+      SIMPLIFIER_FIXCONTINUOUS = 19,
+
+      // enable presolver DominatedCols in PaPILO?
+      SIMPLIFIER_DOMINATEDCOLS = 20,
+
+      // enable iterative refinement ?
+      ITERATIVE_REFINEMENT = 21,
+
+      /// adapt tolerances to the multiprecision used
+      ADAPT_TOLS_TO_MULTIPRECISION = 22,
+
+      /// enable precision boosting ?
+      PRECISION_BOOSTING = 23,
+
+      /// boosted solver start from last basis
+      BOOSTED_WARM_START = 24,
+
+      /// try different settings when solve fails
+      RECOVERY_MECHANISM = 25,
 
       /// number of boolean parameters
-      BOOLPARAM_COUNT = 15
+      BOOLPARAM_COUNT = 26
    } BoolParam;
 
    /// integer parameters
@@ -1006,23 +1154,21 @@ public:
       /// mode for solution polishing
       SOLUTION_POLISHING = 23,
 
-      /// the number of iterations before the decomposition simplex initialisation is terminated.
-      DECOMP_ITERLIMIT = 24,
-
-      /// the maximum number of rows that are added in each iteration of the decomposition based simplex
-      DECOMP_MAXADDEDROWS = 25,
-
-      /// the iteration frequency at which the decomposition solve output is displayed.
-      DECOMP_DISPLAYFREQ = 26,
-
-      /// the verbosity of the decomposition based simplex
-      DECOMP_VERBOSITY = 27,
-
       /// print condition number during the solve
-      PRINTCONDITION = 28,
+      PRINTBASISMETRIC = 24,
+
+      /// type of timer for statistics
+      STATTIMER = 25,
+
+      // maximum number of digits for the multiprecision type
+      MULTIPRECISION_LIMIT = 26,
+
+      ///@todo precision-boosting find better parameter name
+      /// after how many simplex pivots do we store the advanced and stable basis, 1 = every iterations
+      STORE_BASIS_SIMPLEX_FREQ = 27,
 
       /// number of integer parameters
-      INTPARAM_COUNT = 29
+      INTPARAM_COUNT = 28
    } IntParam;
 
    /// values for parameter OBJSENSE
@@ -1093,10 +1239,16 @@ public:
    /// values for parameter SIMPLIFIER
    enum
    {
-      /// no simplifier
+      /// disabling presolving
       SIMPLIFIER_OFF = 0,
 
-      /// automatic choice
+      /// using internal presolving methods
+      SIMPLIFIER_INTERNAL = 3,
+
+      /// using the presolve lib papilo
+      SIMPLIFIER_PAPILO = 2,
+
+      /// SoPlex chooses automatically (currently always "internal")
       SIMPLIFIER_AUTO = 1
    };
 
@@ -1118,7 +1270,7 @@ public:
       /// geometric mean scaling on rows and columns, max 8 rounds
       SCALER_GEO8 = 4,
 
-       /// least square scaling
+      /// least square scaling
       SCALER_LEASTSQ = 5,
 
       /// geometric mean scaling (max 8 rounds) followed by equilibrium scaling (rows and columns)
@@ -1342,8 +1494,17 @@ public:
       /// objective offset
       OBJ_OFFSET = 23,
 
+      /// minimal Markowitz threshold to control sparsity/stability in LU factorization
+      MIN_MARKOWITZ = 24,
+
+      /// minimal modification threshold to apply presolve reductions
+      SIMPLIFIER_MODIFYROWFAC = 25,
+
+      /// factor by which the precision of the floating-point solver is multiplied
+      PRECISION_BOOSTING_FACTOR = 26,
+
       /// number of real parameters
-      REALPARAM_COUNT = 24
+      REALPARAM_COUNT = 27
    } RealParam;
 
 #ifdef SOPLEX_WITH_RATIONALPARAM
@@ -1359,76 +1520,80 @@ public:
    class Settings
    {
    public:
-      static struct BoolParam {
+      static struct BoolParam
+      {
          /// constructor
          BoolParam();
          /// array of names for boolean parameters
-         std::string name[SoPlex::BOOLPARAM_COUNT];
+         std::string name[SoPlexBase<R>::BOOLPARAM_COUNT];
          /// array of descriptions for boolean parameters
-         std::string description[SoPlex::BOOLPARAM_COUNT];
+         std::string description[SoPlexBase<R>::BOOLPARAM_COUNT];
          /// array of default values for boolean parameters
-         bool defaultValue[SoPlex::BOOLPARAM_COUNT];
+         bool defaultValue[SoPlexBase<R>::BOOLPARAM_COUNT];
       } boolParam;
 
-      static struct IntParam {
+      static struct IntParam
+      {
          /// constructor
          IntParam();
-          /// array of names for integer parameters
-         std::string name[SoPlex::INTPARAM_COUNT];
+         /// array of names for integer parameters
+         std::string name[SoPlexBase<R>::INTPARAM_COUNT];
          /// array of descriptions for integer parameters
-         std::string description[SoPlex::INTPARAM_COUNT];
+         std::string description[SoPlexBase<R>::INTPARAM_COUNT];
          /// array of default values for integer parameters
-         int defaultValue[SoPlex::INTPARAM_COUNT];
+         int defaultValue[SoPlexBase<R>::INTPARAM_COUNT];
          /// array of lower bounds for int parameter values
-         int lower[SoPlex::INTPARAM_COUNT];
+         int lower[SoPlexBase<R>::INTPARAM_COUNT];
          /// array of upper bounds for int parameter values
-         int upper[SoPlex::INTPARAM_COUNT];
+         int upper[SoPlexBase<R>::INTPARAM_COUNT];
       } intParam;
 
-      static struct RealParam {
+      static struct RealParam
+      {
          /// constructor
          RealParam();
          /// array of names for real parameters
-         std::string name[SoPlex::REALPARAM_COUNT];
+         std::string name[SoPlexBase<R>::REALPARAM_COUNT];
          /// array of descriptions for real parameters
-         std::string description[SoPlex::REALPARAM_COUNT];
+         std::string description[SoPlexBase<R>::REALPARAM_COUNT];
          /// array of default values for real parameters
-         Real defaultValue[SoPlex::REALPARAM_COUNT];
+         Real defaultValue[SoPlexBase<R>::REALPARAM_COUNT];
          /// array of lower bounds for real parameter values
-         Real lower[SoPlex::REALPARAM_COUNT];
+         Real lower[SoPlexBase<R>::REALPARAM_COUNT];
          /// array of upper bounds for real parameter values
-         Real upper[SoPlex::REALPARAM_COUNT];
+         Real upper[SoPlexBase<R>::REALPARAM_COUNT];
       } realParam;
 
 #ifdef SOPLEX_WITH_RATIONALPARAM
-      static struct RationalParam {
+      static struct RationalParam
+      {
          /// constructor
          RationalParam();
          /// array of names for rational parameters
-         std::string name[SoPlex::RATIONALPARAM_COUNT];
+         std::string name[SoPlexBase<R>::RATIONALPARAM_COUNT];
          /// array of descriptions for rational parameters
-         std::string description[SoPlex::RATIONALPARAM_COUNT];
+         std::string description[SoPlexBase<R>::RATIONALPARAM_COUNT];
          /// array of default values for rational parameters
-         Rational defaultValue[SoPlex::RATIONALPARAM_COUNT];
+         Rational defaultValue[SoPlexBase<R>::RATIONALPARAM_COUNT];
          /// array of lower bounds for rational parameter values
-         Rational lower[SoPlex::RATIONALPARAM_COUNT];
+         Rational lower[SoPlexBase<R>::RATIONALPARAM_COUNT];
          /// array of upper bounds for rational parameter values
-         Rational upper[SoPlex::RATIONALPARAM_COUNT];
+         Rational upper[SoPlexBase<R>::RATIONALPARAM_COUNT];
       } rationalParam;
 #endif
 
       /// array of current boolean parameter values
-      bool _boolParamValues[SoPlex::BOOLPARAM_COUNT];
+      bool _boolParamValues[SoPlexBase<R>::BOOLPARAM_COUNT];
 
       /// array of current integer parameter values
-      int _intParamValues[SoPlex::INTPARAM_COUNT];
+      int _intParamValues[SoPlexBase<R>::INTPARAM_COUNT];
 
       /// array of current real parameter values
-      Real _realParamValues[SoPlex::REALPARAM_COUNT];
+      Real _realParamValues[SoPlexBase<R>::REALPARAM_COUNT];
 
 #ifdef SOPLEX_WITH_RATIONALPARAM
       /// array of current rational parameter values
-      Rational _rationalParamValues[SoPlex::RATIONALPARAM_COUNT];
+      Rational _rationalParamValues[SoPlexBase<R>::RATIONALPARAM_COUNT];
 #endif
 
       /// default constructor initializing default settings
@@ -1460,6 +1625,9 @@ public:
    /// returns current parameter settings
    const Settings& settings() const;
 
+   /// returns current tolerances
+   const std::shared_ptr<Tolerances> tolerances() const;
+
    /// sets boolean parameter value; returns true on success
    bool setBoolParam(const BoolParam param, const bool value, const bool init = true);
 
@@ -1484,19 +1652,23 @@ public:
    void printUserSettings();
 
    /// writes settings file; returns true on success
-   bool saveSettingsFile(const char* filename, const bool onlyChanged = false) const;
+   bool saveSettingsFile(const char* filename, const bool onlyChanged = false,
+                         int solvemode = 1) const;
 
    /// reads settings file; returns true on success
    bool loadSettingsFile(const char* filename);
 
    /// parses one setting string and returns true on success; note that string is modified
-   bool parseSettingsString(char* line);
+   bool parseSettingsString(char* str);
 
-   //@}
+   ///@}
 
 
-   //**@name Statistics */
-   //@{
+   ///@name Statistics
+   ///@{
+
+   /// set statistic timers to a certain type
+   void setTimings(const Timer::TYPE ttype);
 
    /// prints solution statistics
    void printSolutionStatistics(std::ostream& os);
@@ -1511,21 +1683,26 @@ public:
    void printStatistics(std::ostream& os);
 
    /// prints status
-   void printStatus(std::ostream& os, SPxSolver::Status status);
 
-   //@}
+   void printStatus(std::ostream& os, typename SPxSolverBase<R>::Status status);
+
+   ///@}
 
 
-   //**@name Miscellaneous */
-   //@{
+   ///@name Miscellaneous
+   ///@{
 
    /// prints version and compilation options
    void printVersion() const;
 
+   /// prints external libraries
+   void printExternalCodes() const;
+
    /// checks if real LP and rational LP are in sync; dimensions will always be compared,
    /// vector and matrix values only if the respective parameter is set to true.
    /// If quiet is set to true the function will only display which vectors are different.
-   bool areLPsInSync(const bool checkVecVals = true, const bool checkMatVals = false, const bool quiet = false) const;
+   bool areLPsInSync(const bool checkVecVals = true, const bool checkMatVals = false,
+                     const bool quiet = false) const;
 
    /// set the random seeds of the solver instance
    void setRandomSeed(unsigned int seed);
@@ -1533,12 +1710,12 @@ public:
    /// returns the current random seed of the solver instance
    unsigned int randomSeed() const;
 
-   //@}
+   ///@}
 
 private:
 
-   //**@name Statistics on solving process */
-   //@{
+   ///@name Statistics on solving process
+   ///@{
 
    /// class of statistics
    class Statistics;
@@ -1546,13 +1723,15 @@ private:
    /// statistics since last call to solveReal() or solveRational()
    Statistics* _statistics;
 
-   //@}
+   ///@}
 
 
-   //**@name Parameter settings */
-   //@{
+   ///@name Parameter settings
+   ///@{
 
    Settings* _currentSettings;
+
+   std::shared_ptr<Tolerances> _tolerances;
 
    Rational _rationalPosInfty;
    Rational _rationalNegInfty;
@@ -1560,83 +1739,165 @@ private:
    Rational _rationalOpttol;
    Rational _rationalMaxscaleincr;
 
-   //@}
+   ///@}
 
 
-   //**@name Data for the real LP */
-   //@{
+   ///@name Data for the real LP
+   ///@{
 
-   SPxSolver _solver;
-   SLUFactor _slufactor;
-   SPxMainSM _simplifierMainSM;
-   SPxEquiliSC _scalerUniequi;
-   SPxEquiliSC _scalerBiequi;
-   SPxGeometSC _scalerGeo1;
-   SPxGeometSC _scalerGeo8;
-   SPxGeometSC _scalerGeoequi;
-   SPxLeastSqSC _scalerLeastsq;
-   SPxWeightST _starterWeight;
-   SPxSumST _starterSum;
-   SPxVectorST _starterVector;
-   SPxAutoPR _pricerAuto;
-   SPxDantzigPR _pricerDantzig;
-   SPxParMultPR _pricerParMult;
-   SPxDevexPR _pricerDevex;
-   SPxSteepPR _pricerQuickSteep;
-   SPxSteepExPR _pricerSteep;
-   SPxDefaultRT _ratiotesterTextbook;
-   SPxHarrisRT _ratiotesterHarris;
-   SPxFastRT _ratiotesterFast;
-   SPxBoundFlippingRT _ratiotesterBoundFlipping;
+   SPxSolverBase<R> _solver;
+   SLUFactor<R> _slufactor;
+   SPxMainSM<R> _simplifierMainSM;
+   Presol<R> _simplifierPaPILO;
+   SPxEquiliSC<R> _scalerUniequi;
+   SPxEquiliSC<R> _scalerBiequi;
+   SPxGeometSC<R> _scalerGeo1;
+   SPxGeometSC<R> _scalerGeo8;
+   SPxGeometSC<R> _scalerGeoequi;
+   SPxLeastSqSC<R> _scalerLeastsq;
+   SPxWeightST<R> _starterWeight;
+   SPxSumST<R> _starterSum;
+   SPxVectorST<R> _starterVector;
+   SPxAutoPR<R> _pricerAuto;
+   SPxDantzigPR<R> _pricerDantzig;
+   SPxParMultPR<R> _pricerParMult;
+   SPxDevexPR<R> _pricerDevex;
+   SPxSteepPR<R> _pricerQuickSteep;
+   SPxSteepExPR<R> _pricerSteep;
+   SPxDefaultRT<R> _ratiotesterTextbook;
+   SPxHarrisRT<R> _ratiotesterHarris;
+   SPxFastRT<R> _ratiotesterFast;
+   SPxBoundFlippingRT<R> _ratiotesterBoundFlipping;
 
-   SPxLPReal* _realLP; // the real LP is also used as the original LP for the decomposition dual simplex
-   SPxLPReal* _decompLP; // used to store the original LP for the decomposition dual simplex
-   SPxSimplifier* _simplifier;
-   SPxScaler* _scaler;
-   SPxStarter* _starter;
+   SPxLPBase<R>* _realLP;
+   SPxSimplifier<R>* _simplifier;
+   SPxScaler<R>* _scaler;
+   SPxStarter<R>* _starter;
 
-   bool _isRealLPLoaded; // true indicates that the original LP is loaded in the _solver variable, hence all actions 
-                         // are performed on the original LP.
+#ifdef SOPLEX_WITH_BOOST
+#ifdef SOPLEX_WITH_MPFR
+   //----------------------------- BOOSTED SOLVER -----------------------------
+   // multiprecision type used for the boosted solver
+   using BP = number<mpfr_float_backend<0>, et_off>;
+#else
+#ifdef SOPLEX_WITH_GMP
+   using BP = number<gmp_float<50>, et_off>;
+#else
+   using BP = number<cpp_dec_float<50>, et_off>;
+#endif
+#endif
+#else
+   using BP = double;
+#endif
+
+   // boosted solver object
+   SPxSolverBase<BP> _boostedSolver;
+
+   // ------------- Main attributes for precision boosting
+
+   int _initialPrecision   = 50; // initial number of digits for multiprecision
+   bool _boostingLimitReached; // true if BP::default_precision() > max authorized number of digits
+   bool _switchedToBoosted; // true if _boostedSolver is used instead of _solver to cope with the numerical failure of _solver
+   // this attribute remembers wether we are testing feasibility (1), unboundedness (2) or neither (0)
+   // it is used when storing/loading the right basis in precision boosting.
+   // example: if _certificateMode == 1, it is the basis for the feasibility LP that should be stored/loaded.
+   int _certificateMode;
+
+   // ------------- Buffers for statistics of precision boosting
+
+   // ideally these four attributes would be local variables, however the precision boosting loop
+   // wraps the solve in a way that it is complicated to declare these variables locally.
+   int _lastStallPrecBoosts; // number of previous stalling precision boosts
+   bool _factorSolNewBasisPrecBoost; // false if the current basis has already been factorized (no new iterations have been done)
+   int _nextRatrecPrecBoost; // the iteration during or after which rational reconstruction can be performed
+   // buffer storing the number of iterations before a given precision boost
+   // used to detect stalling (_prevIterations < _statistics->iterations)
+   int _prevIterations;
+
+   // ------------- Tolerances Ratios
+
+   /// ratios for computing the tolerances for precision boosting
+   /// ratio denotes the proportion of precision used by the tolerance
+   /// e.g. ratio = 0.65, precision = 100 digits, new tol = 10^(0.65*100)
+   Real _tolPrecisionRatio = 0.65;
+   Real _epsZeroPrecisionRatio = 1.0;
+   Real _epsFactorPrecisionRatio = 1.25;
+   Real _epsUpdatePrecisionRatio = 1.0;
+   Real _epsPivotPrecisionRatio = 0.625;
+
+   // ------------- [Boosted] SLUFactor, Pricers, RatioTesters, Scalers, Simplifiers
+
+   SLUFactor<BP> _boostedSlufactor;
+
+   SPxAutoPR<BP> _boostedPricerAuto;
+   SPxDantzigPR<BP> _boostedPricerDantzig;
+   SPxParMultPR<BP> _boostedPricerParMult;
+   SPxDevexPR<BP> _boostedPricerDevex;
+   SPxSteepPR<BP> _boostedPricerQuickSteep;
+   SPxSteepExPR<BP> _boostedPricerSteep;
+
+   SPxDefaultRT<BP> _boostedRatiotesterTextbook;
+   SPxHarrisRT<BP> _boostedRatiotesterHarris;
+   SPxFastRT<BP> _boostedRatiotesterFast;
+   SPxBoundFlippingRT<BP> _boostedRatiotesterBoundFlipping;
+
+   SPxScaler<BP>* _boostedScaler;
+   SPxSimplifier<BP>* _boostedSimplifier;
+
+   SPxEquiliSC<BP> _boostedScalerUniequi;
+   SPxEquiliSC<BP> _boostedScalerBiequi;
+   SPxGeometSC<BP> _boostedScalerGeo1;
+   SPxGeometSC<BP> _boostedScalerGeo8;
+   SPxGeometSC<BP> _boostedScalerGeoequi;
+   SPxLeastSqSC<BP> _boostedScalerLeastsq;
+
+   SPxMainSM<BP> _boostedSimplifierMainSM;
+   Presol<BP> _boostedSimplifierPaPILO;
+
+   //--------------------------------------------------------------------------
+
+   bool _isRealLPLoaded; // true indicates that the original LP is loaded in the _solver variable, hence all actions
+   // are performed on the original LP.
    bool _isRealLPScaled;
    bool _applyPolishing;
 
-   DVectorReal _manualLower;
-   DVectorReal _manualUpper;
-   DVectorReal _manualLhs;
-   DVectorReal _manualRhs;
-   DVectorReal _manualObj;
-   SPxLPReal _manualRealLP;
+   VectorBase<R> _manualLower;
+   VectorBase<R> _manualUpper;
+   VectorBase<R> _manualLhs;
+   VectorBase<R> _manualRhs;
+   VectorBase<R> _manualObj;
+   SPxLPBase<R> _manualRealLP;
 
-   //@}
+   ///@}
 
 
-   //**@name Data for the rational LP */
-   //@{
+   ///@name Data for the rational LP
+   ///@{
 
    SPxLPRational* _rationalLP;
    SLUFactorRational _rationalLUSolver;
    DataArray<int> _rationalLUSolverBind;
 
    LPColSetRational _slackCols;
-   DVectorRational _unboundedLower;
-   DVectorRational _unboundedUpper;
-   DVectorRational _unboundedLhs;
-   DVectorRational _unboundedRhs;
+   VectorRational _unboundedLower;
+   VectorRational _unboundedUpper;
+   VectorRational _unboundedLhs;
+   VectorRational _unboundedRhs;
    DSVectorRational _tauColVector;
-   DVectorRational _feasObj;
-   DVectorRational _feasLhs;
-   DVectorRational _feasRhs;
-   DVectorRational _feasLower;
-   DVectorRational _feasUpper;
-   DVectorRational _modLower;
-   DVectorRational _modUpper;
-   DVectorRational _modLhs;
-   DVectorRational _modRhs;
-   DVectorRational _modObj;
+   VectorRational _feasObj;
+   VectorRational _feasLhs;
+   VectorRational _feasRhs;
+   VectorRational _feasLower;
+   VectorRational _feasUpper;
+   VectorRational _modLower;
+   VectorRational _modUpper;
+   VectorRational _modLhs;
+   VectorRational _modRhs;
+   VectorRational _modObj;
    DSVectorRational _primalDualDiff;
-   DataArray< SPxSolver::VarStatus > _storedBasisStatusRows;
-   DataArray< SPxSolver::VarStatus > _storedBasisStatusCols;
-   DataArray< UnitVectorRational* > _unitMatrixRational;
+   DataArray< typename SPxSolverBase<R>::VarStatus > _storedBasisStatusRows;
+   DataArray< typename SPxSolverBase<R>::VarStatus > _storedBasisStatusCols;
+   Array< UnitVectorRational* > _unitMatrixRational;
    bool _storedBasis;
    int _beforeLiftRows;
    int _beforeLiftCols;
@@ -1663,159 +1924,48 @@ private:
    DataArray< RangeType > _colTypes;
    DataArray< RangeType > _rowTypes;
 
-   //@}
+   ///@}
 
 
-   //**@name Data for the Decomposition Based Dual Simplex */
-   //@{
+   ///@name Solution data
+   ///@{
 
-   /** row violation structure
-    */
-   struct RowViolation
-   {
-      Real               violation;          /**< the violation of the row */
-      int                idx;                /**< index of corresponding row */
-   };
-
-   /** Compare class for row violations
-    */
-   struct RowViolationCompare
-   {
-   public:
-      /** constructor
-       */
-      RowViolationCompare()
-         : entry(0)
-      {
-      }
-
-      const RowViolation*  entry;
-
-      Real operator() (
-         RowViolation      i,
-         RowViolation      j
-         ) const
-      {
-         return i.violation - j.violation;
-      }
-   };
-
-
-   typedef enum
-   {
-      // is the original problem currently being solved.
-      DECOMP_ORIG = 0,
-
-      // is the reduced problem currently being solved.
-      DECOMP_RED = 1,
-
-      // is the complementary problem currently being solved.
-      DECOMP_COMP = 2
-   } decompStatus;
-
-   // the expected sign of the dual variables.
-   enum DualSign
-   {
-      IS_POS = 0,
-      IS_NEG = 1,
-      IS_FREE = 2
-   };
-
-   SPxSolver _compSolver; // adding a solver to contain the complementary problem. It is too confusing to switch
-                          // the LP for the reduced and complementary problem in the one solver variable. The reduced
-                          // problem will be stored in _solver and the complementary problem will be stored in
-                          // _compSolver.
-   SLUFactor _compSlufactor; // I don't know whether this is necessary, but it is a test for now.
-
-   SPxBasis _decompTransBasis;   // the basis required for the transformation to form the reduced problem
-
-   DVector _transformedObj;       // the objective coefficients of the transformed problem
-   DVector _decompFeasVector;       // feasibility vector calculated using unshifted bounds.
-   LPRowSet _transformedRows;    // a set of the original rows that have been transformed using the original basis.
-   SPxColId _compSlackColId;     // column id of the primal complementary problem slack column.
-   SPxRowId _compSlackDualRowId; // row id in the dual of complementary problem related to the slack column.
-   bool* _decompReducedProbRows;    // flag to indicate the inclusion of a row in the reduced problem.
-   bool* _decompReducedProbCols;    // flag to indicate the inclusion of a col in the reduced problem.
-   int* _decompRowStatus;
-   int* _decompColStatus;
-   int* _decompCompProbColIDsIdx;   // the index to _decompPrimalColIDs for a given original col.
-   DataArray < SPxRowId > _decompReducedProbRowIDs;   // the row IDs for the related rows in the reduced problem
-   DataArray < SPxRowId > _decompReducedProbColRowIDs;// the row IDs for the related cols in the reduced problem
-   DataArray < SPxColId > _decompReducedProbColIDs;   // the col IDs for the related cols in the reduced problem
-   DataArray < SPxRowId > _decompPrimalRowIDs;        // the primal row IDs from the original problem
-   DataArray < SPxColId > _decompPrimalColIDs;        // the primal col IDs from the original problem
-   DataArray < SPxRowId > _decompElimPrimalRowIDs;    // the primal row IDs eliminated in the complementary problem
-   DataArray < SPxRowId > _decompDualRowIDs;          // the dual row IDs from the complementary problem
-   DataArray < SPxColId > _decompDualColIDs;          // the dual col IDs from the complementary problem
-   DataArray < SPxColId > _decompFixedVarDualIDs;     // the column ids related to the fixed variables.
-   DataArray < SPxColId > _decompVarBoundDualIDs;     // the column ids related to the variable bound constraints.
-
-   DataArray < SPxColId > _decompCompPrimalFixedVarIDs;  // the column ids related to the fixed variables in the complementary primal.
-   DataArray < SPxColId > _decompCompPrimalVarBoundIDs;  // the column ids related to the variable bound constraints in the complementary primal.
-
-   DataArray < SPxRowId > _decompCompPrimalRowIDs;        // the primal row IDs from the complementary problem
-   DataArray < SPxColId > _decompCompPrimalColIDs;        // the primal col IDs from the complementary problem
-
-   int _nDecompViolBounds;       // the number of violated bound constraints
-   int _nDecompViolRows;         // the number of violated rows
-   int* _decompViolatedBounds;   // the violated bounds given by the solution to the IDS reduced problem
-   int* _decompViolatedRows;     // the violated rows given by the solution to the IDS reduced problem
-
-
-   int* _fixedOrigVars;    // the original variables that are at their bounds in the reduced problem.
-                           // 1: fixed to upper, -1: fixed to lower, 0: unfixed.
-   int _nPrimalRows;       // the number of original problem rows included in the complementary problem
-   int _nPrimalCols;       // the number of original problem columns included in the complementary problem
-   int _nElimPrimalRows;   // the number of primal rows from the original problem eliminated from the complementary prob
-   int _nDualRows;         // the number of dual rows in the complementary problem. NOTE: _nPrimalRows = _nDualCols
-   int _nDualCols;         // the number of dual columns in the complementary problem. NOTE: _nPrimalRows = _nDualCols
-   int _nCompPrimalRows;   // the number of rows in the complementary primal problem. NOTE: _nPrimalRows = _nCompPrimalRows
-   int _nCompPrimalCols;   // the number of dual columns in the complementary problem. NOTE: _nPrimalCols = _nCompPrimalCols
-
-   int _decompDisplayLine;     // the count for the display line
-
-   NameSet* _rowNames;      // the row names from the input file
-   NameSet* _colNames;      // the col names from the input file
-
-   // Statistic information
-   int numIncludedRows;    // the number of rows currently included in the reduced problem.
-   int numDecompIter;         // the number of iterations of the decomposition dual simplex algorithm.
-   int numRedProbIter;     // the number of simplex iterations performed in the reduced problem.
-   int numCompProbIter;    // the number of iterations of the complementary problem.
-
-   // problem statistics
-   int numProbRows;
-   int numProbCols;
-   int numNonzeros;
-   Real minAbsNonzero;
-   Real maxAbsNonzero;
-
-   int origCountLower;
-   int origCountUpper;
-   int origCountBoxed;
-   int origCountFreeCol;
-
-   int origCountLhs;
-   int origCountRhs;
-   int origCountRanged;
-   int origCountFreeRow;
-
-
-   decompStatus _currentProb;
-
-   //@}
-
-
-   //**@name Solution data */
-   //@{
-
-   SPxSolver::Status _status;
+   typename SPxSolverBase<R>::Status _status;
    int _lastSolveMode;
 
-   DataArray< SPxSolver::VarStatus > _basisStatusRows;
-   DataArray< SPxSolver::VarStatus > _basisStatusCols;
+   DataArray<typename SPxSolverBase<R>::VarStatus > _basisStatusRows;
+   DataArray<typename  SPxSolverBase<R>::VarStatus > _basisStatusCols;
 
-   SolReal _solReal;
+   // indicates wether an old basis is currently stored for warm start
+   bool _hasOldBasis;
+   bool _hasOldFeasBasis; // basis for testing feasibility
+   bool _hasOldUnbdBasis; // basis for testing unboundedness
+
+   // these vectors store the last basis met in precision boosting when not testing feasibility or unboundedness.
+   DataArray<typename SPxSolverBase<R>::VarStatus > _oldBasisStatusRows;
+   DataArray<typename  SPxSolverBase<R>::VarStatus > _oldBasisStatusCols;
+
+   // these vectors store the last basis met when testing feasibility in precision boosting.
+   DataArray<typename SPxSolverBase<R>::VarStatus > _oldFeasBasisStatusRows;
+   DataArray<typename  SPxSolverBase<R>::VarStatus > _oldFeasBasisStatusCols;
+
+   // these vectors store the last basis met when testing unboundedness in precision boosting.
+   DataArray<typename SPxSolverBase<R>::VarStatus > _oldUnbdBasisStatusRows;
+   DataArray<typename  SPxSolverBase<R>::VarStatus > _oldUnbdBasisStatusCols;
+
+   // these vectors don't replace _basisStatusRows and _basisStatusCols
+   // they aim to overcome the issue of having the enum VarStatus inside SPxSolverBase.
+   // When calling setBasis or getBasis (from SPxSolverBase class), a specific conversion is needed.
+   // Function: SPxSolverBase<BP>::setBasis(...)
+   // Usage: copy _basisStatusRows(Cols) to _tmpBasisStatusRows(Cols) before calling
+   // mysolver.setBasis(_tmpBasisStatusRows, _tmpBasisStatusCols)
+   // Function: SPxSolverBase<BP>::getBasis(...)
+   // Usage: copy _tmpBasisStatusRows(Cols) to _basisStatusRows(Cols) after calling
+   // mysolver.getBasis(_tmpBasisStatusRows, _tmpBasisStatusCols, _basisStatusRows.size(), _basisStatusCols.size())
+   DataArray<typename SPxSolverBase<BP>::VarStatus > _tmpBasisStatusRows;
+   DataArray<typename  SPxSolverBase<BP>::VarStatus > _tmpBasisStatusCols;
+
+   SolBase<R> _solReal;
    SolRational _solRational;
    SolRational _workSol;
 
@@ -1823,10 +1973,10 @@ private:
    bool _hasSolReal;
    bool _hasSolRational;
 
-   //@}
+   ///@}
 
-   //**@name Miscellaneous */
-   //@{
+   ///@name Miscellaneous
+   ///@{
 
    int  _optimizeCalls;
    int  _unscaleCalls;
@@ -1835,10 +1985,10 @@ private:
    Rational _rationalNegone;
    Rational _rationalZero;
 
-   //@}
+   ///@}
 
-   //**@name Constant helper methods */
-   //@{
+   ///@name Constant helper methods
+   ///@{
 
    /// extends sparse vector to hold newmax entries if and only if it holds no more free entries
    void _ensureDSVectorRationalMemory(DSVectorRational& vec, const int newmax) const;
@@ -1849,6 +1999,9 @@ private:
    /// creates a permutation for removing rows/columns from a range of indices
    void _rangeToPerm(int start, int end, int* perm, int permSize) const;
 
+   /// checks consistency for the boosted solver
+   bool _isBoostedConsistent() const;
+
    /// checks consistency
    bool _isConsistent() const;
 
@@ -1856,7 +2009,7 @@ private:
    bool _isSolveStopped(bool& stoppedTime, bool& stoppedIter) const;
 
    /// determines RangeType from real bounds
-   RangeType _rangeTypeReal(const Real& lower, const Real& upper) const;
+   RangeType _rangeTypeReal(const R& lower, const R& upper) const;
 
    /// determines RangeType from rational bounds
    RangeType _rangeTypeRational(const Rational& lower, const Rational& upper) const;
@@ -1870,88 +2023,88 @@ private:
    /// checks whether RangeType corresponds to finite upper bound
    bool _upperFinite(const RangeType& rangeType) const;
 
-   //@}
+   ///@}
 
 
-   //**@name Non-constant helper methods */
-   //@{
-
-   /// adds a single row to the real LP and adjusts basis
-   void _addRowReal(const LPRowReal& lprow);
+   ///@name Non-constant helper methods
+   ///@{
 
    /// adds a single row to the real LP and adjusts basis
-   void _addRowReal(Real lhs, const SVectorReal& lprow, Real rhs);
+   void _addRowReal(const LPRowBase<R>& lprow);
+
+   /// adds a single row to the real LP and adjusts basis
+   void _addRowReal(R lhs, const SVectorBase<R>& lprow, R rhs);
 
    /// adds multiple rows to the real LP and adjusts basis
-   void _addRowsReal(const LPRowSetReal& lprowset);
+   void _addRowsReal(const LPRowSetBase<R>& lprowset);
 
    /// adds a single column to the real LP and adjusts basis
    void _addColReal(const LPColReal& lpcol);
 
    /// adds a single column to the real LP and adjusts basis
-   void _addColReal(Real obj, Real lower, const SVectorReal& lpcol, Real upper);
+   void _addColReal(R obj, R lower, const SVectorBase<R>& lpcol, R upper);
 
    /// adds multiple columns to the real LP and adjusts basis
    void _addColsReal(const LPColSetReal& lpcolset);
 
    /// replaces row \p i with \p lprow and adjusts basis
-   void _changeRowReal(int i, const LPRowReal& lprow);
+   void _changeRowReal(int i, const LPRowBase<R>& lprow);
 
    /// changes left-hand side vector for constraints to \p lhs and adjusts basis
-   void _changeLhsReal(const VectorReal& lhs);
+   void _changeLhsReal(const VectorBase<R>& lhs);
 
    /// changes left-hand side of row \p i to \p lhs and adjusts basis
-   void _changeLhsReal(int i, const Real& lhs);
+   void _changeLhsReal(int i, const R& lhs);
 
    /// changes right-hand side vector to \p rhs and adjusts basis
-   void _changeRhsReal(const VectorReal& rhs);
+   void _changeRhsReal(const VectorBase<R>& rhs);
 
    /// changes right-hand side of row \p i to \p rhs and adjusts basis
-   void _changeRhsReal(int i, const Real& rhs);
+   void _changeRhsReal(int i, const R& rhs);
 
    /// changes left- and right-hand side vectors and adjusts basis
-   void _changeRangeReal(const VectorReal& lhs, const VectorReal& rhs);
+   void _changeRangeReal(const VectorBase<R>& lhs, const VectorBase<R>& rhs);
 
    /// changes left- and right-hand side of row \p i and adjusts basis
-   void _changeRangeReal(int i, const Real& lhs, const Real& rhs);
+   void _changeRangeReal(int i, const R& lhs, const R& rhs);
 
    /// replaces column \p i with \p lpcol and adjusts basis
    void _changeColReal(int i, const LPColReal& lpcol);
 
    /// changes vector of lower bounds to \p lower and adjusts basis
-   void _changeLowerReal(const VectorReal& lower);
+   void _changeLowerReal(const VectorBase<R>& lower);
 
    /// changes lower bound of column i to \p lower and adjusts basis
-   void _changeLowerReal(int i, const Real& lower);
+   void _changeLowerReal(int i, const R& lower);
 
    /// changes vector of upper bounds to \p upper and adjusts basis
-   void _changeUpperReal(const VectorReal& upper);
+   void _changeUpperReal(const VectorBase<R>& upper);
 
    /// changes \p i 'th upper bound to \p upper and adjusts basis
-   void _changeUpperReal(int i, const Real& upper);
+   void _changeUpperReal(int i, const R& upper);
 
    /// changes vectors of column bounds to \p lower and \p upper and adjusts basis
-   void _changeBoundsReal(const VectorReal& lower, const VectorReal& upper);
+   void _changeBoundsReal(const VectorBase<R>& lower, const VectorBase<R>& upper);
 
    /// changes bounds of column \p i to \p lower and \p upper and adjusts basis
-   void _changeBoundsReal(int i, const Real& lower, const Real& upper);
+   void _changeBoundsReal(int i, const R& lower, const R& upper);
 
    /// changes matrix entry in row \p i and column \p j to \p val and adjusts basis
-   void _changeElementReal(int i, int j, const Real& val);
+   void _changeElementReal(int i, int j, const R& val);
 
    /// removes row \p i and adjusts basis
    void _removeRowReal(int i);
 
    /// removes all rows with an index \p i such that \p perm[i] < 0; upon completion, \p perm[i] >= 0 indicates the
    /// new index where row \p i has been moved to; note that \p perm must point to an array of size at least
-   /// #numRowsReal()
+   /// #numRows()
    void _removeRowsReal(int perm[]);
 
-   /// remove all rows with indices in array \p idx of size \p n; an array \p perm of size #numRowsReal() may be passed
+   /// remove all rows with indices in array \p idx of size \p n; an array \p perm of size #numRows() may be passed
    /// as buffer memory
    void _removeRowsReal(int idx[], int n, int perm[]);
 
-   /// removes rows \p start to \p end including both; an array \p perm of size #numRowsReal() may be passed as buffer
+   /// removes rows \p start to \p end including both; an array \p perm of size #numRows() may be passed as buffer
    /// memory
    void _removeRowRangeReal(int start, int end, int perm[]);
 
@@ -1987,15 +2140,21 @@ private:
    void _ensureRealLPLoaded();
 
    /// call floating-point solver and update statistics on iterations etc.
-   void _solveRealLPAndRecordStatistics();
+   void _solveBoostedRealLPAndRecordStatistics(volatile bool* interrupt = nullptr);
+
+   /// call floating-point solver and update statistics on iterations etc.
+   void _solveRealLPAndRecordStatistics(volatile bool* interrupt = nullptr);
 
    /// reads real LP in LP or MPS format from file and returns true on success; gets row names, column names, and
    /// integer variables if desired
-   bool _readFileReal(const char* filename, NameSet* rowNames = 0, NameSet* colNames = 0, DIdxSet* intVars = 0);
+   bool _readFileReal(const char* filename, NameSet* rowNames = nullptr, NameSet* colNames = nullptr,
+                      DIdxSet* intVars = nullptr);
 
    /// reads rational LP in LP or MPS format from file and returns true on success; gets row names, column names, and
    /// integer variables if desired
-   bool _readFileRational(const char* filename, NameSet* rowNames = 0, NameSet* colNames = 0, DIdxSet* intVars = 0);
+   bool _readFileRational(const char* filename, NameSet* rowNames = nullptr,
+                          NameSet* colNames = nullptr,
+                          DIdxSet* intVars = nullptr);
 
    /// completes range type arrays after adding columns and/or rows
    void _completeRangeTypesRational();
@@ -2018,39 +2177,297 @@ private:
    /// synchronizes real solution with rational solution, i.e., copies real solution to rational solution
    void _syncRationalSolution();
 
-   /// returns pointer to a constant unit vector available until destruction of the SoPlex class
+   /// returns pointer to a constant unit vector available until destruction of the SoPlexBase class
    const UnitVectorRational* _unitVectorRational(const int i);
 
    /// parses one line in a settings file and returns true on success; note that the string is modified
    bool _parseSettingsLine(char* line, const int lineNumber);
 
-   //@}
+   ///@}
 
 
-   //**@name Private solving methods implemented in solverational.cpp */
-   //@{
+   //**@name Private solving methods implemented in solverational.hpp */
+   ///@{
 
-   /// solves rational LP
-   void _optimizeRational();
+   /// stores floating-point solution of original LP as current rational solution and ensure that solution vectors have right dimension; ensure that solution is aligned with basis
+   template <typename T>
+   void _storeRealSolutionAsRational(
+      SolRational& sol,
+      VectorBase<T>& primalReal,
+      VectorBase<T>& dualReal,
+      int& dualSize);
 
-   /// solves current problem with iterative refinement and recovery mechanism
-   void _performOptIRStable(SolRational& sol,
-      bool acceptUnbounded,
-      bool acceptInfeasible,
-      int minRounds,
+   /// computes violation of bounds during the refinement loop
+   void _computeBoundsViolation(SolRational& sol, Rational& boundsViolation);
+
+   /// computes violation of sides during the refinement loop
+   void _computeSidesViolation(SolRational& sol, Rational& sideViolation);
+
+   /// computes violation of reduced costs during the refinement loop
+   void _computeReducedCostViolation(
+      SolRational& sol,
+      Rational& redCostViolation,
+      const bool& maximizing);
+
+   /// computes dual violation during the refinement loop
+   void _computeDualViolation(
+      SolRational& sol,
+      Rational& dualViolation,
+      const bool& maximizing);
+
+   /// checks termination criteria for refinement loop
+   bool _isRefinementOver(
+      bool& primalFeasible,
+      bool& dualFeasible,
+      Rational& boundsViolation,
+      Rational& sideViolation,
+      Rational& redCostViolation,
+      Rational& dualViolation,
+      int minIRRoundsRemaining,
+      bool& stoppedTime,
+      bool& stoppedIter,
+      int numFailedRefinements);
+
+   /// checks refinement loop progress
+   void _checkRefinementProgress(
+      Rational& boundsViolation,
+      Rational& sideViolation,
+      Rational& redCostViolation,
+      Rational& dualViolation,
+      Rational& maxViolation,
+      Rational& bestViolation,
+      const Rational& violationImprovementFactor,
+      int& numFailedRefinements);
+
+   /// performs rational reconstruction and/or factorizationd
+   void _ratrecAndOrRatfac(
+      int& minIRRoundsRemaining,
+      int& lastStallIterations,
+      int& numberOfIterations,
+      bool& factorSolNewBasis,
+      int& nextRatrec,
+      const Rational& errorCorrectionFactor,
+      Rational& errorCorrection,
+      Rational& maxViolation,
+      SolRational& sol,
+      bool& primalFeasible,
+      bool& dualFeasible,
+      bool& stoppedTime,
+      bool& stoppedIter,
+      bool& error,
+      bool& breakAfter,
+      bool& continueAfter);
+
+   /// forces value of given nonbasic variable to bound
+   void _forceNonbasicToBound(
+      SolRational& sol,
+      int& c,
+      const int& maxDimRational,
+      bool toLower);
+
+   /// computes primal scaling factor; limit increase in scaling by tolerance used in floating point solve
+   void _computePrimalScalingFactor(
+      Rational& maxScale,
+      Rational& primalScale,
+      Rational& boundsViolation,
+      Rational& sideViolation,
+      Rational& redCostViolation);
+
+   /// computes dual scaling factor; limit increase in scaling by tolerance used in floating point solve
+   void _computeDualScalingFactor(
+      Rational& maxScale,
+      Rational& primalScale,
+      Rational& dualScale,
+      Rational& redCostViolation,
+      Rational& dualViolation);
+
+   /// applies scaled bounds
+   template <typename T>
+   void _applyScaledBounds(SPxSolverBase<T>& solver, Rational& primalScale);
+
+   /// applies scaled sides
+   template <typename T>
+   void _applyScaledSides(SPxSolverBase<T>& solver, Rational& primalScale);
+
+   /// applies scaled objective function
+   template <typename T>
+   void _applyScaledObj(SPxSolverBase<T>& solver, Rational& dualScale, SolRational& sol);
+
+   /// evaluates result of solve. Return true if the algorithm must to stopped, false otherwise.
+   template <typename T>
+   bool _evaluateResult(
+      SPxSolverBase<T>& solver,
+      typename SPxSolverBase<T>::Status result,
+      bool usingRefinedLP,
+      SolRational& sol,
+      VectorBase<T>& dualReal,
+      bool& infeasible,
+      bool& unbounded,
+      bool& stoppedTime,
+      bool& stoppedIter,
+      bool& error);
+
+   /// corrects primal solution and aligns with basis
+   template <typename T>
+   void _correctPrimalSolution(
+      SolRational& sol,
+      Rational& primalScale,
+      int& primalSize,
+      const int& maxDimRational,
+      VectorBase<T>& primalReal);
+
+   /// updates or recomputes slacks depending on which looks faster
+   void _updateSlacks(SolRational& sol, int& primalSize);
+
+   /// corrects dual solution and aligns with basis
+   template <typename T>
+   void _correctDualSolution(
+      SPxSolverBase<T>& solver,
+      SolRational& sol,
+      const bool& maximizing,
+      VectorBase<T>& dualReal,
+      Rational& dualScale,
+      int& dualSize,
+      const int& maxDimRational);
+
+   /// updates or recomputes reduced cost values depending on which looks faster; adding one to the length of the
+   /// dual vector accounts for the objective function vector
+   void _updateReducedCosts(SolRational& sol, int& dualSize, const int& numCorrectedPrimals);
+
+   ///@todo precision-boosting move some place else
+   /// converts the given DataArray of VarStatus to boostedPrecision
+   void _convertDataArrayVarStatusToBoosted(
+      DataArray< typename SPxSolverBase<R>::VarStatus >& base,
+      DataArray< typename SPxSolverBase<BP>::VarStatus >& copy);
+
+   ///@todo precision-boosting move some place else
+   /// converts the given DataArray of VarStatus to R precision
+   void _convertDataArrayVarStatusToRPrecision(
+      DataArray< typename SPxSolverBase<BP>::VarStatus >& base,
+      DataArray< typename SPxSolverBase<R>::VarStatus >& copy);
+
+   /// disable initial precision solver and switch to boosted solver
+   void _switchToBoosted();
+
+   /// setup boosted solver before launching iteration
+   void _setupBoostedSolver();
+
+   /// increase the multiprecision, return false if maximum precision is reached, true otherwise
+   bool _boostPrecision();
+
+   /// reset the boosted precision to the default value
+   void _resetBoostedPrecision();
+
+   /// setup recovery mecanism using multiprecision, return false if maximum precision reached, true otherwise
+   bool _setupBoostedSolverAfterRecovery();
+
+   /// return true if slack basis has to be loaded for boosted solver
+   bool _isBoostedStartingFromSlack(bool initialSolve = true);
+
+   /// indicate if we are testing feasibility, unboundedness or neither
+   void _switchToStandardMode();
+   void _switchToFeasMode();
+   void _switchToUnbdMode();
+
+   /// check if we are testing feasibility, unboundedness or neither
+   bool _inStandardMode();
+   bool _inFeasMode();
+   bool _inUnbdMode();
+
+   // stores given basis in old basis attributes: _oldBasisStatusRows, _oldFeasBasisStatusRows, _oldUnbdBasisStatusRows (and ...Cols)
+   void _storeBasisAsOldBasis(DataArray< typename SPxSolverBase<R>::VarStatus >& rows,
+                              DataArray< typename SPxSolverBase<R>::VarStatus >& cols);
+
+   // stores given basis in old basis attributes: _oldBasisStatusRows, _oldFeasBasisStatusRows, _oldUnbdBasisStatusRows (and ...Cols)
+   void _storeBasisAsOldBasisBoosted(DataArray< typename SPxSolverBase<BP>::VarStatus >& rows,
+                                     DataArray< typename SPxSolverBase<BP>::VarStatus >& cols);
+
+   // get the last advanced and stable basis stored by the initial solver and store it as old basis, unsimplify basis if simplifier activated
+   void _storeLastStableBasis(bool vanished);
+
+   // get the last advanced and stable basis stored by the boosted solver and store it as old basis, unsimplify basis if simplifier activated
+   void _storeLastStableBasisBoosted(bool vanished);
+
+   // load old basis in solver. The old basis loaded depends on the certificate mode (feasibility, unboundedness, or neither)
+   bool _loadBasisFromOldBasis(bool boosted);
+
+   // update statistics for precision boosting
+   void _updateBoostingStatistics();
+
+   /// solves current problem using multiprecision floating-point solver
+   /// return false if a new boosted iteration is necessary, true otherwise
+   void _solveRealForRationalBoostedStable(
+      SolRational& sol,
       bool& primalFeasible,
       bool& dualFeasible,
       bool& infeasible,
       bool& unbounded,
-      bool& stopped,
+      bool& stoppedTime,
+      bool& stoppedIter,
+      bool& error,
+      bool& needNewBoostedIt);
+
+   /// solves current problem with iterative refinement and recovery mechanism using boosted solver
+   void _performOptIRStableBoosted(
+      SolRational& sol,
+      bool acceptUnbounded,
+      bool acceptInfeasible,
+      int minIRRoundsRemaining,
+      bool& primalFeasible,
+      bool& dualFeasible,
+      bool& infeasible,
+      bool& unbounded,
+      bool& stoppedTime,
+      bool& stoppedIter,
+      bool& error,
+      bool& needNewBoostedIt);
+
+   /// perform iterative refinement using the right precision
+   void _performOptIRWrapper(
+      SolRational& sol,
+      bool acceptUnbounded,
+      bool acceptInfeasible,
+      int minIRRoundsRemaining,
+      bool& primalFeasible,
+      bool& dualFeasible,
+      bool& infeasible,
+      bool& unbounded,
+      bool& stoppedTime,
+      bool& stoppedIter,
+      bool& error
+   );
+
+   /// solves current problem using double floating-point solver
+   void _solveRealForRationalStable(
+      SolRational& sol,
+      bool& primalFeasible,
+      bool& dualFeasible,
+      bool& infeasible,
+      bool& unbounded,
+      bool& stoppedTime,
       bool& stoppedIter,
       bool& error);
 
+   /// solves current problem with iterative refinement and recovery mechanism
+   void _performOptIRStable(SolRational& sol,
+                            bool acceptUnbounded,
+                            bool acceptInfeasible,
+                            int minIRRoundsRemaining,
+                            bool& primalFeasible,
+                            bool& dualFeasible,
+                            bool& infeasible,
+                            bool& unbounded,
+                            bool& stoppedTime,
+                            bool& stoppedIter,
+                            bool& error);
+
    /// performs iterative refinement on the auxiliary problem for testing unboundedness
-   void _performUnboundedIRStable(SolRational& sol, bool& hasUnboundedRay, bool& stopped, bool& stoppedIter, bool& error);
+   void _performUnboundedIRStable(SolRational& sol, bool& hasUnboundedRay, bool& stoppedTime,
+                                  bool& stoppedIter, bool& error);
 
    /// performs iterative refinement on the auxiliary problem for testing feasibility
-   void _performFeasIRStable(SolRational& sol, bool& withDualFarkas, bool& stopped, bool& stoppedIter, bool& error);
+   void _performFeasIRStable(SolRational& sol, bool& withDualFarkas, bool& stoppedTime,
+                             bool& stoppedIter, bool& error);
 
    /// reduces matrix coefficient in absolute value by the lifting procedure of Thiele et al. 2013
    void _lift();
@@ -2121,43 +2538,74 @@ private:
    void _computeInfeasBox(SolRational& sol, bool transformed);
 
    /// solves real LP during iterative refinement
-   SPxSolver::Status _solveRealForRational(bool fromscratch, VectorReal& primal, VectorReal& dual,
-                                           DataArray< SPxSolver::VarStatus >& basisStatusRows,
-                                           DataArray< SPxSolver::VarStatus >& basisStatusCols, bool& returnedBasis);
+   typename SPxSolverBase<R>::Status _solveRealForRational(bool fromscratch, VectorBase<R>& primal,
+         VectorBase<R>& dual,
+         DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusRows,
+         DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusCols);
 
    /// solves real LP with recovery mechanism
-   SPxSolver::Status _solveRealStable(bool acceptUnbounded, bool acceptInfeasible, VectorReal& primal, VectorReal& dual,
-                                      DataArray< SPxSolver::VarStatus >& basisStatusRows,
-                                      DataArray< SPxSolver::VarStatus >& basisStatusCols, bool& returnedBasis, const bool forceNoSimplifier = false);
+   typename SPxSolverBase<R>::Status _solveRealStable(bool acceptUnbounded, bool acceptInfeasible,
+         VectorBase<R>& primal, VectorBase<R>& dual,
+         DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusRows,
+         DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusCols,
+         const bool forceNoSimplifier = false);
+
+   /// solves real LP during iterative refinement
+   void _solveRealForRationalBoosted(
+      VectorBase<BP>& primal, VectorBase<BP>& dual,
+      DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusRows,
+      DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusCols,
+      typename SPxSolverBase<BP>::Status& boostedResult, bool initialSolve);
 
    /// computes rational inverse of basis matrix as defined by _rationalLUSolverBind
    void _computeBasisInverseRational();
 
+public:
+
    /// factorizes rational basis matrix in column representation
-   void _factorizeColumnRational(SolRational& sol, DataArray< SPxSolver::VarStatus >& basisStatusRows, DataArray< SPxSolver::VarStatus >& basisStatusCols, bool& stoppedTime, bool& stoppedIter, bool& error, bool& optimal);
+   void factorizeColumnRational(SolRational& sol,
+                                DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusRows,
+                                DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusCols, bool& stoppedTime,
+                                bool& stoppedIter, bool& error, bool& optimal);
+
+   /// factorizes rational basis matrix in column representation
+   void factorizeColumnRational(SolRational& sol,
+                                DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusRows,
+                                DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusCols, bool& stoppedTime,
+                                bool& stoppedIter, bool& error, bool& optimal, bool forceSolutionUpdate);
+
+private:
 
    /// attempts rational reconstruction of primal-dual solution
-   bool _reconstructSolutionRational(SolRational& sol, DataArray< SPxSolver::VarStatus >& basisStatusRows, DataArray< SPxSolver::VarStatus >& basisStatusCols, const Rational& denomBoundSquared);
-   //@}
+   bool _reconstructSolutionRational(SolRational& sol,
+                                     DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusRows,
+                                     DataArray< typename SPxSolverBase<R>::VarStatus >& basisStatusCols,
+                                     const Rational& denomBoundSquared);
+   ///@}
 
+   ///@name Private solving methods implemented in solvereal.cpp
+   ///@{
 
-   //**@name Private solving methods implemented in solvereal.cpp */
-   //@{
+   /// solves the templated LP
+   void _optimize(volatile bool* interrupt = nullptr);
 
-   /// solves real LP
-   void _optimizeReal();
+   /// temporary fix for Rational
+   void _optimizeRational(volatile bool* interrupt = nullptr);
 
    /// checks result of the solving process and solves again without preprocessing if necessary
-   void _evaluateSolutionReal(SPxSimplifier::Result simplificationStatus);
+   void _evaluateSolutionReal(typename SPxSimplifier<R>::Result simplificationStatus);
 
    /// solves real LP with/without preprocessing
-   void _preprocessAndSolveReal(bool applyPreprocessing);
+   void _preprocessAndSolveReal(bool applyPreprocessing, volatile bool* interrupt = nullptr);
 
    /// loads original problem into solver and solves again after it has been solved to optimality with preprocessing
-   void _resolveWithoutPreprocessing(SPxSimplifier::Result simplificationStatus);
+   void _resolveWithoutPreprocessing(typename SPxSimplifier<R>::Result simplificationStatus);
 
    /// verify computed solution and resolve if necessary
    void _verifySolutionReal();
+
+   /// verify computed obj stop and resolve if necessary
+   void _verifyObjLimitReal();
 
    /// stores solution of the real LP; before calling this, the real LP must be loaded in the solver and solved (again)
    void _storeSolutionReal(bool verify = true);
@@ -2166,13 +2614,13 @@ private:
    void _storeSolutionRealFromPresol();
 
    /// unscales stored solution to remove internal or external scaling of LP
-   void _unscaleSolutionReal(SPxLPReal& LP, bool persistent = true);
+   void _unscaleSolutionReal(SPxLPBase<R>& LP, bool persistent = true);
 
    /// load original LP and possibly setup a slack basis
    void _loadRealLP(bool initBasis);
 
    /// check scaling of LP
-   void _checkScaling(SPxLPReal* origLP) const;
+   void _checkScaling(SPxLPBase<R>* origLP) const;
 
    /// check correctness of (un)scaled basis matrix operations
    void _checkBasisScaling();
@@ -2180,150 +2628,21 @@ private:
    /// check whether persistent scaling is supposed to be reapplied again after unscaling
    bool _reapplyPersistentScaling() const;
 
-   /// solves LP using the decomposition based dual simplex
-   void _solveDecompositionDualSimplex();
-
-   /// creating copies of the original problem that will be manipulated to form the reduced and complementary problems
-   void _createDecompReducedAndComplementaryProblems();
-
-   /// forms the reduced problem
-   void _formDecompReducedProblem(bool& stop);
-
-   /// solves the reduced problem
-   void _solveDecompReducedProblem();
-
-   /// forms the complementary problem
-   void _formDecompComplementaryProblem();
-
-   /// simplifies the problem and solves
-   void _decompSimplifyAndSolve(SPxSolver& solver, SLUFactor& sluFactor, bool fromScratch, bool applyPreprocessing);
-
-   /// loads original problem into solver and solves again after it has been solved to optimality with preprocessing
-   void _decompResolveWithoutPreprocessing(SPxSolver& solver, SLUFactor& sluFactor, SPxSimplifier::Result result);
-
-   /// identifies the columns of the row-form basis that correspond to rows with zero dual multipliers.
-   void _getZeroDualMultiplierIndices(Vector feasVector, int* nonposind, int* colsforremoval,
-         int* nnonposind, bool& stop);
-
-   /// retrieves the compatible columns from the constraint matrix
-   void _getCompatibleColumns(Vector feasVector, int* nonposind, int* compatind, int* rowsforremoval, int* colsforremoval,
-      int nnonposind, int* ncompatind, bool formRedProb, bool& stop);
-
-   /// computes the reduced problem objective coefficients
-   void _computeReducedProbObjCoeff(bool& stop);
-
-   /// computes the compatible bound constraints and adds them to the reduced problem
-   void _getCompatibleBoundCons(LPRowSet& boundcons, int* compatboundcons, int* nonposind, int* ncompatboundcons,
-         int nnonposind, bool& stop);
-
-   /// computes the rows to remove from the complementary problem
-   void _getRowsForRemovalComplementaryProblem(int* nonposind, int* bind, int* rowsforremoval, int* nrowsforremoval,
-         int nnonposind);
-
-   /// removing rows from the complementary problem.
-   void _deleteAndUpdateRowsComplementaryProblem(SPxRowId rangedRowIds[], int& naddedrows);
-
-   /// evaluates the solution of the reduced problem for the DBDS
-   void _evaluateSolutionDecomp(SPxSolver& solver, SLUFactor& sluFactor, SPxSimplifier::Result result);
-
-   /// update the reduced problem with additional columns and rows
-   void _updateDecompReducedProblem(Real objVal, DVector dualVector, DVector redcostVector, DVector compPrimalVector,
-      DVector compDualVector);
-
-   /// update the reduced problem with additional columns and rows based upon the violated original bounds and rows
-   void _updateDecompReducedProblemViol(bool allrows);
-
-   /// builds the update rows with those violated in the complmentary problem
-   void _findViolatedRows(Real compObjValue, DataArray<RowViolation>& violatedrows, int& nviolatedrows);
-
-   /// update the dual complementary problem with additional columns and rows
-   void _updateDecompComplementaryDualProblem(bool origObj);
-
-   /// update the primal complementary problem with additional columns and rows
-   void _updateDecompComplementaryPrimalProblem(bool origObj);
-
-   /// checking the optimality of the original problem.
-   void _checkOriginalProblemOptimality(Vector primalVector, bool printViol);
-
-   /// updating the slack column coefficients to adjust for equality constraints
-   void _updateComplementaryDualSlackColCoeff();
-
-   /// updating the slack column coefficients to adjust for equality constraints
-   void _updateComplementaryPrimalSlackColCoeff();
-
-   /// removing the dual columns related to the fixed variables
-   void _removeComplementaryDualFixedPrimalVars(int* currFixedVars);
-
-   /// removing the dual columns related to the fixed variables
-   void _identifyComplementaryDualFixedPrimalVars(int* currFixedVars);
-
-   /// updating the dual columns related to the fixed primal variables.
-   void _updateComplementaryDualFixedPrimalVars(int* currFixedVars);
-
-   /// removing the dual columns related to the fixed variables
-   void _identifyComplementaryPrimalFixedPrimalVars(int* currFixedVars);
-
-   /// updating the dual columns related to the fixed primal variables.
-   void _updateComplementaryPrimalFixedPrimalVars(int* currFixedVars);
-
-   /// updating the complementary dual problem with the original objective function
-   void _setComplementaryDualOriginalObjective();
-
-   /// updating the complementary primal problem with the original objective function
-   void _setComplementaryPrimalOriginalObjective();
-
-   /// determining which bound the primal variables will be fixed to.
-   int getOrigVarFixedDirection(int colNum);
-
    /// checks the dual feasibility of the current basis
-   bool checkBasisDualFeasibility(Vector feasVec);
-
-   /// returns the expected sign of the dual variables for the reduced problem
-   DualSign getExpectedDualVariableSign(int rowNumber);
-
-   /// returns the expected sign of the dual variables for the original problem
-   DualSign getOrigProbDualVariableSign(int rowNumber);
-
-   /// prints a display line of the flying table for the DBDS 
-   void printDecompDisplayLine(SPxSolver& solver, const SPxOut::Verbosity origVerb, bool force, bool forceHead);
-
-   /// stores the problem statistics of the original problem
-   void getOriginalProblemStatistics();
-
-   /// stores the problem statistics of the original problem
-   void printOriginalProblemStatistics(std::ostream& os);
-
-   /// gets the coefficient of the slack variable in the primal complementary problem
-   Real getCompSlackVarCoeff(int primalRowNum);
-
-   /// gets violation of bounds; returns true on success
-   bool getDecompBoundViolation(Real& maxviol, Real& sumviol);
-
-   /// gets violation of constraints; returns true on success
-   bool getDecompRowViolation(Real& maxviol, Real& sumviol);
-
-   /// function call to terminate the decomposition simplex
-   bool decompTerminate(Real timeLimit);
-
-   /// function to build a basis for the original problem as given by the solution to the reduced problem
-   void _writeOriginalProblemBasis(const char* filename, NameSet* rowNames, NameSet* colNames, bool cpxFormat);
-
-   /// function to retrieve the original problem row basis status from the reduced and complementary problems
-   void getOriginalProblemBasisRowStatus(DataArray< int >& degenerateRowNums,
-      DataArray< SPxSolver::VarStatus >& degenerateRowStatus, int& nDegenerateRows, int& nNonBasicRows);
-
-   /// function to retrieve the column status for the original problem basis from the reduced and complementary problems
-   void getOriginalProblemBasisColStatus(int& nNonBasicCols);
-
-   //@}
+   bool checkBasisDualFeasibility(VectorBase<R> feasVec);
+   ///@}
 };
-}
-#else
-#include "soplexlegacy.h"
 
-namespace soplex
-{
-   typedef SoPlexLegacy SoPlex;
-}
-#endif
+/* Backwards compatibility */
+typedef SoPlexBase<Real> SoPlex;
+// A header file containing all the general templated functions
+
+} // namespace soplex
+
+// General templated function
+#include "soplex.hpp"
+#include "soplex/solverational.hpp"
+#include "soplex/testsoplex.hpp"
+#include "soplex/solvereal.hpp"
+
 #endif // _SOPLEX_H_

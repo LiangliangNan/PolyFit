@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -175,8 +175,7 @@ SCIP_RETCODE parseBase(
    debugParse("parsing base from %s\n", expr);
 
    /* ignore whitespace */
-   while( isspace((unsigned char)*expr) )
-      ++expr;
+   SCIP_CALL( SCIPskipSpace((char**)&expr) );
 
    if( *expr == '\0' )
    {
@@ -190,11 +189,13 @@ SCIP_RETCODE parseBase(
       SCIP_VAR* var;
 
       SCIP_CALL( SCIPparseVarName(scip, expr, &var, (char**)newpos) );
+
       if( var == NULL )
       {
          SCIPerrorMessage("Could not find variable with name '%s'\n", expr);
          return SCIP_READERROR;
       }
+
       expr = *newpos;
 
       /* check if we have already created an expression out of this var */
@@ -230,7 +231,7 @@ SCIP_RETCODE parseBase(
       ++expr;
       debugParse("Done parsing expression, continue with <%s>\n", expr);
    }
-   else if( isdigit(*expr) )
+   else if( isdigit((unsigned char)*expr) )
    {
       /* parse number */
       SCIP_Real value;
@@ -240,9 +241,14 @@ SCIP_RETCODE parseBase(
          return SCIP_READERROR;
       }
       debugParse("Parsed value %g, creating a value-expression.\n", value);
+      if( !SCIPisFinite(value) || SCIPisInfinity(scip, value) )
+      {
+         SCIPerrorMessage("Infinite or nan term value expression within nonlinear expression %s\n", expr);
+         return SCIP_INVALIDDATA;
+      }
       SCIP_CALL( SCIPcreateExprValue(scip, basetree, value, ownercreate, ownercreatedata) );
    }
-   else if( isalpha(*expr) )
+   else if( isalpha((unsigned char)*expr) )
    {
       /* a (function) name is coming, should find exprhandler with such name */
       int i;
@@ -252,7 +258,8 @@ SCIP_RETCODE parseBase(
 
       /* get name */
       i = 0;
-      while( *expr != '(' && !isspace((unsigned char)*expr) && *expr != '\0' )
+      while( *expr != '(' && *expr != '\0' && !isspace((unsigned char)*expr)
+             && !( *expr == '\\' && *(expr+1) != '\0' && strchr(SCIP_SPACECONTROL, *(expr+1)) ) )
       {
          operatorname[i] = *expr;
          ++expr;
@@ -336,21 +343,19 @@ SCIP_RETCODE parseFactor(
 
    /* parse Base */
    /* ignore whitespace */
-   while( isspace((unsigned char)*expr) )
-      ++expr;
+   SCIP_CALL( SCIPskipSpace((char**)&expr) );
 
    SCIP_CALL( parseBase(scip, vartoexprvarmap, expr, newpos, &basetree, ownercreate, ownercreatedata) );
    expr = *newpos;
 
    /* check if there is an exponent */
    /* ignore whitespace */
-   while( isspace((unsigned char)*expr) )
-      ++expr;
+   SCIP_CALL( SCIPskipSpace((char**)&expr) );
+
    if( *expr == '^' )
    {
       ++expr;
-      while( isspace((unsigned char)*expr) )
-         ++expr;
+      SCIP_CALL( SCIPskipSpace((char**)&expr) );
 
       if( *expr == '\0' )
       {
@@ -372,8 +377,7 @@ SCIP_RETCODE parseFactor(
          }
 
          /* expect the ')' */
-         while( isspace((unsigned char)*expr) )
-            ++expr;
+         SCIP_CALL( SCIPskipSpace((char**)&expr) );
          if( *expr != ')' )
          {
             SCIPerrorMessage("error in parsing exponent: expected ')', received <%c> from <%s>\n", *expr,  expr);
@@ -387,7 +391,7 @@ SCIP_RETCODE parseFactor(
          /* no parenthesis, we should see just a positive number */
 
          /* expect a digit */
-         if( isdigit(*expr) )
+         if( isdigit((unsigned char)*expr) )
          {
             if( !SCIPstrToRealValue(expr, &exponent, (char**)&expr) )
             {
@@ -402,6 +406,13 @@ SCIP_RETCODE parseFactor(
             SCIP_CALL( SCIPreleaseExpr(scip, &basetree) );
             return SCIP_READERROR;
          }
+      }
+
+      if( !SCIPisFinite(exponent) || SCIPisInfinity(scip, exponent) )
+      {
+         SCIPerrorMessage("Infinite or nan term exponent in nonlinear expression %s\n", expr);
+         SCIP_CALL( SCIPreleaseExpr(scip, &basetree) );
+         return SCIP_INVALIDDATA;
       }
 
       debugParse("parsed the exponent %g\n", exponent); /*lint !e506 !e681*/
@@ -452,8 +463,7 @@ SCIP_RETCODE parseTerm(
 
    /* parse Factor */
    /* ignore whitespace */
-   while( isspace((unsigned char)*expr) )
-      ++expr;
+   SCIP_CALL( SCIPskipSpace((char**)&expr) );
 
    SCIP_CALL( parseFactor(scip, FALSE, vartoexprvarmap, expr, newpos, &factortree, ownercreate, ownercreatedata) );
    expr = *newpos;
@@ -461,8 +471,7 @@ SCIP_RETCODE parseTerm(
    debugParse("back to parsing Term, continue parsing from %s\n", expr);
 
    /* check if Terms has another Factor incoming */
-   while( isspace((unsigned char)*expr) )
-      ++expr;
+   SCIP_CALL( SCIPskipSpace((char**)&expr) );
    if( *expr == '*' || *expr == '/' )
    {
       /* initialize termtree as a product expression with a single term, so we can append the extra Factors */
@@ -495,8 +504,7 @@ SCIP_RETCODE parseTerm(
 
          /* find next symbol */
          expr = *newpos;
-         while( isspace((unsigned char)*expr) )
-            ++expr;
+         SCIP_CALL( SCIPskipSpace((char**)&expr) );
       }
       while( *expr == '*' || *expr == '/' );
    }
@@ -534,8 +542,7 @@ SCIP_RETCODE parseExpr(
    debugParse("parsing expression %s\n", expr); /*lint !e506 !e681*/
 
    /* ignore whitespace */
-   while( isspace((unsigned char)*expr) )
-      ++expr;
+   SCIP_CALL( SCIPskipSpace((char**)&expr) );
 
    /* if '+' or '-', store it */
    sign = 1.0;
@@ -552,8 +559,7 @@ SCIP_RETCODE parseExpr(
    debugParse("back to parsing expression (we have the following term), continue parsing from %s\n", expr); /*lint !e506 !e681*/
 
    /* check if Expr has another Term incoming */
-   while( isspace((unsigned char)*expr) )
-      ++expr;
+   SCIP_CALL( SCIPskipSpace((char**)&expr) );
    if( *expr == '+' || *expr == '-' )
    {
       if( SCIPexprIsValue(scip->set, termtree) )
@@ -578,22 +584,36 @@ SCIP_RETCODE parseExpr(
          /* check if we have a "coef * <term>" */
          if( SCIPstrToRealValue(expr, &coef, (char**)newpos) )
          {
-            while( isspace((unsigned char)**newpos) )
-               ++(*newpos);
-
-            if( **newpos != '*' )
+            if( !SCIPisFinite(coef) || SCIPisInfinity(scip, coef) )
             {
-               /* no '*', so fall back to parsing term after sign */
-               coef = (*expr == '+') ? 1.0 : -1.0;
-               ++expr;
+               SCIPerrorMessage("Infinite or nan term coefficient in nonlinear expression %s\n", expr);
+               SCIP_CALL( SCIPreleaseExpr(scip, exprtree) );
+               return SCIP_INVALIDDATA;
             }
-            else
+
+            SCIP_CALL( SCIPskipSpace((char**)newpos) );
+
+            if( **newpos == '<' )
+            {
+               /* found variable name ('*' is considered optional);
+                * keep coefficient in coef and continue parsing term after coefficient
+                */
+               expr = *newpos;
+
+               SCIP_CALL( SCIPskipSpace((char**)&expr) );
+            }
+            else if( **newpos == '*' )
             {
                /* keep coefficient in coef and continue parsing term after coefficient */
                expr = (*newpos)+1;
 
-               while( isspace((unsigned char)*expr) )
-                  ++expr;
+               SCIP_CALL( SCIPskipSpace((char**)&expr) );
+            }
+            else
+            {
+               /* term consists of single value; let parseTerm() below parse it */
+               coef = (*expr == '+') ? 1.0 : -1.0;
+               ++expr;
             }
          }
          else
@@ -619,8 +639,7 @@ SCIP_RETCODE parseExpr(
 
          /* find next symbol */
          expr = *newpos;
-         while( isspace((unsigned char)*expr) )
-            ++expr;
+         SCIP_CALL( SCIPskipSpace((char**)&expr) );
       } while( *expr == '+' || *expr == '-' );
    }
    else
@@ -819,7 +838,12 @@ SCIP_RETCODE hashExpr(
 #undef SCIPgetExprhdlrPower
 #endif
 
-/** creates the handler for an expression handler and includes it into SCIP */
+/** creates the handler for an expression handler and includes it into SCIP
+ *
+ *  @pre This method can be called if SCIP is in one of the following stages:
+ *       - \ref SCIP_STAGE_INIT
+ *       - \ref SCIP_STAGE_PROBLEM
+ */
 SCIP_RETCODE SCIPincludeExprhdlr(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_EXPRHDLR**       exprhdlr,           /**< buffer where to store created expression handler */
@@ -833,6 +857,8 @@ SCIP_RETCODE SCIPincludeExprhdlr(
    assert(scip != NULL);
    assert(scip->mem != NULL);
    assert(exprhdlr != NULL);
+
+   SCIP_CALL( SCIPcheckStage(scip, "SCIPincludeExprhdlr", TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) );
 
    SCIP_CALL( SCIPexprhdlrCreate(scip->mem->setmem, exprhdlr, name, desc, precedence, eval, data) );
    assert(*exprhdlr != NULL);
@@ -967,6 +993,7 @@ SCIP_EXPRHDLR* SCIPgetExprhdlrPower(
 #undef SCIPcallExprInitestimates
 #undef SCIPcallExprSimplify
 #undef SCIPcallExprReverseprop
+#undef SCIPcallExprGetSymData
 #endif
 
 /** creates and captures an expression with given expression data and children */
@@ -1365,12 +1392,12 @@ SCIP_RETCODE SCIPcopyExpr(
  * a `Term` is a product of `Factors` and an `Expression` is a sum of `Terms`.
  *
  * The actual definition:
- * <pre>
- * Expression -> ["+" | "-"] Term { ("+" | "-" | "number *") ] Term }
+ * ```
+ * Expression -> ["+" | "-"] Term { [ ("+" | "-" | "number *") Term | ("number" <varname>) ] }
  * Term       -> Factor { ("*" | "/" ) Factor }
  * Factor     -> Base [ "^" "number" | "^(" "number" ")" ]
  * Base       -> "number" | "<varname>" | "(" Expression ")" | Op "(" OpExpression ")
- * </pre>
+ * ```
  * where `[a|b]` means `a` or `b` or none, `(a|b)` means `a` or `b`, `{a}` means 0 or more `a`.
  *
  * Note that `Op` and `OpExpression` are undefined.
@@ -1647,7 +1674,6 @@ SCIP_RETCODE SCIPevalExpr(
 }
 
 /** returns a previously unused solution tag for expression evaluation */
-SCIP_EXPORT
 SCIP_Longint SCIPgetExprNewSoltag(
    SCIP*                 scip                /**< SCIP data structure */
    )
@@ -1660,9 +1686,8 @@ SCIP_Longint SCIPgetExprNewSoltag(
 /** evaluates gradient of an expression for a given point
  *
  * Initiates an expression walk to also evaluate children, if necessary.
- * Value can be received via SCIPgetExprPartialDiffNonlinear().
- * If an error (division by zero, ...) occurs, this value will
- * be set to SCIP_INVALID.
+ * Value can be received from variable expressions via SCIPexprGetDerivative() or via SCIPgetExprPartialDiffNonlinear().
+ * If an error (division by zero, ...) occurs, these functions return SCIP_INVALID.
  */
 SCIP_RETCODE SCIPevalExprGradient(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -1702,7 +1727,7 @@ SCIP_RETCODE SCIPevalExprHessianDir(
    return SCIP_OKAY;
 }
 
-/** possibly reevaluates and then returns the activity of the expression
+/** possibly reevaluates the activity of the expression
  *
  * Reevaluate activity if currently stored is no longer uptodate (some bound was changed since last evaluation).
  *
@@ -1769,7 +1794,7 @@ SCIP_RETCODE SCIPhashExpr(
    return SCIP_OKAY;
 }
 
-/* simplifies an expression (duplication of long doxygen comment omitted here) */
+/** simplifies an expression (duplication of long doxygen comment omitted here) */
 SCIP_RETCODE SCIPsimplifyExpr(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_EXPR*            rootexpr,           /**< expression to be simplified */
@@ -1784,6 +1809,22 @@ SCIP_RETCODE SCIPsimplifyExpr(
    assert(scip->mem != NULL);
 
    SCIP_CALL( SCIPexprSimplify(scip->set, scip->stat, scip->mem->probmem, rootexpr, simplified, changed, infeasible, ownercreate, ownercreatedata) );
+
+   return SCIP_OKAY;
+}
+
+/** retrieves symmetry information from an expression */
+SCIP_RETCODE SCIPgetSymDataExpr(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_EXPR*            expr,               /**< expression from which information needs to be retrieved */
+   SYM_EXPRDATA**        symdata             /**< buffer to store symmetry data */
+   )
+{
+   assert(scip != NULL);
+   assert(expr != NULL);
+   assert(symdata != NULL);
+
+   SCIP_CALL( SCIPexprGetSymData(scip->set, expr, symdata) );
 
    return SCIP_OKAY;
 }
@@ -1994,7 +2035,7 @@ SCIP_RETCODE SCIPcomputeExprCurvature(
 
 /** computes integrality information of a given expression and all its subexpressions
  *
- * The integrality information can be accessed via SCIPexprIsIntegral().
+ * The integrality information can be accessed via SCIPexprGetIntegrality() and SCIPexprIsIntegral()
  */
 SCIP_RETCODE SCIPcomputeExprIntegrality(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -2002,7 +2043,7 @@ SCIP_RETCODE SCIPcomputeExprIntegrality(
    )
 {
    SCIP_EXPRITER* it;
-   SCIP_Bool isintegral;
+   SCIP_IMPLINTTYPE integrality;
 
    assert(scip != NULL);
    assert(scip->mem != NULL);
@@ -2012,8 +2053,8 @@ SCIP_RETCODE SCIPcomputeExprIntegrality(
    if( SCIPexprGetNChildren(expr) == 0 )
    {
       /* compute integrality information */
-      SCIP_CALL( SCIPexprhdlrIntegralityExpr(SCIPexprGetHdlr(expr), scip->set, expr, &isintegral) );
-      SCIPexprSetIntegrality(expr, isintegral);
+      SCIP_CALL( SCIPexprhdlrIntegralityExpr(SCIPexprGetHdlr(expr), scip->set, expr, &integrality) );
+      SCIPexprSetIntegrality(expr, integrality);
 
       return SCIP_OKAY;
    }
@@ -2025,8 +2066,8 @@ SCIP_RETCODE SCIPcomputeExprIntegrality(
    for( expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
    {
       /* compute integrality information */
-      SCIP_CALL( SCIPexprhdlrIntegralityExpr(SCIPexprGetHdlr(expr), scip->set, expr, &isintegral) );
-      SCIPexprSetIntegrality(expr, isintegral);
+      SCIP_CALL( SCIPexprhdlrIntegralityExpr(SCIPexprGetHdlr(expr), scip->set, expr, &integrality) );
+      SCIPexprSetIntegrality(expr, integrality);
    }
 
    SCIPexpriterFree(&it);
@@ -2120,7 +2161,6 @@ SCIP_RETCODE SCIPgetExprVarExprs(
  *
  * @see SCIP_DECL_EXPRPRINT
  */
-SCIP_EXPORT
 SCIP_DECL_EXPRPRINT(SCIPcallExprPrint)
 {
    assert(scip != NULL);
@@ -2136,7 +2176,6 @@ SCIP_DECL_EXPRPRINT(SCIPcallExprPrint)
  *
  * Returns unknown curvature if callback not implemented.
  */
-SCIP_EXPORT
 SCIP_DECL_EXPRCURVATURE(SCIPcallExprCurvature)
 {
    assert(scip != NULL);
@@ -2234,7 +2273,6 @@ SCIP_DECL_EXPRINTEVAL(SCIPcallExprInteval)
  *
  * Returns without success if callback not implemented.
  */
-SCIP_EXPORT
 SCIP_DECL_EXPRESTIMATE(SCIPcallExprEstimate)
 {
    assert(scip != NULL);
@@ -2251,7 +2289,6 @@ SCIP_DECL_EXPRESTIMATE(SCIPcallExprEstimate)
  *
  * Returns no estimators if callback not implemented.
  */
-SCIP_EXPORT
 SCIP_DECL_EXPRINITESTIMATES(SCIPcallExprInitestimates)
 {
    assert(scip != NULL);
@@ -2287,12 +2324,26 @@ SCIP_DECL_EXPRSIMPLIFY(SCIPcallExprSimplify)
  *
  * Returns unmodified childrenbounds if reverseprop callback not implemented.
  */
-SCIP_EXPORT
 SCIP_DECL_EXPRREVERSEPROP(SCIPcallExprReverseprop)
 {
    assert(scip != NULL);
 
    SCIP_CALL( SCIPexprhdlrReversePropExpr(SCIPexprGetHdlr(expr), scip->set, expr, bounds, childrenbounds, infeasible) );
+
+   return SCIP_OKAY;
+}
+
+/** calls the symmetry data callback for an expression
+ *
+ * Returns no information if not implemented.
+ */
+SCIP_DECL_EXPRGETSYMDATA(SCIPcallExprGetSymData)
+{
+   assert(scip != NULL);
+   assert(expr != NULL);
+   assert(symdata != NULL);
+
+   SCIP_CALL( SCIPexprGetSymData(scip->set, expr, symdata) );
 
    return SCIP_OKAY;
 }
@@ -2570,6 +2621,42 @@ SCIP_RETCODE SCIPcomputeExprQuadraticCurvature(
 
    SCIP_CALL( SCIPexprComputeQuadraticCurvature(scip->set, scip->mem->probmem, scip->mem->buffer, scip->messagehdlr,
          expr, curv, assumevarfixed, storeeigeninfo) );
+
+   return SCIP_OKAY;
+}
+
+/**@} */
+
+/**@name Monomial expression functions */
+/**@{ */
+
+#ifdef NDEBUG
+#undef SCIPgetExprMonomialData
+#endif
+
+/** returns a monomial representation of a product expression
+ *
+ * The array to store all factor expressions needs to be of size the number of
+ * children in the expression which is given by SCIPexprGetNChildren().
+ *
+ * Given a non-trivial monomial expression, the function finds its representation as \f$cx^\alpha\f$, where
+ * \f$c\f$ is a real coefficient, \f$x\f$ is a vector of auxiliary or original variables (where some entries can
+ * be NULL is the auxiliary variable has not been created yet), and \f$\alpha\f$ is a real vector of exponents.
+ *
+ * A non-trivial monomial is a product of a least two expressions.
+ */
+SCIP_RETCODE SCIPgetExprMonomialData(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_EXPR*            expr,               /**< expression */
+   SCIP_Real*            coef,               /**< coefficient \f$c\f$ */
+   SCIP_Real*            exponents,          /**< exponents \f$\alpha\f$ */
+   SCIP_EXPR**           factors             /**< factor expressions \f$x\f$ */
+   )
+{
+   assert(scip != NULL);
+   assert(scip->mem != NULL);
+
+   SCIP_CALL( SCIPexprGetMonomialData(scip->set, scip->mem->probmem, expr, coef, exponents, factors) );
 
    return SCIP_OKAY;
 }

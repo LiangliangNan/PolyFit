@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -56,11 +56,6 @@
 #include "scip/scip_param.h"
 #include "scip/scip_reader.h"
 #include "scip/scip_var.h"
-#include <string.h>
-
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <strings.h> /*lint --e{766}*/ /* needed for strncasecmp() */
-#endif
 
 
 #define READER_NAME             "bndreader"
@@ -172,11 +167,11 @@ SCIP_RETCODE readBounds(
       }
 
       /* cast the lower bound value */
-      if( strncasecmp(lbstring, "inv", 3) == 0 )
+      if( SCIPstrncasecmp(lbstring, "inv", 3) == 0 )
          continue;
-      else if( strncasecmp(lbstring, "+inf", 4) == 0 || strncasecmp(lbstring, "inf", 3) == 0 )
+      else if( SCIPstrncasecmp(lbstring, "+inf", 4) == 0 || SCIPstrncasecmp(lbstring, "inf", 3) == 0 )
          lb = SCIPinfinity(scip);
-      else if( strncasecmp(lbstring, "-inf", 4) == 0 )
+      else if( SCIPstrncasecmp(lbstring, "-inf", 4) == 0 )
          lb = -SCIPinfinity(scip);
       else
       {
@@ -191,11 +186,11 @@ SCIP_RETCODE readBounds(
       }
 
       /* cast the upper bound value */
-      if( strncasecmp(ubstring, "inv", 3) == 0 )
+      if( SCIPstrncasecmp(ubstring, "inv", 3) == 0 )
          continue;
-      else if( strncasecmp(ubstring, "+inf", 4) == 0 || strncasecmp(ubstring, "inf", 3) == 0 )
+      else if( SCIPstrncasecmp(ubstring, "+inf", 4) == 0 || SCIPstrncasecmp(ubstring, "inf", 3) == 0 )
          ub = SCIPinfinity(scip);
-      else if( strncasecmp(ubstring, "-inf", 4) == 0 )
+      else if( SCIPstrncasecmp(ubstring, "-inf", 4) == 0 )
          ub = -SCIPinfinity(scip);
       else
       {
@@ -269,7 +264,8 @@ SCIP_DECL_READERCOPY(readerCopyBnd)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderBnd(scip) );
@@ -287,8 +283,9 @@ static
 SCIP_DECL_READERREAD(readerReadBnd)
 {  /*lint --e{715}*/
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -407,7 +404,8 @@ static
 SCIP_DECL_READERWRITE(readerWriteBnd)
 {  /*lint --e{715}*/
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( SCIPwriteBnd(scip, file, vars, nvars, result) );
 
@@ -420,7 +418,8 @@ SCIP_DECL_READERFREE(readerFreeBnd)
 {
    SCIP_READERDATA* readerdata;
 
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
    SCIPfreeBlockMemory(scip, &readerdata);

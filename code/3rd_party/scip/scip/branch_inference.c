@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -43,7 +43,6 @@
 #include "scip/scip_numerics.h"
 #include "scip/scip_param.h"
 #include "scip/scip_var.h"
-#include <string.h>
 
 
 /**@name Branching rule properties
@@ -158,7 +157,7 @@ void evaluateAggrCand(
    )
 {
    /* evaluate the candidate against the currently best candidate */
-   /** TODO: consider a weaker comparison of some kind */
+   /* TODO: consider a weaker comparison of some kind */
    if( *bestscore < score )
    {
       /* the score of the candidate is better than the currently best know candidate, so it should be the first candidate in bestcands and nbestcands should be set to 1*/
@@ -168,7 +167,7 @@ void evaluateAggrCand(
       *nbestcands = 1;
       bestcands[0] = cand;
    }
-   /** TODO: consider a weaker comparison of some kind */
+   /* TODO: consider a weaker comparison of some kind */
    else if( SCIPisEQ(scip, *bestscore, score) )
    {
       /* the score of the candidate is comparable to the currently known best, so we add it to bestcands and increase nbestcands by 1*/
@@ -567,14 +566,12 @@ SCIP_RETCODE performBranchingNoSol(
 
    bestbranchpoint = SCIP_UNKNOWN;
    bestbranchdir = SCIP_BRANCHDIR_DOWNWARDS;
-   bestvaluescore = 0.0;
    bestvaluecand = NULL;
 
    assert(ncands > 0);
    assert(result != NULL);
 
    *result = SCIP_DIDNOTFIND;
-
 
    /* allocate temporary memory */
    SCIP_CALL( SCIPallocBufferArray(scip, &bestcands, ncands) );
@@ -762,7 +759,8 @@ SCIP_DECL_BRANCHCOPY(branchCopyInference)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of branchrule */
    SCIP_CALL( SCIPincludeBranchruleInference(scip) );

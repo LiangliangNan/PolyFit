@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -45,7 +45,7 @@
 #include "scip/scip_numerics.h"
 #include "scip/scip_prob.h"
 #include "scip/scip_sol.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "trysol"
 #define HEUR_DESC             "try solution heuristic"
@@ -82,7 +82,8 @@ SCIP_DECL_HEURCOPY(heurCopyTrySol)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurTrySol(scip) );
@@ -97,8 +98,9 @@ SCIP_DECL_HEURFREE(heurFreeTrySol)
    SCIP_HEURDATA* heurdata;
 
    assert( heur != NULL );
-   assert( strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0 );
    assert( scip != NULL );
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "free method of trysol primal heuristic.\n");
 
@@ -119,8 +121,9 @@ SCIP_DECL_HEUREXITSOL(heurExitTrySol)
    SCIP_HEURDATA* heurdata;
 
    assert( heur != NULL );
-   assert( strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0 );
    assert( scip != NULL );
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "exit method of trysol primal heuristic.\n");
 
@@ -153,9 +156,10 @@ SCIP_DECL_HEUREXEC(heurExecTrySol)
 #endif
 
    assert( heur != NULL );
-   assert( strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0 );
    assert( scip != NULL );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -239,6 +243,9 @@ SCIP_RETCODE SCIPincludeHeurTrySol(
 
    assert(heur != NULL);
 
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
+
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyTrySol) );
    SCIP_CALL( SCIPsetHeurFree(scip, heur, heurFreeTrySol) );
@@ -260,7 +267,8 @@ SCIP_RETCODE SCIPheurPassSolTrySol(
    assert( scip != NULL );
    assert( heur != NULL );
    assert( sol != NULL );
-   assert( strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -301,7 +309,8 @@ SCIP_RETCODE SCIPheurPassSolAddSol(
    assert( scip != NULL );
    assert( heur != NULL );
    assert( sol != NULL );
-   assert( strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);

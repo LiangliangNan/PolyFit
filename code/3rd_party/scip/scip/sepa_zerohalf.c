@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -54,7 +54,6 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include "string.h"
 #include "scip/sepa_zerohalf.h"
 #include "scip/scipdefplugins.h"
 #include "scip/cutsel_hybrid.h"
@@ -1126,7 +1125,8 @@ SCIP_RETCODE buildMod2Matrix(
       int rhsmod2;
 
       /* skip non-integral rows and rows not suitable for generating cuts */
-      if( SCIProwIsModifiable(rows[i]) || !SCIProwIsIntegral(rows[i]) || (SCIProwIsLocal(rows[i]) && !allowlocal) || SCIProwGetNNonz(rows[i]) > maxnonzeros )
+      if( SCIProwIsModifiable(rows[i]) || !SCIProwIsIntegral(rows[i]) ||
+            (SCIProwIsLocal(rows[i]) && !allowlocal) || SCIProwGetNNonz(rows[i]) > maxnonzeros )
          continue;
 
       lhsmod2 = 0;
@@ -1354,7 +1354,6 @@ void mod2matrixRemoveCol(
 
    assert(col != NULL);
 
-   /* cppcheck-suppress nullPointer */
    position = col->pos;
 
    /* remove column from arrays */
@@ -1362,9 +1361,7 @@ void mod2matrixRemoveCol(
    mod2matrix->cols[position] = mod2matrix->cols[mod2matrix->ncols];
    mod2matrix->cols[position]->pos = position;
 
-   /* cppcheck-suppress nullPointer */
    nslots = SCIPhashsetGetNSlots(col->nonzrows);
-   /* cppcheck-suppress nullPointer */
    rows = (MOD2_ROW**) SCIPhashsetGetSlots(col->nonzrows);
 
    /* adjust rows of column */
@@ -2105,7 +2102,8 @@ SCIP_DECL_SEPACOPY(sepaCopyZerohalf)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaZerohalf(scip) );
@@ -2119,7 +2117,7 @@ SCIP_DECL_SEPAFREE(sepaFreeZerohalf)
 {
    SCIP_SEPADATA* sepadata;
 
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* free separator data */
    sepadata = SCIPsepaGetData(sepa);
@@ -2136,7 +2134,7 @@ SCIP_DECL_SEPAINITSOL(sepaInitsolZerohalf)
 {
    SCIP_SEPADATA* sepadata;
 
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* allocate random generator */
    sepadata = SCIPsepaGetData(sepa);
@@ -2153,7 +2151,7 @@ SCIP_DECL_SEPAEXITSOL(sepaExitsolZerohalf)
 {
    SCIP_SEPADATA* sepadata;
 
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* free random generator */
    sepadata = SCIPsepaGetData(sepa);
@@ -2287,9 +2285,7 @@ SCIP_RETCODE doSeparation(
             ++sepadata->nreductions;
 
             nnonzrows = 0;
-            /* cppcheck-suppress nullPointer */
             nslots = SCIPhashsetGetNSlots(col->nonzrows);
-            /* cppcheck-suppress nullPointer */
             rows = (MOD2_ROW**) SCIPhashsetGetSlots(col->nonzrows);
 
             for( j = 0; j < nslots; ++j )
@@ -2303,7 +2299,6 @@ SCIP_RETCODE doSeparation(
                SCIP_CALL( mod2rowAddRow(scip, SCIPblkmem(scip), &mod2matrix, nonzrows[j], row) );
             }
 
-            /* cppcheck-suppress nullPointer */
             row->slack = col->solval;
             --mod2matrix.nzeroslackrows;
 
@@ -2388,7 +2383,8 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpZerohalf)
 {
    assert(result != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -2415,7 +2411,8 @@ SCIP_DECL_SEPAEXECSOL(sepaExecsolZerohalf)
 {
    assert(result != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 

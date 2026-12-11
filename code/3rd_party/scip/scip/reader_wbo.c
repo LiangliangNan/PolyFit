@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -36,8 +36,9 @@
 #include "scip/pub_reader.h"
 #include "scip/reader_opb.h"
 #include "scip/reader_wbo.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_reader.h"
-#include <string.h>
+
 
 #define READER_NAME             "wboreader"
 #define READER_DESC             "file reader for pseudoboolean wbo file format"
@@ -53,7 +54,8 @@ SCIP_DECL_READERCOPY(readerCopyWbo)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderWbo(scip) );
@@ -77,8 +79,18 @@ SCIP_DECL_READERREAD(readerReadWbo)
 static
 SCIP_DECL_READERWRITE(readerWriteWbo)
 {  /*lint --e{715}*/
-   SCIP_CALL( SCIPwriteOpb(scip, file, name, transformed, objsense, objscale, objoffset, vars,
-         nvars, nbinvars, nintvars, nimplvars, ncontvars, fixedvars, nfixedvars, conss, nconss, genericnames, result) );
+   assert(reader != NULL);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   if( SCIPisExact(scip) )
+   {
+      SCIPerrorMessage("WBO reader cannot yet write problems in exact solving mode\n");
+      return SCIP_WRITEERROR;
+   }
+
+   SCIP_CALL( SCIPwriteOpb(scip, file, name, transformed, objsense, objoffset, objscale, objoffsetexact, objscaleexact,
+         vars, nvars, nbinvars, nintvars, nimplvars, ncontvars, fixedvars, nfixedvars, conss, nconss, genericnames, result) );
 
    return SCIP_OKAY;
 }
@@ -95,10 +107,13 @@ SCIP_RETCODE SCIPincludeReaderWbo(
 {
    SCIP_READER* reader;
 
-   /* include reader */
-   SCIP_CALL( SCIPincludeReaderBasic(scip, &reader, READER_NAME, READER_DESC, READER_EXTENSION, NULL) );
+   /* include reader with opb data */
+   SCIP_CALL( SCIPincludeReaderBasic(scip, &reader, READER_NAME, READER_DESC, READER_EXTENSION, SCIPreaderGetData(SCIPfindReader(scip, "opbreader"))) );
 
    assert(reader != NULL);
+
+   /* reader is safe to use in exact solving mode, but exact writing still needs to be implemented (in OPB reader) */
+   SCIPreaderMarkExact(reader);
 
    /* set non fundamental callbacks via setter functions */
    SCIP_CALL( SCIPsetReaderCopy(scip, reader, readerCopyWbo) );

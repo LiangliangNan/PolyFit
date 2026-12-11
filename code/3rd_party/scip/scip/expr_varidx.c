@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -35,6 +35,7 @@
 #include "scip/pub_expr.h"
 #include "scip/scip_expr.h"
 #include "scip/scip_message.h"
+#include "scip/pub_message.h"
 #include "scip/pub_misc.h"
 
 /* fundamental expression handler properties */
@@ -268,7 +269,8 @@ int SCIPgetIndexExprVaridx(
    )
 {
    assert(expr != NULL);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, -1 );
 
    return (int)(size_t)SCIPexprGetData(expr);
 }
@@ -280,8 +282,9 @@ void SCIPsetIndexExprVaridx(
    )
 {
    assert(expr != NULL);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
    assert(newindex >= 0);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, /**@todo return SCIP_INVALIDCALL type */ );
 
    SCIPexprSetData(expr, (SCIP_EXPRDATA*)(size_t)newindex);  /*lint !e571*/
 }

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -61,12 +61,7 @@
 #include "scip/scip_reader.h"
 #include "scip/scip_var.h"
 #include <stdlib.h>
-#include <string.h>
 #include <ctype.h>
-
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <strings.h> /*lint --e{766}*/ /* needed for strncasecmp() */
-#endif
 
 #define READER_NAME             "pipreader"
 #define READER_DESC             "file reader for polynomial mixed-integer programs in PIP format"
@@ -471,9 +466,9 @@ SCIP_Bool isNewSection(
    if( iscolon )
       return FALSE;
 
-   if( strcasecmp(pipinput->token, "MINIMIZE") == 0
-      || strcasecmp(pipinput->token, "MINIMUM") == 0
-      || strcasecmp(pipinput->token, "MIN") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "MINIMIZE") == 0
+      || SCIPstrcasecmp(pipinput->token, "MINIMUM") == 0
+      || SCIPstrcasecmp(pipinput->token, "MIN") == 0 )
    {
       SCIPdebugMsg(scip, "(line %d) new section: OBJECTIVE\n", pipinput->linenumber);
       pipinput->section = PIP_OBJECTIVE;
@@ -481,9 +476,9 @@ SCIP_Bool isNewSection(
       return TRUE;
    }
 
-   if( strcasecmp(pipinput->token, "MAXIMIZE") == 0
-      || strcasecmp(pipinput->token, "MAXIMUM") == 0
-      || strcasecmp(pipinput->token, "MAX") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "MAXIMIZE") == 0
+      || SCIPstrcasecmp(pipinput->token, "MAXIMUM") == 0
+      || SCIPstrcasecmp(pipinput->token, "MAX") == 0 )
    {
       SCIPdebugMsg(scip, "(line %d) new section: OBJECTIVE\n", pipinput->linenumber);
       pipinput->section = PIP_OBJECTIVE;
@@ -491,13 +486,13 @@ SCIP_Bool isNewSection(
       return TRUE;
    }
 
-   if( strcasecmp(pipinput->token, "SUBJECT") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "SUBJECT") == 0 )
    {
       /* check if the next token is 'TO' */
       swapTokenBuffer(pipinput);
       if( getNextToken(scip, pipinput) )
       {
-         if( strcasecmp(pipinput->token, "TO") == 0 )
+         if( SCIPstrcasecmp(pipinput->token, "TO") == 0 )
          {
             SCIPdebugMsg(scip, "(line %d) new section: CONSTRAINTS\n", pipinput->linenumber);
             pipinput->section = PIP_CONSTRAINTS;
@@ -509,13 +504,13 @@ SCIP_Bool isNewSection(
       swapTokenBuffer(pipinput);
    }
 
-   if( strcasecmp(pipinput->token, "SUCH") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "SUCH") == 0 )
    {
       /* check if the next token is 'THAT' */
       swapTokenBuffer(pipinput);
       if( getNextToken(scip, pipinput) )
       {
-         if( strcasecmp(pipinput->token, "THAT") == 0 )
+         if( SCIPstrcasecmp(pipinput->token, "THAT") == 0 )
          {
             SCIPdebugMsg(scip, "(line %d) new section: CONSTRAINTS\n", pipinput->linenumber);
             pipinput->section = PIP_CONSTRAINTS;
@@ -527,45 +522,45 @@ SCIP_Bool isNewSection(
       swapTokenBuffer(pipinput);
    }
 
-   if( strcasecmp(pipinput->token, "st") == 0
-      || strcasecmp(pipinput->token, "S.T.") == 0
-      || strcasecmp(pipinput->token, "ST.") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "st") == 0
+      || SCIPstrcasecmp(pipinput->token, "S.T.") == 0
+      || SCIPstrcasecmp(pipinput->token, "ST.") == 0 )
    {
       SCIPdebugMsg(scip, "(line %d) new section: CONSTRAINTS\n", pipinput->linenumber);
       pipinput->section = PIP_CONSTRAINTS;
       return TRUE;
    }
 
-   if( strcasecmp(pipinput->token, "BOUNDS") == 0
-      || strcasecmp(pipinput->token, "BOUND") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "BOUNDS") == 0
+      || SCIPstrcasecmp(pipinput->token, "BOUND") == 0 )
    {
       SCIPdebugMsg(scip, "(line %d) new section: BOUNDS\n", pipinput->linenumber);
       pipinput->section = PIP_BOUNDS;
       return TRUE;
    }
 
-   if( strcasecmp(pipinput->token, "GENERAL") == 0
-      || strcasecmp(pipinput->token, "GENERALS") == 0
-      || strcasecmp(pipinput->token, "GEN") == 0
-      || strcasecmp(pipinput->token, "INTEGER") == 0
-      || strcasecmp(pipinput->token, "INTEGERS") == 0
-      || strcasecmp(pipinput->token, "INT") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "GENERAL") == 0
+      || SCIPstrcasecmp(pipinput->token, "GENERALS") == 0
+      || SCIPstrcasecmp(pipinput->token, "GEN") == 0
+      || SCIPstrcasecmp(pipinput->token, "INTEGER") == 0
+      || SCIPstrcasecmp(pipinput->token, "INTEGERS") == 0
+      || SCIPstrcasecmp(pipinput->token, "INT") == 0 )
    {
       SCIPdebugMsg(scip, "(line %d) new section: GENERALS\n", pipinput->linenumber);
       pipinput->section = PIP_GENERALS;
       return TRUE;
    }
 
-   if( strcasecmp(pipinput->token, "BINARY") == 0
-      || strcasecmp(pipinput->token, "BINARIES") == 0
-      || strcasecmp(pipinput->token, "BIN") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "BINARY") == 0
+      || SCIPstrcasecmp(pipinput->token, "BINARIES") == 0
+      || SCIPstrcasecmp(pipinput->token, "BIN") == 0 )
    {
       SCIPdebugMsg(scip, "(line %d) new section: BINARIES\n", pipinput->linenumber);
       pipinput->section = PIP_BINARIES;
       return TRUE;
    }
 
-   if( strcasecmp(pipinput->token, "END") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "END") == 0 )
    {
       SCIPdebugMsg(scip, "(line %d) new section: END\n", pipinput->linenumber);
       pipinput->section = PIP_END;
@@ -611,7 +606,7 @@ SCIP_Bool isValue(
    assert(pipinput != NULL);
    assert(value != NULL);
 
-   if( strcasecmp(pipinput->token, "INFINITY") == 0 || strcasecmp(pipinput->token, "INF") == 0 )
+   if( SCIPstrcasecmp(pipinput->token, "INFINITY") == 0 || SCIPstrcasecmp(pipinput->token, "INF") == 0 )
    {
       *value = SCIPinfinity(scip);
       return TRUE;
@@ -1534,7 +1529,7 @@ SCIP_RETCODE readBounds(
                return SCIP_OKAY;
             }
          }
-         else if( strcasecmp(pipinput->token, "FREE") == 0 )
+         else if( SCIPstrcasecmp(pipinput->token, "FREE") == 0 )
          {
             if( leftsense != PIP_SENSE_NOTHING )
             {
@@ -1741,8 +1736,8 @@ SCIP_DECL_HASHKEYVAL(hashKeyValVar)
 static
 SCIP_RETCODE getActiveVariables(
    SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_VAR**            vars,               /**< vars array to get active variables for */
-   SCIP_Real*            scalars,            /**< scalars a_1, ..., a_n in linear sum a_1*x_1 + ... + a_n*x_n + c */
+   SCIP_VAR***           vars,               /**< pointer to vars array to get active variables for */
+   SCIP_Real**           scalars,            /**< pointer to scalars a_1, ..., a_n in linear sum a_1*x_1 + ... + a_n*x_n + c */
    int*                  nvars,              /**< pointer to number of variables and values in vars and vals array */
    SCIP_Real*            constant,           /**< pointer to constant c in linear sum a_1*x_1 + ... + a_n*x_n + c  */
    SCIP_Bool             transformed         /**< transformed constraint? */
@@ -1751,29 +1746,50 @@ SCIP_RETCODE getActiveVariables(
    int requiredsize;
    int v;
 
-   assert( scip != NULL );
-   assert( vars != NULL );
-   assert( scalars != NULL );
-   assert( nvars != NULL );
-   assert( constant != NULL );
+   assert(scip != NULL);
+   assert(vars != NULL);
+   assert(scalars != NULL);
+   assert(nvars != NULL);
+   assert(*vars != NULL || *nvars == 0);
+   assert(*scalars != NULL || *nvars == 0);
+   assert(constant != NULL);
 
    if( transformed )
    {
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, *nvars, constant, &requiredsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *nvars, constant, &requiredsize) );
 
       if( requiredsize > *nvars )
       {
-         SCIP_CALL( SCIPreallocBufferArray(scip, &vars, requiredsize) );
-         SCIP_CALL( SCIPreallocBufferArray(scip, &scalars, requiredsize) );
+         SCIP_CALL( SCIPreallocBufferArray(scip, vars, requiredsize) );
+         SCIP_CALL( SCIPreallocBufferArray(scip, scalars, requiredsize) );
 
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, requiredsize, constant, &requiredsize, TRUE) );
-         assert( requiredsize <= *nvars );
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, requiredsize, constant, &requiredsize) );
       }
+      assert( requiredsize == *nvars );
    }
    else
    {
+      if( *nvars > 0 && ( *vars == NULL || *scalars == NULL ) ) /*lint !e774 !e845*/
+      {
+         SCIPerrorMessage("Null pointer in PIP reader\n"); /* should not happen */
+         SCIPABORT();
+         return SCIP_INVALIDDATA;  /*lint !e527*/
+      }
+
       for( v = 0; v < *nvars; ++v )
-         SCIP_CALL( SCIPvarGetOrigvarSum(&vars[v], &scalars[v], constant) );
+      {
+         SCIP_CALL( SCIPvarGetOrigvarSum(&(*vars)[v], &(*scalars)[v], constant) );
+
+         /* negated variables with an original counterpart may also be returned by SCIPvarGetOrigvarSum();
+          * make sure we get the original variable in that case
+          */
+         if( SCIPvarGetStatus((*vars)[v]) == SCIP_VARSTATUS_NEGATED )
+         {
+            (*vars)[v] = SCIPvarGetNegatedVar((*vars)[v]);
+            *constant += (*scalars)[v];
+            (*scalars)[v] *= -1.0;
+         }
+      }
    }
    return SCIP_OKAY;
 }
@@ -2014,7 +2030,7 @@ SCIP_RETCODE printRow(
       }
 
       /* get active variables */
-      SCIP_CALL( getActiveVariables(scip, activevars, activevals, &nactivevars, &activeconstant, transformed) );
+      SCIP_CALL( getActiveVariables(scip, &activevars, &activevals, &nactivevars, &activeconstant, transformed) );
       constant += activeconstant;
 
       /* print linear coefficients of linear variables */
@@ -2406,7 +2422,7 @@ SCIP_RETCODE printQuadraticCons(
       }
 
       /* retransform given variables to active variables */
-      SCIP_CALL( getActiveVariables(scip, activevars, activevals, &nactivevars, &activeconstant, transformed) );
+      SCIP_CALL( getActiveVariables(scip, &activevars, &activevals, &nactivevars, &activeconstant, transformed) );
    }
 
    /* print row(s) in LP format */
@@ -2544,7 +2560,7 @@ SCIP_RETCODE printAggregatedCons(
    SCIP_VAR** activevars;
    SCIP_Real* activevals;
    int nactivevars;
-   SCIP_Real activeconstant = 0.0;
+   SCIP_Real activeconstant;
    char consname[PIP_MAX_NAMELEN];
 
    assert( scip != NULL );
@@ -2563,7 +2579,7 @@ SCIP_RETCODE printAggregatedCons(
       activeconstant = 0.0;
 
       /* retransform given variables to active variables */
-      SCIP_CALL( getActiveVariables(scip, activevars, activevals, &nactivevars, &activeconstant, transformed) );
+      SCIP_CALL( getActiveVariables(scip, &activevars, &activevals, &nactivevars, &activeconstant, transformed) );
 
       activevals[nactivevars] = -1.0;
       activevars[nactivevars] = aggregatedVars[j];
@@ -2605,13 +2621,13 @@ SCIP_Bool isNameValid(
       return FALSE;
 
    /* names cannot start with a number */
-   if( isdigit(name[0]) )
+   if( isdigit((unsigned char)name[0]) )
       return FALSE;
 
    for( i = 0; i < len; ++i )
    {
       /* a-z, A-Z, 0-9 are ok */
-      if( isalnum(name[i]) )
+      if( isalnum((unsigned char)name[i]) )
          continue;
 
       /* characters in namechars are ok, too */
@@ -2759,7 +2775,9 @@ SCIP_RETCODE SCIPwritePip(
    SCIP_Real lb;
    SCIP_Real ub;
 
-   assert( scip != NULL );
+   int implintlevel;
+   int nintegers = nvars - ncontvars;
+   assert(nintegers >= 0);
 
    nAggregatedVars = 0;
    nConsNonlinear = 0;
@@ -2770,6 +2788,11 @@ SCIP_RETCODE SCIPwritePip(
 
    /* check if the constraint names are to long */
    checkConsnames(scip, conss, nconss, transformed);
+
+   /* adjust written integrality constraints on implied integral variables based on the implied integral level */
+   SCIP_CALL( SCIPgetIntParam(scip, "write/implintlevel", &implintlevel) );
+   assert(implintlevel >= -2);
+   assert(implintlevel <= 2);
 
    /* print statistics as comment to file */
    SCIPinfoMessage(scip, file, "\\ SCIP STATISTICS\n");
@@ -2938,29 +2961,28 @@ SCIP_RETCODE SCIPwritePip(
             SCIPinfoMessage(scip, file, "\\ ");
             SCIP_CALL( SCIPprintCons(scip, cons, file) );
             SCIPinfoMessage(scip, file, ";\n");
-
-            SCIP_CALL( SCIPreleaseExpr(scip, &simplifiedexpr) );
-            return SCIP_OKAY;
-         }
-
-         /* check whether constraint is even quadratic
-          * (we could also skip this and print as polynomial, but the code exists already)
-          */
-         SCIP_CALL( SCIPcheckExprQuadratic(scip, simplifiedexpr != NULL ? simplifiedexpr : SCIPgetExprNonlinear(cons), &isquadratic) );
-         if( isquadratic )
-            isquadratic = SCIPexprAreQuadraticExprsVariables(simplifiedexpr != NULL ? simplifiedexpr : SCIPgetExprNonlinear(cons));
-
-         if( isquadratic )
-         {
-            SCIP_CALL( printQuadraticCons(scip, file, consname, NULL, NULL, 0, simplifiedexpr != NULL ? simplifiedexpr : SCIPgetExprNonlinear(cons),
-               SCIPgetLhsNonlinear(cons), SCIPgetRhsNonlinear(cons), transformed) );
          }
          else
          {
-            SCIP_CALL( printNonlinearCons(scip, file, consname, simplifiedexpr != NULL ? simplifiedexpr : SCIPgetExprNonlinear(cons), SCIPgetLhsNonlinear(cons), SCIPgetRhsNonlinear(cons)) );
-         }
+            /* check whether constraint is even quadratic
+             * (we could also skip this and print as polynomial, but the code exists already)
+             */
+            SCIP_CALL( SCIPcheckExprQuadratic(scip, simplifiedexpr != NULL ? simplifiedexpr : SCIPgetExprNonlinear(cons), &isquadratic) );
+            if( isquadratic )
+               isquadratic = SCIPexprAreQuadraticExprsVariables(simplifiedexpr != NULL ? simplifiedexpr : SCIPgetExprNonlinear(cons));
 
-         consNonlinear[nConsNonlinear++] = cons;
+            if( isquadratic )
+            {
+               SCIP_CALL( printQuadraticCons(scip, file, consname, NULL, NULL, 0, simplifiedexpr != NULL ? simplifiedexpr : SCIPgetExprNonlinear(cons),
+                  SCIPgetLhsNonlinear(cons), SCIPgetRhsNonlinear(cons), transformed) );
+            }
+            else
+            {
+               SCIP_CALL( printNonlinearCons(scip, file, consname, simplifiedexpr != NULL ? simplifiedexpr : SCIPgetExprNonlinear(cons), SCIPgetLhsNonlinear(cons), SCIPgetRhsNonlinear(cons)) );
+            }
+
+            consNonlinear[nConsNonlinear++] = cons;
+         }
 
          if( simplifiedexpr != NULL )
          {
@@ -3087,45 +3109,68 @@ SCIP_RETCODE SCIPwritePip(
    SCIPhashtableFree(&varAggregated);
 
    /* print binaries section */
-   if ( nbinvars > 0 )
    {
-      SCIPinfoMessage(scip, file, "Binaries\n");
+      SCIP_Bool initial = TRUE;
 
-      clearLine(linebuffer, &linecnt);
-
-      for (v = 0; v < nvars; ++v)
+      /* output active variables */
+      for( v = 0; v < nintegers; ++v )
       {
          var = vars[v];
-         assert( var != NULL );
 
-         if ( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY )
+         if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+            continue;
+
+         if( initial )
          {
-            (void) SCIPsnprintf(varname, PIP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
-            (void) SCIPsnprintf(buffer, PIP_MAX_PRINTLEN, " %s", varname);
-            appendLine(scip, file, linebuffer, &linecnt, buffer);
+            SCIPinfoMessage(scip, file, "Binaries\n");
+            initial = FALSE;
          }
+
+         (void) SCIPsnprintf(varname, PIP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
+         (void) SCIPsnprintf(buffer, PIP_MAX_PRINTLEN, " %s", varname);
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
       endLine(scip, file, linebuffer, &linecnt);
    }
 
    /* print generals section */
-   if ( nintvars > 0 )
    {
-      SCIPinfoMessage(scip, file, "Generals\n");
+      SCIP_Bool initial = TRUE;
 
-      for (v = 0; v < nvars; ++v)
+      /* output active variables */
+      for( v = nbinvars; v < nintegers; ++v )
       {
          var = vars[v];
-         assert( var != NULL );
 
-         if ( SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER )
+         switch( SCIPvarGetType(var) )
          {
-            (void) SCIPsnprintf(varname, PIP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
-            (void) SCIPsnprintf(buffer, PIP_MAX_PRINTLEN, " %s", varname);
-            appendLine(scip, file, linebuffer, &linecnt, buffer);
+            case SCIP_VARTYPE_BINARY:
+               continue;
+            case SCIP_VARTYPE_INTEGER:
+               if( (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+                  continue;
+               break;
+            case SCIP_VARTYPE_CONTINUOUS:
+               if( (int)SCIPvarGetImplType(var) <= 2 - implintlevel )
+                  continue;
+               break;
+            default:
+               SCIPerrorMessage("unknown variable type\n");
+               return SCIP_INVALIDDATA;
+         } /*lint !e788*/
+
+         if( initial )
+         {
+            SCIPinfoMessage(scip, file, "Generals\n");
+            initial = FALSE;
          }
+
+         (void) SCIPsnprintf(varname, PIP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+         (void) SCIPsnprintf(buffer, PIP_MAX_PRINTLEN, " %s", varname);
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
+
       endLine(scip, file, linebuffer, &linecnt);
    }
 
@@ -3152,7 +3197,8 @@ SCIP_DECL_READERCOPY(readerCopyPip)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderPip(scip) );
@@ -3220,6 +3266,9 @@ SCIP_RETCODE SCIPreadPip(
 
    assert(scip != NULL);  /* for lint */
    assert(reader != NULL);
+   assert(result != NULL);
+
+   *result = SCIP_DIDNOTRUN;
 
    /* initialize PIP input data */
    pipinput.file = NULL;

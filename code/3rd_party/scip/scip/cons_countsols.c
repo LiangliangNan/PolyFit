@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -28,7 +28,7 @@
  * @author Stefan Heinz
  * @author Michael Winkler
  *
- * If this constraint handler is activated than it counts or collects all feasible solutions. We refer to \ref COUNTER for
+ * If this constraint handler is activated then it counts or collects all feasible solutions. We refer to \ref COUNTER for
  * more details about using SCIP for counting feasible solutions.
  *
  * @todo In the last round of presolving we should check if variables exist, which have up and down lock one. In this
@@ -71,7 +71,7 @@
 #include "scip/scip_solve.h"
 #include "scip/scip_var.h"
 #include "symmetry/type_symmetry.h"
-#include <string.h>
+
 
 /* depending on whether the GMP library is available we use a GMP data type or a SCIP_Longint */
 #ifdef SCIP_WITH_GMP
@@ -313,7 +313,7 @@ SCIP_Bool varIsUnfixedLocal(
    )
 {
    assert( var != NULL );
-   assert( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS );
+   assert( SCIPvarIsIntegral(var) );
    assert( SCIPvarGetUbLocal(var) - SCIPvarGetLbLocal(var) >= 0.0 );
 
    return ( SCIPvarGetUbLocal(var) - SCIPvarGetLbLocal(var) > 0.5 );
@@ -414,7 +414,7 @@ SCIP_RETCODE checkParameters(
          valid = FALSE;
    }
 
-   if( valid )
+   if( !valid )
    {
       SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL,
          "At least one heuristic is not turned off! Heuristic solutions are currently not accepted while couting.\n");
@@ -550,7 +550,7 @@ CUTOFF_CONSTRAINT(addIntegerCons)
    {
       var = vars[v];
 
-      assert( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS );
+      assert( SCIPvarIsIntegral(var) );
 
       if( SCIPvarIsBinary(var) )
       {
@@ -618,7 +618,7 @@ CUTOFF_CONSTRAINT(addIntegerCons)
          /* in the case the bound is zero we have use the negated variable */
          if( bounds[v] == 0)
          {
-            SCIP_CALL( SCIPgetNegatedVar(scip, consvars[v], &consvars[v]));
+            SCIP_CALL( SCIPgetNegatedVar(scip, consvars[v], &consvars[v]) );
          }
       }
 
@@ -790,14 +790,14 @@ SCIP_RETCODE countSparseSol(
             /* get original variable to decide if we will count the domain; continuous variables aren't counted */
             SCIP_CALL( SCIPvarGetOrigvarSum(&origvar, &scalar, &constant) );
 
-            if( origvar != NULL && SCIPvarGetType(origvar) != SCIP_VARTYPE_CONTINUOUS )
+            if( origvar != NULL && SCIPvarIsIntegral(origvar) )
             {
                lb = SCIPvarGetLbLocal(var);
                ub = SCIPvarGetUbLocal(var);
 
                SCIPdebugMsg(scip, "variable <%s> Local Bounds are [%g,%g]\n", SCIPvarGetName(var), lb, ub);
 
-               assert( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS );
+               assert( SCIPvarIsIntegral(var) );
                assert( SCIPisFeasIntegral(scip, lb) );
                assert( SCIPisFeasIntegral(scip, ub) );
                assert( SCIPisFeasIntegral(scip, ub - lb) );
@@ -864,8 +864,9 @@ SCIP_RETCODE checkLogicor(
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr),"logicor") == 0 );
    assert( nconss == SCIPconshdlrGetNEnabledConss(conshdlr) );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), "logicor", SCIP_INVALIDCALL );
 
    conss = SCIPconshdlrGetConss(conshdlr);
    assert( conss != NULL );
@@ -939,8 +940,9 @@ SCIP_RETCODE checkKnapsack(
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr),"knapsack") == 0 );
    assert( nconss == SCIPconshdlrGetNEnabledConss(conshdlr) );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), "knapsack", SCIP_INVALIDCALL );
 
    conss = SCIPconshdlrGetConss(conshdlr);
    assert( conss != NULL );
@@ -1032,8 +1034,9 @@ SCIP_RETCODE checkBounddisjunction(
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr),"bounddisjunction") == 0 );
    assert( nconss == SCIPconshdlrGetNEnabledConss(conshdlr) );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), "bounddisjunction", SCIP_INVALIDCALL );
 
    conss = SCIPconshdlrGetConss(conshdlr);
    assert( conss != NULL );
@@ -1111,8 +1114,9 @@ SCIP_RETCODE checkVarbound(
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr),"varbound") == 0 );
    assert( nconss == SCIPconshdlrGetNEnabledConss(conshdlr) );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), "varbound", SCIP_INVALIDCALL );
 
    conss = SCIPconshdlrGetConss(conshdlr);
    assert( conss != NULL );
@@ -1132,7 +1136,7 @@ SCIP_RETCODE checkVarbound(
       var = SCIPgetVarVarbound(scip, conss[c]);
       vbdvar = SCIPgetVbdvarVarbound(scip, conss[c]);
 
-      assert (SCIPvarGetType(vbdvar) != SCIP_VARTYPE_CONTINUOUS);
+      assert(SCIPvarIsIntegral(vbdvar));
 
       coef = SCIPgetVbdcoefVarbound(scip, conss[c]);
       lhs = SCIPgetLhsVarbound(scip, conss[c]);
@@ -1292,7 +1296,6 @@ SCIP_RETCODE checkSolution(
     *       variables in the branch and bound tree and check after every fixing if all constraints are disabled; at the
     *       point where all constraints are disabled the unfixed variables are "stars" (arbitrary);
     */
-   assert( SCIPgetNOrigVars(scip) != 0);
    assert( SCIPsolGetHeur(sol) == NULL);
 
    /* setting result to infeasible since we reject any solution; however, if the solution passes the sparse test or is
@@ -1394,7 +1397,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyCountsols)
    {
       assert(scip != NULL);
       assert(conshdlr != NULL);
-      assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+      SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
       /* call inclusion method of constraint handler and do not add counting dialogs */
       SCIP_CALL( includeConshdlrCountsols(scip, FALSE) );
@@ -1414,7 +1418,8 @@ SCIP_DECL_CONSFREE(consFreeCountsols)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* free constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -1440,7 +1445,8 @@ SCIP_DECL_CONSINIT(consInitCountsols)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL );
@@ -1475,7 +1481,7 @@ SCIP_DECL_CONSINIT(consInitCountsols)
       /* capture and lock all variables */
       for( v = 0; v < norigvars; ++v )
       {
-         if( SCIPvarGetType(origvars[v]) != SCIP_VARTYPE_CONTINUOUS )
+         if( SCIPvarIsIntegral(origvars[v]) )
          {
             assert(nallvars < conshdlrdata->nallvars);
 
@@ -1512,7 +1518,8 @@ SCIP_DECL_CONSEXIT(consExitCountsols)
    int v;
 
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL );
@@ -1585,12 +1592,13 @@ SCIP_DECL_CONSINITSOL(consInitsolCountsols)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL );
 
-   if( conshdlrdata->active )
+   if( conshdlrdata->active && SCIPgetNVars(scip) >= 1 )
    {
       SCIP_VAR** vars;
       int v;
@@ -1613,7 +1621,7 @@ SCIP_DECL_CONSINITSOL(consInitsolCountsols)
          /* get original variable to decide if we will count the domain; continuous variables aren't counted */
          SCIP_CALL( SCIPvarGetOrigvarSum(&origvar, &scalar, &constant) );
 
-         if( origvar != NULL && SCIPvarGetType(origvar) != SCIP_VARTYPE_CONTINUOUS )
+         if( origvar != NULL && SCIPvarIsIntegral(origvar) )
             break;
       }
       conshdlrdata->nvars = v + 1;
@@ -1633,7 +1641,7 @@ SCIP_DECL_CONSINITSOL(consInitsolCountsols)
          /* get original variable to decide if we will count the domain; continuous variables aren't counted */
          SCIP_CALL( SCIPvarGetOrigvarSum(&origvar, &scalar, &constant) );
 
-         assert(origvar != NULL && SCIPvarGetType(origvar) != SCIP_VARTYPE_CONTINUOUS);
+         assert(origvar != NULL && SCIPvarIsIntegral(origvar));
       }
 #endif
 
@@ -1672,7 +1680,8 @@ SCIP_DECL_CONSEXITSOL(consExitsolCountsols)
    assert(scip != NULL);
    assert(conshdlr != NULL);
    assert(nconss == 0);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL );
@@ -1798,8 +1807,8 @@ SCIP_DECL_CONSENFOPS(consEnfopsCountsols)
 static
 SCIP_DECL_CONSCHECK(consCheckCountsols)
 {  /*lint --e{715}*/
-   /**@todo solutions which come from scip_check should be ignored since it is not clear who
-    *       generated these solution; later we should analyze this problem */
+   /**@todo non-trivial solutions which are only checked have to be ignored since it is unknown how they are generated;
+    * calculating heuristic solutions should be avoided */
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    SCIPdebugMsg(scip, "method SCIP_DECL_CONSCHECK(consCheckCountsols)\n");
@@ -1809,9 +1818,12 @@ SCIP_DECL_CONSCHECK(consCheckCountsols)
 
    if( conshdlrdata->active )
    {
-      if( !conshdlrdata->warning )
+      /* count empty solution */
+      if( SCIPgetNVars(scip) == 0 )
+         SCIP_CALL( checkSolution(scip, sol, conshdlrdata, result) );
+      else if( !conshdlrdata->warning )
       {
-         SCIPwarningMessage(scip, "a solution comes in over <SCIP_DECL_CONSCHECK(consCheckCountsols)>; currently these solutions are ignored.\n");
+         SCIPwarningMessage(scip, "a non-trivial solution comes in over <SCIP_DECL_CONSCHECK(consCheckCountsols)>; currently these solutions are ignored.\n");
          conshdlrdata->warning = TRUE;
       }
 
@@ -1858,7 +1870,7 @@ SCIP_DECL_DIALOGEXEC(SCIPdialogExecCountPresolve)
          SCIP_CALL( SCIPgetIntParam(scip, "propagating/symmetry/ofsymcomptiming", &symcomptiming) );
       }
 
-      if ( symcomptiming < SYM_COMPUTETIMING_AFTERPRESOL &&
+      if ( symcomptiming < SYM_TIMING_AFTERPRESOL &&
            (SCIPgetStage(scip) >= SCIP_STAGE_PRESOLVING || SCIPgetStage(scip) == SCIP_STAGE_INITPRESOLVE) )
       {
          SCIPerrorMessage("Symmetry handling and solution counting are not compatible. " \
@@ -1978,7 +1990,7 @@ SCIP_DECL_DIALOGEXEC(SCIPdialogExecCount)
          SCIP_CALL( SCIPgetIntParam(scip, "propagating/symmetry/ofsymcomptiming", &symcomptiming) );
       }
 
-      if ( symcomptiming < SYM_COMPUTETIMING_AFTERPRESOL &&
+      if ( symcomptiming < SYM_TIMING_AFTERPRESOL &&
            (SCIPgetStage(scip) >= SCIP_STAGE_PRESOLVING || SCIPgetStage(scip) == SCIP_STAGE_INITPRESOLVE) )
       {
          SCIPerrorMessage("Symmetry handling and solution counting are not compatible. " \
@@ -2235,7 +2247,7 @@ SCIP_RETCODE writeExpandedSolutions(
             nvars = 1;
             constant = 0.0;
 
-            SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, &nvars, nallvars, &constant, &requiredsize, TRUE) );
+            SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, &nvars, nallvars, &constant, &requiredsize) );
             assert(requiredsize <= nallvars);
             assert(nvars <= nactivevars);
 
@@ -2406,7 +2418,7 @@ SCIP_DECL_DIALOGEXEC(SCIPdialogExecWriteAllsolutions)
 
                for( v = 0; v < SCIPgetNOrigVars(scip); ++v )
                {
-                  if( SCIPvarGetType(SCIPgetOrigVars(scip)[v]) != SCIP_VARTYPE_CONTINUOUS )
+                  if( SCIPvarIsIntegral(SCIPgetOrigVars(scip)[v]) )
                   {
                      origvars[norigvars] = SCIPgetOrigVars(scip)[v];
                      norigvars++;
@@ -2545,8 +2557,9 @@ SCIP_DECL_DISPOUTPUT(dispOutputSols)
    SCIP_Bool valid;
 
    assert(disp != NULL);
-   assert(strcmp(SCIPdispGetName(disp), DISP_SOLS_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPdispGetName(disp), DISP_SOLS_NAME, SCIP_INVALIDCALL );
 
 #ifndef NDEBUG
    conshdlr = SCIPfindConshdlr(scip, CONSHDLR_NAME);
@@ -2579,7 +2592,8 @@ SCIP_DECL_DISPOUTPUT(dispOutputFeasSubtrees)
 
    assert(disp != NULL);
    assert(scip != NULL);
-   assert(strcmp(SCIPdispGetName(disp), DISP_CUTS_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPdispGetName(disp), DISP_CUTS_NAME, SCIP_INVALIDCALL );
 
 #ifndef NDEBUG
    conshdlr = SCIPfindConshdlr(scip, CONSHDLR_NAME);

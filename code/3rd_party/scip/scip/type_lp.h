@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -23,6 +23,7 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /**@file   type_lp.h
+ * @ingroup TYPEDEFINITIONS
  * @brief  type definitions for LP management
  * @author Tobias Achterberg
  */
@@ -46,7 +47,7 @@ enum SCIP_LPSolStat
    SCIP_LPSOLSTAT_OBJLIMIT     = 4,     /**< objective limit was reached during optimization */
    SCIP_LPSOLSTAT_ITERLIMIT    = 5,     /**< iteration limit was reached during optimization */
    SCIP_LPSOLSTAT_TIMELIMIT    = 6,     /**< time limit was reached during optimization */
-   SCIP_LPSOLSTAT_ERROR        = 7      /**< an error occured during optimization */
+   SCIP_LPSOLSTAT_ERROR        = 7      /**< an error occurred during optimization */
 };
 typedef enum SCIP_LPSolStat SCIP_LPSOLSTAT;
 

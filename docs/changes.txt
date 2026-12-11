@@ -48,6 +48,11 @@ tags are in brackets. This file lists the major changes only: the full history i
     default value is true, so the result is merged with the Polygonalizer. The Python
     functions have the argument too. The application keeps the faces apart, because each face
     has its own color, and it merges a copy of the result when it saves it.
+  - SCIP is now version 10.1.0 and SoPlex is version 8.1.0, both from their release packages.
+    SCIP 10 needs C++14, so the build asks for C++14. The build also makes the configuration
+    header, the export header and the git hash of the two libraries, because the release
+    packages do not have them. The models stay the same, except Fig5Bottom: it gets 10 more
+    faces and 2 more merged faces, which are within the gap of the solver.
 
 2026-12-09
   - Work on the new code base: the Polygonalizer, and a FaceSelection::optimize() that

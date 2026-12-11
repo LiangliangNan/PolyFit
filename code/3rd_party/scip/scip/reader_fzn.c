@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -68,10 +68,9 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_var.h"
 #include <stdlib.h>
-#include <string.h>
 
 #ifdef ALLDIFFERENT
-#include "scip/cons_alldifferent.h"
+#include "scip/cons_alldifferent.h"   /* cppcheck-suppress missingInclude */
 #endif
 
 #define READER_NAME             "fznreader"
@@ -217,7 +216,7 @@ struct FznOutput
    char*                 consbuffer;         /* buffer for all problem constraints */
    int                   consbufferlen;      /* current length of the above buffer */
    int                   consbufferpos;      /* current filling position in the above buffer */
-   int                   ndiscretevars;      /* number of discrete variables in the problem */
+   SCIP_Bool*            vardiscrete;        /* array that indicates if a variable is discrete */
    SCIP_Bool*            varhasfloat;        /* array which indicates, whether a discrete variable already has a float representative */
 };
 typedef struct FznOutput FZNOUTPUT;
@@ -448,7 +447,7 @@ SCIP_Bool getNextLine(
 
    fzninput->linenumber++;
 
-   if( fzninput->linebuf[fzninput->linebufsize - 2] != '\0' )
+   while( fzninput->linebuf[fzninput->linebufsize - 2] != '\0' )
    {
       int newsize;
 
@@ -1536,9 +1535,9 @@ SCIP_RETCODE parseOutputDimensioninfo(
    DIMENSIONS**          info                /**< pointer to store the output dimension information if one */
    )
 {
-   FZNNUMBERTYPE type;
-   SCIP_Real lb;
-   SCIP_Real ub;
+   FZNNUMBERTYPE type = FZN_INT;   /* init for scan-build */
+   SCIP_Real lb = SCIP_INVALID;  /* init for scan-build */
+   SCIP_Real ub = SCIP_INVALID;  /* init for scan-build */
    int nelements;
    int size;
 
@@ -1972,7 +1971,8 @@ SCIP_RETCODE createVariable(
    }
 
    /* create variable */
-   SCIP_CALL( SCIPcreateVar(scip, &varcopy, name, lb, ub, 0.0, vartype, !(fzninput->dynamiccols), fzninput->dynamiccols, NULL, NULL, NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateVar(scip, &varcopy, name, lb, ub, 0.0, vartype, !fzninput->dynamiccols, fzninput->dynamiccols,
+         NULL, NULL, NULL, NULL, NULL) );
    SCIP_CALL( SCIPaddVar(scip, varcopy) );
 
    SCIPdebugMsg(scip, "created variable\n");
@@ -3592,7 +3592,7 @@ SCIP_RETCODE parseSolveItem(
 
       if( var != NULL )
       {
-         SCIP_CALL(SCIPchgVarObj(scip, var, 1.0) );
+         SCIP_CALL( SCIPchgVarObj(scip, var, 1.0) );
       }
       else if( constant != NULL )
       {
@@ -3676,7 +3676,7 @@ SCIP_RETCODE parseSolveItem(
 
          for( v = 0; v < nvars; ++v )
          {
-            SCIP_CALL(SCIPchgVarObj(scip, vars[v], vals[v]) );
+            SCIP_CALL( SCIPchgVarObj(scip, vars[v], vals[v]) );
          }
 
       TERMINATE:
@@ -3859,57 +3859,65 @@ SCIP_RETCODE readFZNFile(
  * Local methods (for writing)
  */
 
-
 /** transforms given variables, scalars, and constant to the corresponding active variables, scalars, and constant */
 static
 SCIP_RETCODE getActiveVariables(
    SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_VAR**            vars,               /**< vars array to get active variables for */
-   SCIP_Real*            scalars,            /**< scalars a_1, ..., a_n in linear sum a_1*x_1 + ... + a_n*x_n + c */
+   SCIP_VAR***           vars,               /**< pointer to vars array to get active variables for */
+   SCIP_Real**           scalars,            /**< pointer to scalars a_1, ..., a_n in linear sum a_1*x_1 + ... + a_n*x_n + c */
    int*                  nvars,              /**< pointer to number of variables and values in vars and vals array */
    SCIP_Real*            constant,           /**< pointer to constant c in linear sum a_1*x_1 + ... + a_n*x_n + c  */
    SCIP_Bool             transformed         /**< transformed constraint? */
    )
 {
-   int requiredsize;                         /* number of active variables */
+   int requiredsize;
    int v;
 
-   assert( scip != NULL );
-   assert( scalars != NULL );
-   assert( nvars != NULL );
-   assert( vars != NULL || *nvars == 0 );
-   assert( constant != NULL );
+   assert(scip != NULL);
+   assert(vars != NULL);
+   assert(scalars != NULL);
+   assert(nvars != NULL);
+   assert(*vars != NULL || *nvars == 0);
+   assert(*scalars != NULL || *nvars == 0);
+   assert(constant != NULL);
 
    if( transformed )
    {
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, *nvars, constant, &requiredsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *nvars, constant, &requiredsize) );
 
-      /* avoid overflow by reallocation */
       if( requiredsize > *nvars )
       {
-         SCIP_CALL( SCIPreallocBufferArray(scip, &vars, requiredsize) );
-         SCIP_CALL( SCIPreallocBufferArray(scip, &scalars, requiredsize) );
+         SCIP_CALL( SCIPreallocBufferArray(scip, vars, requiredsize) );
+         SCIP_CALL( SCIPreallocBufferArray(scip, scalars, requiredsize) );
 
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, requiredsize, constant, &requiredsize, TRUE) );
-         assert( requiredsize <= *nvars );
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, requiredsize, constant, &requiredsize) );
       }
+      assert( requiredsize == *nvars );
    }
    else
    {
-      if( *nvars > 0 && (vars == NULL || scalars == NULL) ) /*lint !e774 !e845*/
+      if( *nvars > 0 && ( *vars == NULL || *scalars == NULL ) ) /*lint !e774 !e845*/
       {
-         SCIPerrorMessage("Null pointer"); /* should not happen */
+         SCIPerrorMessage("Null pointer in FZN reader\n"); /* should not happen */
          SCIPABORT();
          return SCIP_INVALIDDATA;  /*lint !e527*/
       }
 
       for( v = 0; v < *nvars; ++v )
       {
-         assert(vars != NULL);
-         SCIP_CALL( SCIPvarGetOrigvarSum(&vars[v], &scalars[v], constant) );
+         SCIP_CALL( SCIPvarGetOrigvarSum(&(*vars)[v], &(*scalars)[v], constant) );
+
+         /* negated variables with an original counterpart may also be returned by SCIPvarGetOrigvarSum();
+          * make sure we get the original variable in that case
+          */
+         if( SCIPvarGetStatus((*vars)[v]) == SCIP_VARSTATUS_NEGATED )
+         {
+            (*vars)[v] = SCIPvarGetNegatedVar((*vars)[v]);
+            *constant += (*scalars)[v];
+            (*scalars)[v] *= -1.0;
+         }
       }
    }
-
    return SCIP_OKAY;
 }
 
@@ -3959,7 +3967,7 @@ SCIP_RETCODE appendBuffer(
    {
       *bufferlen = MAX( newpos, 2 * (*bufferlen) );
 
-      SCIP_CALL( SCIPreallocBufferArray(scip, buffer, (*bufferlen)));
+      SCIP_CALL( SCIPreallocBufferArray(scip, buffer, (*bufferlen)) );
    }
 
    /* append extension to linebuffer (+1 because of '\0') */
@@ -4049,7 +4057,7 @@ SCIP_RETCODE printRow(
       assert( var != NULL );
 
       if( hasfloats )
-         (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "%s%s, ", SCIPvarGetName(var), SCIPvarGetProbindex(var) < fznoutput->ndiscretevars ? "_float" : "");
+         (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "%s%s, ", SCIPvarGetName(var), fznoutput->vardiscrete[SCIPvarGetProbindex(var)] ? "_float" : "");
       else
          (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "%s, ", SCIPvarGetName(var) );
       SCIP_CALL( appendBuffer(scip, &(fznoutput->consbuffer), &(fznoutput->consbufferlen), &(fznoutput->consbufferpos), buffer) );
@@ -4061,7 +4069,7 @@ SCIP_RETCODE printRow(
       assert(vars != NULL); /* for lint */
       if( hasfloats )
          (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "%s%s",SCIPvarGetName(vars[nvars-1]),
-            SCIPvarGetProbindex(vars[nvars-1]) < fznoutput->ndiscretevars ? "_float" : "");  /*lint !e613*/
+            fznoutput->vardiscrete[SCIPvarGetProbindex(vars[nvars-1])] ? "_float" : "");  /*lint !e613*/
       else
          (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "%s", SCIPvarGetName(vars[nvars-1]));  /*lint !e613*/
 
@@ -4096,15 +4104,14 @@ SCIP_RETCODE printLinearCons(
    int                   nvars,              /**< number of variables */
    SCIP_Real             lhs,                /**< left hand side */
    SCIP_Real             rhs,                /**< right hand side */
-   SCIP_Bool             transformed,        /**< transformed constraint? */
-   SCIP_Bool             mayhavefloats       /**< may there be continuous variables in the constraint? */
+   SCIP_Bool             transformed         /**< transformed constraint? */
    )
 {
-   SCIP_VAR** activevars;                    /* active problem variables of a constraint */
-   SCIP_Real* activevals;                    /* coefficients in the active representation */
+   SCIP_VAR** activevars = NULL;              /* active problem variables of a constraint */
+   SCIP_Real* activevals = NULL;              /* coefficients in the active representation */
 
-   SCIP_Real activeconstant;                 /* offset (e.g., due to fixings) in the active representation */
-   int nactivevars;                          /* number of active problem variables */
+   SCIP_Real activeconstant = 0.0;            /* offset (e.g., due to fixings) in the active representation */
+   int nactivevars = 0;                      /* number of active problem variables */
    int v;                                    /* variable counter */
 
    char buffer[FZN_BUFFERLEN];
@@ -4119,81 +4126,72 @@ SCIP_RETCODE printLinearCons(
       return SCIP_OKAY;
 
    /* duplicate variable and value array */
-   nactivevars = nvars;
-   hasfloats = FALSE;
-   activevars = NULL;
-   activeconstant = 0.0;
-
-   if( vars != NULL )
+   if( nvars > 0 )
    {
+      nactivevars = nvars;
+
       SCIP_CALL( SCIPduplicateBufferArray(scip, &activevars, vars, nactivevars ) );
-   }
 
-   if( vals != NULL )
-      SCIP_CALL( SCIPduplicateBufferArray(scip, &activevals, vals, nactivevars ) );
-   else
-   {
-      SCIP_CALL( SCIPallocBufferArray(scip, &activevals, nactivevars) );
+      if( vals != NULL )
+      {
+         SCIP_CALL( SCIPduplicateBufferArray(scip, &activevals, vals, nactivevars ) );
+      }
+      else
+      {
+         SCIP_CALL( SCIPallocBufferArray(scip, &activevals, nactivevars) );
 
-      for( v = 0; v < nactivevars; ++v )
-         activevals[v] = 1.0;
-   }
+         for( v = 0; v < nactivevars; ++v )
+            activevals[v] = 1.0;
+      }
 
-   /* retransform given variables to active variables */
-   if( nactivevars > 0 )
-   {
-      assert( activevars != NULL );
-      assert( activevals != NULL );
-      SCIP_CALL( getActiveVariables(scip, activevars, activevals, &nactivevars, &activeconstant, transformed) );
+      /* retransform given variables to active variables */
+      SCIP_CALL( getActiveVariables(scip, &activevars, &activevals, &nactivevars, &activeconstant, transformed) );
    }
 
    /* If there may be continuous variables or coefficients in the constraint, scan for them */
-   if( mayhavefloats )
-   {
-      /* fractional sides trigger a constraint to be of float type */
-      if( !SCIPisInfinity(scip, -lhs) )
-         hasfloats = hasfloats || !SCIPisIntegral(scip, lhs-activeconstant);
-      if( !SCIPisInfinity(scip, rhs) )
-         hasfloats = hasfloats || !SCIPisIntegral(scip, rhs-activeconstant);
+   hasfloats = FALSE;
+   /* fractional sides trigger a constraint to be of float type */
+   if( !SCIPisInfinity(scip, -lhs) )
+      hasfloats = hasfloats || !SCIPisIntegral(scip, lhs-activeconstant);
+   if( !SCIPisInfinity(scip, rhs) )
+      hasfloats = hasfloats || !SCIPisIntegral(scip, rhs-activeconstant);
 
-      /* any continuous variable or fractional variable coefficient triggers a constraint to be of float type */
-      for( v = 0; v < nactivevars && !hasfloats; v++ )
+   /* any continuous variable or fractional variable coefficient triggers a constraint to be of float type */
+   for( v = 0; v < nactivevars && !hasfloats; v++ )
+   {
+      SCIP_VAR* var;
+
+      assert(activevars != 0);
+      var = activevars[v];
+
+      hasfloats = hasfloats || !fznoutput->vardiscrete[SCIPvarGetProbindex(var)] || !SCIPisIntegral(scip, activevals[v]);
+   }
+
+   /* If the constraint has to be written as float type, all discrete variables need to have a float counterpart */
+   if( hasfloats )
+   {
+      for( v = 0; v < nactivevars; v++ )
       {
          SCIP_VAR* var;
+         int idx;
 
          assert(activevars != 0);
          var = activevars[v];
+         idx = SCIPvarGetProbindex(var);
+         assert( idx >= 0);
 
-         hasfloats = hasfloats || (SCIPvarGetType(var) != SCIP_VARTYPE_BINARY &&  SCIPvarGetType(var) != SCIP_VARTYPE_INTEGER);
-         hasfloats = hasfloats || !SCIPisIntegral(scip, activevals[v]);
-      }
-
-      /* If the constraint has to be written as float type, all discrete variables need to have a float counterpart */
-      if( hasfloats )
-      {
-         for( v = 0; v < nactivevars; v++ )
+         /* If there was no float representation of the variable before, add an auxiliary variable and a conversion constraint */
+         if( fznoutput->vardiscrete[idx] && !fznoutput->varhasfloat[idx] )
          {
-            SCIP_VAR* var;
-            int idx;
+            assert(SCIPvarIsIntegral(var));
 
-            assert(activevars != 0);
-            var = activevars[v];
-            idx = SCIPvarGetProbindex(var);
-            assert( idx >= 0);
+            (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "var float: %s_float;\n", SCIPvarGetName(var));
+            SCIP_CALL( appendBuffer(scip, &(fznoutput->varbuffer), &(fznoutput->varbufferlen), &(fznoutput->varbufferpos),buffer) );
 
-            /* If there was no float representation of the variable before, add an auxiliary variable and a conversion constraint */
-            if( idx < fznoutput->ndiscretevars && !fznoutput->varhasfloat[idx] )
-            {
-               assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER);
+            (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "constraint int2float(%s, %s_float);\n", SCIPvarGetName(var), SCIPvarGetName(var));
+            SCIP_CALL( appendBuffer(scip, &(fznoutput->castbuffer), &(fznoutput->castbufferlen), &(fznoutput->castbufferpos),buffer) );
 
-               (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "var float: %s_float;\n", SCIPvarGetName(var));
-               SCIP_CALL( appendBuffer(scip, &(fznoutput->varbuffer), &(fznoutput->varbufferlen), &(fznoutput->varbufferpos),buffer) );
-
-               (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "constraint int2float(%s, %s_float);\n", SCIPvarGetName(var), SCIPvarGetName(var));
-               SCIP_CALL( appendBuffer(scip, &(fznoutput->castbuffer), &(fznoutput->castbufferlen), &(fznoutput->castbufferpos),buffer) );
-
-               fznoutput->varhasfloat[idx] = TRUE;
-            }
+            fznoutput->varhasfloat[idx] = TRUE;
          }
       }
    }
@@ -4221,14 +4219,13 @@ SCIP_RETCODE printLinearCons(
    }
 
    /* free buffer arrays */
-   if( activevars != NULL )
-      SCIPfreeBufferArray(scip, &activevars);
-   SCIPfreeBufferArray(scip, &activevals);
+   SCIPfreeBufferArrayNull(scip, &activevars);
+   SCIPfreeBufferArrayNull(scip, &activevals);
 
    return SCIP_OKAY;
 }
 
-/* writes problem to a flatzinc conform file, including introduction of several auxiliary variables and constraints */
+/** writes problem to a flatzinc conforming file, including introduction of several auxiliary variables and constraints */
 static
 SCIP_RETCODE writeFzn(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -4267,19 +4264,22 @@ SCIP_RETCODE writeFzn(
    SCIP_Real lb;                          /* lower bound of some variable */
    SCIP_Real ub;                          /* upper bound of some variable */
 
+   int implintlevel;                      /* implied integral level */
+   int ndiscretevars;                     /* number of discrete variables */
    int nboundedvars;                      /* number of variables which are bounded to exactly one side */
    int nconsvars;                         /* number of variables appearing in a specific constraint */
    int nfloatobjvars;                     /* number of discrete variables which have a fractional objective coefficient */
    int nintobjvars;                       /* number of discrete variables which have an integral objective coefficient */
    int c;                                 /* counter for the constraints */
    int v;                                 /* counter for the variables */
-   const int ndiscretevars = nbinvars+nintvars;  /* number of discrete variables */
 
    char varname[SCIP_MAXSTRLEN];          /* buffer for storing variable names */
    char buffer[FZN_BUFFERLEN];            /* buffer for storing auxiliary variables and constraints */
    char buffy[FZN_BUFFERLEN];
 
-   assert( scip != NULL );
+   SCIP_CALL( SCIPgetIntParam(scip, "write/implintlevel", &implintlevel) );
+   assert(implintlevel >= -2);
+   assert(implintlevel <= 2);
 
    /* print problem statistics as comment to file */
    SCIPinfoMessage(scip, file, "%% SCIP STATISTICS\n");
@@ -4291,6 +4291,9 @@ SCIP_RETCODE writeFzn(
    SCIP_CALL( SCIPallocBufferArray(scip, &boundedvars, nvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &boundtypes, nvars) );
    nboundedvars = 0;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &fznoutput.vardiscrete, nvars) );
+   ndiscretevars = 0;
 
    if( nvars > 0 )
       SCIPinfoMessage(scip, file, "\n%%%%%%%%%%%% Problem variables %%%%%%%%%%%%\n");
@@ -4314,7 +4317,16 @@ SCIP_RETCODE writeFzn(
          ub = SCIPvarGetUbOriginal(var);
       }
 
-      /* If a variable is bounded to both sides, the bounds are added to the declaration,
+      /* save whether variable is written as integer */
+      if( SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS )
+         fznoutput.vardiscrete[v] = (int)SCIPvarGetImplType(var) > 2 - implintlevel;
+      else
+         fznoutput.vardiscrete[v] = (int)SCIPvarGetImplType(var) <= 2 + implintlevel;
+
+      if( fznoutput.vardiscrete[v] )
+         ++ndiscretevars;
+
+      /* if a variable is bounded to both sides, the bounds are added to the declaration,
        * for variables bounded to exactly one side, an auxiliary constraint will be added later-on.
        */
       if( !SCIPisInfinity(scip, -lb) && !SCIPisInfinity(scip, ub) )
@@ -4325,7 +4337,7 @@ SCIP_RETCODE writeFzn(
          if( SCIPisEQ(scip, lb, ub) )
             fixed = TRUE;
 
-         if( v < ndiscretevars )
+         if( fznoutput.vardiscrete[v] )
          {
             assert( SCIPisFeasIntegral(scip, lb) && SCIPisFeasIntegral(scip, ub) );
 
@@ -4336,7 +4348,7 @@ SCIP_RETCODE writeFzn(
          }
          else
          {
-            /* Real valued bounds have to be made type conform */
+            /* real valued bounds have to be made type conforming */
             if( fixed )
             {
                flattenFloat(scip, lb, buffy);
@@ -4355,10 +4367,10 @@ SCIP_RETCODE writeFzn(
       else
       {
          assert(SCIPvarGetType(var) != SCIP_VARTYPE_BINARY);
-         assert( v >= nbinvars );
+         assert(v >= nbinvars);
 
          /* declare the variable without any bound */
-         if( v < ndiscretevars )
+         if( fznoutput.vardiscrete[v] )
             SCIPinfoMessage(scip, file, "var int: %s;\n", varname);
          else
             SCIPinfoMessage(scip, file, "var float: %s;\n", varname);
@@ -4380,12 +4392,11 @@ SCIP_RETCODE writeFzn(
    }
 
    /* set up the datastructures for the auxiliary int2float variables, the casting constraints and the problem constraints */
-   fznoutput.ndiscretevars = ndiscretevars;
    fznoutput.varbufferpos = 0;
    fznoutput.consbufferpos = 0;
    fznoutput.castbufferpos = 0;
 
-   SCIP_CALL( SCIPallocBufferArray(scip, &fznoutput.varhasfloat, ndiscretevars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &fznoutput.varhasfloat, nvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &fznoutput.varbuffer, FZN_BUFFERLEN) );
    SCIP_CALL( SCIPallocBufferArray(scip, &fznoutput.castbuffer, FZN_BUFFERLEN) );
    SCIP_CALL( SCIPallocBufferArray(scip, &fznoutput.consbuffer, FZN_BUFFERLEN) );
@@ -4393,7 +4404,7 @@ SCIP_RETCODE writeFzn(
    fznoutput.varbufferlen = FZN_BUFFERLEN;
    fznoutput.castbufferlen = FZN_BUFFERLEN;
 
-   for( v = 0; v < ndiscretevars; v++ )
+   for( v = 0; v < nvars; v++ )
       fznoutput.varhasfloat[v] = FALSE;
    fznoutput.varbuffer[0] = '\0';
    fznoutput.consbuffer[0] = '\0';
@@ -4421,7 +4432,7 @@ SCIP_RETCODE writeFzn(
       {
          SCIP_CALL( printLinearCons(scip, &fznoutput,
                SCIPgetVarsLinear(scip, cons), SCIPgetValsLinear(scip, cons), SCIPgetNVarsLinear(scip, cons),
-               SCIPgetLhsLinear(scip, cons),  SCIPgetRhsLinear(scip, cons), transformed, TRUE) );
+               SCIPgetLhsLinear(scip, cons),  SCIPgetRhsLinear(scip, cons), transformed) );
       }
       else if( strcmp(conshdlrname, "setppc") == 0 )
       {
@@ -4433,15 +4444,15 @@ SCIP_RETCODE writeFzn(
          {
          case SCIP_SETPPCTYPE_PARTITIONING :
             SCIP_CALL( printLinearCons(scip, &fznoutput,
-                  consvars, NULL, nconsvars, 1.0, 1.0, transformed, FALSE) );
+                  consvars, NULL, nconsvars, 1.0, 1.0, transformed) );
             break;
          case SCIP_SETPPCTYPE_PACKING :
             SCIP_CALL( printLinearCons(scip, &fznoutput,
-                  consvars, NULL, nconsvars, -SCIPinfinity(scip), 1.0, transformed, FALSE) );
+                  consvars, NULL, nconsvars, -SCIPinfinity(scip), 1.0, transformed) );
             break;
          case SCIP_SETPPCTYPE_COVERING :
             SCIP_CALL( printLinearCons(scip, &fznoutput,
-                  consvars, NULL, nconsvars, 1.0, SCIPinfinity(scip), transformed, FALSE) );
+                  consvars, NULL, nconsvars, 1.0, SCIPinfinity(scip), transformed) );
             break;
          }
       }
@@ -4449,7 +4460,7 @@ SCIP_RETCODE writeFzn(
       {
          SCIP_CALL( printLinearCons(scip, &fznoutput,
                SCIPgetVarsLogicor(scip, cons), NULL, SCIPgetNVarsLogicor(scip, cons),
-               1.0, SCIPinfinity(scip), transformed, FALSE) );
+               1.0, SCIPinfinity(scip), transformed) );
       }
       else if( strcmp(conshdlrname, "knapsack") == 0 )
       {
@@ -4465,7 +4476,7 @@ SCIP_RETCODE writeFzn(
             consvals[v] = (SCIP_Real)weights[v];
 
          SCIP_CALL( printLinearCons(scip, &fznoutput, consvars, consvals, nconsvars, -SCIPinfinity(scip),
-               (SCIP_Real) SCIPgetCapacityKnapsack(scip, cons), transformed, FALSE) );
+               (SCIP_Real) SCIPgetCapacityKnapsack(scip, cons), transformed) );
 
          SCIPfreeBufferArray(scip, &consvals);
       }
@@ -4483,7 +4494,7 @@ SCIP_RETCODE writeFzn(
          /* Varbound constraints always consist of exactly two variables */
          SCIP_CALL( printLinearCons(scip, &fznoutput,
                consvars, consvals, 2,
-               SCIPgetLhsVarbound(scip, cons), SCIPgetRhsVarbound(scip, cons), transformed, TRUE) );
+               SCIPgetLhsVarbound(scip, cons), SCIPgetRhsVarbound(scip, cons), transformed) );
 
          SCIPfreeBufferArray(scip, &consvars);
          SCIPfreeBufferArray(scip, &consvals);
@@ -4544,8 +4555,8 @@ SCIP_RETCODE writeFzn(
       }
    }
 
-   SCIP_CALL( SCIPallocBufferArray(scip,&intobjvars,ndiscretevars) );
-   SCIP_CALL( SCIPallocBufferArray(scip,&floatobjvars,nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &intobjvars, ndiscretevars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &floatobjvars, nvars) );
    nintobjvars = 0;
    nfloatobjvars = 0;
 
@@ -4560,8 +4571,10 @@ SCIP_RETCODE writeFzn(
       if( !SCIPisZero(scip,obj) )
       {
          /* only discrete variables with integral objective coefficient will be put to the int part of the objective */
-         if( v < ndiscretevars && SCIPisIntegral(scip, objscale*obj) )
+         if( fznoutput.vardiscrete[v] && SCIPisIntegral(scip, objscale*obj) )
          {
+            assert(SCIPvarIsIntegral(var));
+
             intobjvars[nintobjvars] = v;
             SCIPdebugMsg(scip, "variable <%s> at pos <%d,%d> has an integral obj: %f=%f*%f\n",
                SCIPvarGetName(var), nintobjvars, v, obj, objscale, SCIPvarGetObj(var));
@@ -4570,9 +4583,9 @@ SCIP_RETCODE writeFzn(
          else
          {
             /* if not happened yet, introduce an auxiliary variable for discrete variables with fractional coefficients */
-            if( v < ndiscretevars && !fznoutput.varhasfloat[v] )
+            if( fznoutput.vardiscrete[v] && !fznoutput.varhasfloat[v] )
             {
-               assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER);
+               assert(SCIPvarIsIntegral(var));
 
                (void) SCIPsnprintf(buffer, FZN_BUFFERLEN, "var float: %s_float;\n", SCIPvarGetName(var));
                SCIP_CALL( appendBuffer(scip, &(fznoutput.varbuffer), &(fznoutput.varbufferlen), &(fznoutput.varbufferpos),buffer) );
@@ -4611,8 +4624,10 @@ SCIP_RETCODE writeFzn(
    {
       var = vars[boundedvars[v]];
 
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER )
+      if( fznoutput.vardiscrete[boundedvars[v]] )
       {
+         assert(SCIPvarIsIntegral(var));
+
          if( boundtypes[v] == SCIP_BOUNDTYPE_LOWER )
             SCIPinfoMessage(scip, file,"constraint int_ge(%s, %.f);\n",SCIPvarGetName(var),
                transformed ? SCIPvarGetLbLocal(var) : SCIPvarGetLbOriginal(var));
@@ -4625,8 +4640,6 @@ SCIP_RETCODE writeFzn(
       }
       else
       {
-         assert(SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT || SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS);
-
          if( boundtypes[v] == SCIP_BOUNDTYPE_LOWER )
          {
             flattenFloat(scip, transformed ? SCIPvarGetLbLocal(var) : SCIPvarGetLbOriginal(var), buffy);
@@ -4651,7 +4664,7 @@ SCIP_RETCODE writeFzn(
    SCIPinfoMessage(scip, file, "\n%%%%%%%%%%%% Objective function %%%%%%%%%%%%\n");
 
    /* If there is at least one variable in the objective function write down the optimization problem, else declare it to be a satisfiability problem */
-   if( nintobjvars > 0 || nfloatobjvars > 0 )
+   if( nintobjvars > 0 || nfloatobjvars > 0 || !SCIPisZero(scip, objoffset) )
    {
       SCIPinfoMessage(scip, file, "solve %s int_float_lin([", objsense == SCIP_OBJSENSE_MINIMIZE ? "minimize" : "maximize" );
 
@@ -4675,8 +4688,7 @@ SCIP_RETCODE writeFzn(
          SCIP_Real obj;
          obj = objscale * SCIPvarGetObj(vars[floatobjvars[v]]);
          flattenFloat(scip, obj, buffy);
-         assert( !SCIPisIntegral(scip, obj) || SCIPvarGetType(vars[floatobjvars[v]]) == SCIP_VARTYPE_CONTINUOUS
-            || SCIPvarGetType(vars[floatobjvars[v]]) == SCIP_VARTYPE_IMPLINT);
+         assert(SCIPvarGetType(vars[floatobjvars[v]]) == SCIP_VARTYPE_CONTINUOUS || !SCIPisIntegral(scip, obj));
          SCIPinfoMessage(scip, file, "%s%s", buffy, v < nfloatobjvars-1 ? ", " : "" );
       }
 
@@ -4695,7 +4707,7 @@ SCIP_RETCODE writeFzn(
       /* fourth array: all other variables with nonzero objective coefficient */
       SCIPinfoMessage(scip, file, "], [");
       for( v = 0; v < nfloatobjvars; v++ )
-         SCIPinfoMessage(scip, file, "%s%s%s", SCIPvarGetName(vars[floatobjvars[v]]), floatobjvars[v] < ndiscretevars ? "_float" : "", v < nfloatobjvars-1 ? ", " : "" );
+         SCIPinfoMessage(scip, file, "%s%s%s", SCIPvarGetName(vars[floatobjvars[v]]), fznoutput.vardiscrete[floatobjvars[v]] ? "_float" : "", v < nfloatobjvars-1 ? ", " : "" );
 
       /* potentially add a 1.0 for the objective offset */
       if( !SCIPisZero(scip, objoffset) )
@@ -4715,6 +4727,7 @@ SCIP_RETCODE writeFzn(
    SCIPfreeBufferArray(scip, &floatobjvars);
    SCIPfreeBufferArray(scip, &intobjvars);
    SCIPfreeBufferArray(scip, &fznoutput.varhasfloat);
+   SCIPfreeBufferArray(scip, &fznoutput.vardiscrete);
 
    *result = SCIP_SUCCESS;
    return  SCIP_OKAY;
@@ -4730,7 +4743,8 @@ SCIP_DECL_READERCOPY(readerCopyFzn)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderFzn(scip) );
@@ -4770,6 +4784,13 @@ SCIP_DECL_READERREAD(readerReadFzn)
 {  /*lint --e{715}*/
    FZNINPUT fzninput;
    int i;
+
+   assert(reader != NULL);
+   assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   *result = SCIP_DIDNOTRUN;
 
    /* initialize FZN input data */
    fzninput.file = NULL;
@@ -4877,7 +4898,7 @@ SCIP_DECL_READERWRITE(readerWriteFzn)
 
       legal = TRUE;
 
-      /* Scan whether all variable names are flatzinc conform */
+      /* scan whether all variable names are flatzinc conforming */
       for( i = 0; i < nvars; i++ )
       {
          const char* varname;
@@ -4888,7 +4909,7 @@ SCIP_DECL_READERWRITE(readerWriteFzn)
          legal = isIdentifier(varname);
          if( !legal )
          {
-            SCIPwarningMessage(scip, "The name of variable <%d>: \"%s\" is not conform to the fzn standard.\n", i, varname);
+            SCIPwarningMessage(scip, "The name of variable <%d>: \"%s\" does not conform to the fzn standard.\n", i, varname);
             break;
          }
 
@@ -4901,7 +4922,7 @@ SCIP_DECL_READERWRITE(readerWriteFzn)
          }
       }
 
-      /* If there is at least one name, which is not conform, use generic names */
+      /* if there is at least one name, which does not conform, use generic names */
       if( legal )
       {
          SCIP_CALL( writeFzn(scip, file, name, transformed, objsense, objscale, objoffset, vars,

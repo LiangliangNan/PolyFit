@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -36,6 +36,7 @@
 #include "scip/type_sol.h"
 #include "scip/type_var.h"
 #include "scip/type_syncstore.h"
+#include "scip/type_retcode.h"
 #include "scip/def.h"
 
 #ifndef __SCIP_CONCURRENT_H__
@@ -49,7 +50,8 @@ extern "C" {
 SCIP_RETCODE SCIPcreateConcurrent(
    SCIP*                 scip,               /**< SCIP datastructure */
    SCIP_CONCSOLVER*      concsolver,         /**< concurrent solver of given SCIP instance */
-   int*                  varperm             /**< permutation of variables for communication */
+   int*                  varperm,            /**< permutation of variables for communication */
+   int                   nvars               /**< number of variables in problem */
    );
 
 /** get number of initialized concurrent solvers */
@@ -84,8 +86,7 @@ SCIP_RETCODE SCIPsynchronize(
    SCIP*                 scip                /**< SCIP datastructure */
    );
 
-/** pass a solution to the given SCIP instance using that was received via synchronization by using
- * the sync heuristic */
+/** pass a solution to the given SCIP instance that was received via synchronization by using the sync heuristic */
 SCIP_RETCODE SCIPaddConcurrentSol(
    SCIP*                 scip,               /**< SCIP datastructure */
    SCIP_SOL*             sol                 /**< solution */

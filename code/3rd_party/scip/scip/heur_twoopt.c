@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -40,6 +40,7 @@
 #include "scip/pub_misc_sort.h"
 #include "scip/pub_sol.h"
 #include "scip/pub_var.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
 #include "scip/scip_mem.h"
@@ -50,7 +51,7 @@
 #include "scip/scip_randnumgen.h"
 #include "scip/scip_sol.h"
 #include "scip/scip_solvingstats.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "twoopt"
 #define HEUR_DESC             "primal heuristic to improve incumbent solution by flipping pairs of variables"
@@ -80,7 +81,7 @@
 struct SCIP_HeurData
 {
    int                   lastsolindex;       /**< index of last solution for which heuristic was performed */
-   SCIP_Real             matchingrate;       /**< percentage by which two variables have have to match in their LP-row
+   SCIP_Real             matchingrate;       /**< percentage by which two variables have to match in their LP-row
                                               *   set to be associated as pair by heuristic */
    SCIP_VAR**            binvars;            /**< Array of binary variables which are sorted with respect to their occurrence
                                               *   in the LP-rows */
@@ -171,8 +172,6 @@ SCIP_RETCODE shiftValues(
    SCIP_Real* slavecolvals;
    int ncolmasterrows;
    int ncolslaverows;
-   int i;
-   int j;
 
    assert(scip != NULL);
    assert(master != NULL);
@@ -200,7 +199,7 @@ SCIP_RETCODE shiftValues(
    assert(ncolslaverows == 0 || slaverows != NULL);
 
    /* update the activities of the LP rows of the master variable */
-   for( i = 0; i < ncolmasterrows && SCIProwGetLPPos(masterrows[i]) >= 0; ++i )
+   for( int i = 0; i < ncolmasterrows && SCIProwGetLPPos(masterrows[i]) >= 0; ++i )
    {
       int rowpos;
 
@@ -213,7 +212,7 @@ SCIP_RETCODE shiftValues(
    }
 
    /* update the activities of the LP rows of the slave variable */
-   for( j = 0; j < ncolslaverows && SCIProwGetLPPos(slaverows[j]) >= 0; ++j )
+   for( int j = 0; j < ncolslaverows && SCIProwGetLPPos(slaverows[j]) >= 0; ++j )
    {
       int rowpos;
 
@@ -232,7 +231,7 @@ SCIP_RETCODE shiftValues(
    /* in debug mode, the master rows are checked for feasibility which should be granted by the
     * decision for a shift value */
 #ifndef NDEBUG
-   for( i = 0; i < ncolmasterrows && SCIProwGetLPPos(masterrows[i]) >= 0; ++i )
+   for( int i = 0; i < ncolmasterrows && SCIProwGetLPPos(masterrows[i]) >= 0; ++i )
    {
       /* local rows can be skipped */
       if( SCIProwIsLocal(masterrows[i]) )
@@ -266,7 +265,6 @@ int varColCompare(
    SCIP_ROW** rows2;
    int nnonzeros1;
    int nnonzeros2;
-   int i;
 
    assert(var1 != NULL);
    assert(var2 != NULL);
@@ -284,7 +282,7 @@ int varColCompare(
 
    /* loop over the rows, stopped as soon as they differ in one index,
     * or if counter reaches the end of a variables row set */
-   for( i = 0; i < nnonzeros1 && i < nnonzeros2; ++i )
+   for( int i = 0; i < nnonzeros1 && i < nnonzeros2; ++i )
    {
       if( SCIProwGetIndex(rows1[i]) != SCIProwGetIndex(rows2[i]) )
          return SCIProwGetIndex(rows1[i]) - SCIProwGetIndex(rows2[i]);
@@ -419,6 +417,8 @@ SCIP_Real determineBound(
    SCIP_Real masterbound;
    SCIP_Real slavebound;
    SCIP_Real bound;
+   SCIP_Real mastersolval;
+   SCIP_Real slavesolval;
 
    SCIP_COL* col;
    SCIP_ROW** slaverows;
@@ -438,21 +438,40 @@ SCIP_Real determineBound(
    assert(masterdirection == DIRECTION_UP || masterdirection == DIRECTION_DOWN);
    assert(slavedirection == DIRECTION_UP || slavedirection == DIRECTION_DOWN);
 
+   mastersolval = SCIPgetSolVal(scip, sol, master);
+   slavesolval = SCIPgetSolVal(scip, sol, slave);
+
    /* determine the trivial variable bounds for shift */
    if( masterdirection == DIRECTION_UP )
-      masterbound = SCIPvarGetUbGlobal(master) - SCIPgetSolVal(scip, sol, master);
+   {
+      bound = SCIPvarGetUbGlobal(master);
+      masterbound = bound - mastersolval;
+      masterbound = SCIPisFeasLE(scip, mastersolval + ceil(masterbound), bound) ? ceil(masterbound) : floor(masterbound);
+   }
    else
-      masterbound = SCIPgetSolVal(scip, sol, master) - SCIPvarGetLbGlobal(master);
+   {
+      bound = SCIPvarGetLbGlobal(master);
+      masterbound = mastersolval - bound;
+      masterbound = SCIPisFeasGE(scip, mastersolval - ceil(masterbound), bound) ? ceil(masterbound) : floor(masterbound);
+   }
 
    if( slavedirection == DIRECTION_UP )
-      slavebound = SCIPvarGetUbGlobal(slave) - SCIPgetSolVal(scip, sol, slave);
+   {
+      bound = SCIPvarGetUbGlobal(slave);
+      slavebound = bound - slavesolval;
+      slavebound = SCIPisFeasLE(scip, slavesolval + ceil(slavebound), bound) ? ceil(slavebound) : floor(slavebound);
+   }
    else
-      slavebound = SCIPgetSolVal(scip, sol, slave) - SCIPvarGetLbGlobal(slave);
+   {
+      bound = SCIPvarGetLbGlobal(slave);
+      slavebound = slavesolval - bound;
+      slavebound = SCIPisFeasGE(scip, slavesolval - ceil(slavebound), bound) ? ceil(slavebound) : floor(slavebound);
+   }
 
-   bound = MIN(slavebound, masterbound);
-   assert(!SCIPisInfinity(scip,bound));
+   bound = MIN(masterbound, slavebound);
 
-   if( bound < 0.5 )
+   /* due to numerical reasons, bound can be negative -> Return value zero */
+   if( bound <= 0.0 )
       return 0.0;
 
    /* get the necessary row and and column data for each variable */
@@ -477,13 +496,9 @@ SCIP_Real determineBound(
     */
    i = 0;
    j = 0;
-   while( (i < nslaverows || j < nmasterrows) && SCIPisPositive(scip, bound) )
+   while( i < nslaverows || j < nmasterrows )
    {
       SCIP_ROW* row;
-      SCIP_Real effect;
-      SCIP_Real rhs;
-      SCIP_Real lhs;
-      SCIP_Real activity;
       int rowpos;
       int masterindex;
       int slaveindex;
@@ -539,68 +554,66 @@ SCIP_Real determineBound(
       }
       assert(row != NULL);
 
-      /* local rows can be skipped */
-      if( !SCIProwIsLocal(row) )
+      /* only global rows need to be valid */
+      if( rowpos >= 0 && !SCIProwIsLocal(row) )
       {
+         SCIP_Real effect;
+         SCIP_Real side;
+         SCIP_Bool left;
+
          /* effect is the effect on the row activity by shifting the variables by 1 in the respective directions */
          effect = 0.0;
          if( slaveindex <= masterindex )
             effect += (slavecolvals[i] * (int)slavedirection);
          if( masterindex <= slaveindex )
             effect += (mastercolvals[j] * (int)masterdirection);
+         left = effect < 0.0;
+         side = left ? SCIProwGetLhs(row) : SCIProwGetRhs(row);
 
-         /* get information about the current row */
-         if( rowpos >= 0 && !SCIPisFeasZero(scip, effect) )
+         /* only non-zero effects and finite bounds need to be considered */
+         if( !SCIPisZero(scip, effect) && !SCIPisInfinity(scip, left ? -side : side) )
          {
-            /* effect does not equal zero, the bound is determined as minimum positive integer such that
-             * feasibility of this constraint is maintained.
-             * if constraint is an equality constraint, activity and lhs/rhs should be feasibly equal, which
-             * will cause the method to return zero.
+            SCIP_Real newval;
+
+            /* effect does not equal zero, the bound is determined as maximum positive integer such that
+             * feasibility of this constraint is maintained
              */
-            assert(rowpos < nrows);
+            assert( rowpos < nrows );
+            assert( SCIPisFeasGE(scip, activities[rowpos], SCIProwGetLhs(row)) && SCIPisFeasLE(scip, activities[rowpos], SCIProwGetRhs(row)) );
+            assert( effect );
 
-            activity = activities[rowpos];
-            rhs = SCIProwGetRhs(row);
-            lhs = SCIProwGetLhs(row);
+            SCIPdebugMsg(scip, "   %g <= %g <= %g, bound = %g, effect = %g (%g * %d + %g * %d) (i=%d,j=%d)\n",
+               SCIProwGetLhs(row), activities[rowpos], SCIProwGetRhs(row), bound, effect,
+               slaveindex <= masterindex ? slavecolvals[i] : 0.0, (int)slavedirection,
+               masterindex <= slaveindex ? mastercolvals[j] : 0.0, (int)masterdirection, i, j);
 
-            /* if the row is an equation, abort because of effect being nonzero */
-            if( SCIPisFeasEQ(scip, lhs, rhs) )
-               return 0.0;
+            newval = (side - activities[rowpos]) / effect;
 
-            assert(SCIPisFeasLE(scip, lhs, activity) && SCIPisFeasLE(scip, activity, rhs));
-
-            SCIPdebugMsg(scip, "   %g <= %g <= %g, bound = %g, effect = %g (%g * %d + %g * %d) (i=%d,j=%d)\n", lhs, activity, rhs, bound, effect,
-               slaveindex <= masterindex ? slavecolvals[i] : 0.0, (int)slavedirection, masterindex <= slaveindex ? mastercolvals[j] : 0.0,
-               (int)masterdirection, i, j);
-
-            /* if the row has a left hand side, ensure that shifting preserves feasibility of this ">="-constraint */
-            if( !SCIPisInfinity(scip, -lhs) && SCIPisFeasLT(scip, activity + (effect * bound), lhs) )
+            /* update shifting distance */
+            if( newval < bound )
             {
-               SCIP_Real newval;
+               SCIP_Real activity;
 
-               assert(SCIPisNegative(scip, effect));
+               activity = activities[rowpos] + effect * ceil(newval);
 
-               newval = SCIPfeasFloor(scip, (lhs - activity)/effect); /*lint !e414*/
-               bound = MIN(bound - 1.0, newval);
+               /* ensure that shifting preserves feasibility */
+               if( ( left && SCIPisFeasGE(scip, activity, side) ) || ( !left && SCIPisFeasLE(scip, activity, side) ) )
+                  bound = ceil(newval);
+               else
+                  bound = floor(newval);
+
+               /* due to numerical reasons, bound can be negative. A variable shift by a negative bound is not desired by
+                * the heuristic -> Return value zero */
+               if( bound <= 0.0 )
+                  return 0.0;
             }
 
-            /* if the row has an upper bound, ensure that shifting preserves feasibility of this "<="-constraint */
-            if( !SCIPisInfinity(scip, rhs) && SCIPisFeasGT(scip, activity + (effect * bound), rhs) )
-            {
-               SCIP_Real newval;
-
-               assert(SCIPisPositive(scip, effect));
-
-               newval = SCIPfeasFloor(scip, (rhs - activity)/effect); /*lint !e414*/
-               bound = MIN(bound - 1.0, newval);
-            }
-
-            assert(SCIPisFeasLE(scip, lhs, activity + effect * bound) && SCIPisFeasGE(scip, rhs, activity + effect * bound));
-            assert(SCIPisFeasIntegral(scip, bound));
+            assert( SCIPisFeasGE(scip, activities[rowpos] + effect * bound, SCIProwGetLhs(row)) && SCIPisFeasLE(scip, activities[rowpos] + effect * bound, SCIProwGetRhs(row)) );
+            assert( SCIPisFeasIntegral(scip, bound) );
          }
          else
          {
-            SCIPdebugMsg(scip, "  Zero effect on row %s, effect %g, master coeff: %g slave coeff: %g (i=%d, j=%d)\n",
+            SCIPdebugMsg(scip, "  No influence of row %s, effect %g, master coeff: %g slave coeff: %g (i=%d, j=%d)\n",
                SCIProwGetName(row), effect, mastercolvals[j], slavecolvals[i], i, j);
          }
       }
@@ -617,13 +630,10 @@ SCIP_Real determineBound(
          ++j;
    }
 
-   /* due to numerical reasons, bound can be negative. A variable shift by a negative bound is not desired by
-    * by the heuristic -> Change the return value to zero */
-   if( !SCIPisPositive(scip, bound) )
-      bound = 0.0;
-
-   return bound;
+   /* we must not shift variables to infinity */
+   return SCIPisInfinity(scip, bound + MAX((int)masterdirection * mastersolval, (int)slavedirection * slavesolval)) ? 0.0 : bound;
 }
+
 
 /** Disposes variable with no heuristic relevancy, e.g., due to a fixed solution value, from its neighborhood block.
  *
@@ -647,8 +657,7 @@ void disposeVariable(
 static
 SCIP_RETCODE innerPresolve(
    SCIP*                 scip,               /**< current scip */
-   SCIP_VAR**            vars,               /**< problem vars */
-   SCIP_VAR***           varspointer,        /**< pointer to heuristic specific variable memory */
+   SCIP_VAR**            vars,               /**< heuristic specific variables */
    int                   nvars,              /**< the number of variables */
    int*                  nblocks,            /**< pointer to store the number of detected blocks */
    int*                  maxblocksize,       /**< maximum size of a block */
@@ -659,39 +668,37 @@ SCIP_RETCODE innerPresolve(
    SCIP_HEURDATA*        heurdata            /**< the heuristic data */
    )
 {
-   int v;
    int startindex;
 
    assert(scip != NULL);
    assert(vars != NULL);
-   assert(nvars >= 2);
+   assert(nvars > 1);
    assert(nblocks != NULL);
+   assert(maxblocksize != NULL);
    assert(nblockvars != NULL);
    assert(blockstart != NULL);
    assert(blockend != NULL);
    assert(heur != NULL);
    assert(heurdata != NULL);
 
-   /* allocate the heuristic specific variables */
-   SCIP_CALL( SCIPduplicateBlockMemoryArray(scip, varspointer, vars, nvars));
-
    /* sort the variables with respect to their columns */
-   SCIPsortPtr((void**)(*varspointer), SCIPvarcolComp, nvars);
+   SCIPsortPtr((void**)vars, SCIPvarcolComp, nvars);
 
    /* start determining blocks, i.e. a set of at least two variables which share most of their row set.
     * If there is none, heuristic does not need to be executed.
     */
    startindex = 0;
    *nblocks = 0;
+   *maxblocksize = 0;
    *nblockvars = 0;
 
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, blockstart, nvars/2) );
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, blockend, nvars/2) );
 
    /* loop over variables and compare neighbors */
-   for( v = 1; v < nvars; ++v )
+   for( int v = 1; v < nvars; ++v )
    {
-      if( !checkConstraintMatching(scip, (*varspointer)[startindex], (*varspointer)[v], heurdata->matchingrate) )
+      if( !checkConstraintMatching(scip, vars[startindex], vars[v], heurdata->matchingrate) )
       {
          /* current block has its last variable at position v-1. If v differs from startindex by at least 2,
           * a block is detected. Update the data correspondingly */
@@ -750,67 +757,105 @@ SCIP_RETCODE presolveTwoOpt(
    SCIP_HEURDATA*        heurdata            /**< the heuristic data */
    )
 {
+   SCIP_VAR** vars;
    int nbinvars;
    int nintvars;
-   int nvars;
-   SCIP_VAR** vars;
-   int nbinblockvars = 0;
+   int nbinimplvars;
+   int nintimplvars;
+   int ntotalbinvars;
+   int ntotalintvars;
+   int nbinblockvars;
    int nintblockvars;
-   int maxbinblocksize = 0;
+   int maxbinblocksize;
    int maxintblocksize;
+   int i;
 
    assert(scip != NULL);
    assert(heurdata != NULL);
 
-   /* ensure that method is not executed if presolving was already applied once in current branch and bound process */
-   if( heurdata->presolved )
-      return SCIP_OKAY;
+   /* initialize execution flag */
+   heurdata->execute = FALSE;
 
-   /* get necessary variable information, i.e. number of binary and integer variables */
-   SCIP_CALL( SCIPgetVarsData(scip, &vars, &nvars, &nbinvars, &nintvars, NULL, NULL) );
-
-   /* if number of binary problem variables exceeds 2, they are subject to 2-optimization algorithm, hence heuristic
-    * calls innerPresolve method to detect necessary structures. */
-   if( nbinvars >= 2 )
-   {
-      SCIP_CALL( innerPresolve(scip, vars, &(heurdata->binvars), nbinvars, &(heurdata->nbinblocks), &maxbinblocksize,
-            &nbinblockvars, &(heurdata->binblockstart), &(heurdata->binblockend), heur, heurdata) );
-   }
-
-   heurdata->nbinvars = nbinvars;
-   heurdata->execute = nbinvars > 1 && heurdata->nbinblocks > 0;
+   /* get necessary variable information, i.e. number of binary and integer variable types */
+   vars = SCIPgetVars(scip);
+   nbinvars = SCIPgetNBinVars(scip);
+   nintvars = SCIPgetNIntVars(scip);
+   nbinimplvars = SCIPgetNBinImplVars(scip);
+   nintimplvars = SCIPgetNIntImplVars(scip);
+   ntotalbinvars = nbinvars + nbinimplvars;
+   ntotalintvars = nintvars + nintimplvars;
 
 #ifdef SCIP_STATISTIC
    /* update statistics */
-   heurdata->binnblocks += (heurdata->nbinblocks);
-   heurdata->binnblockvars += nbinblockvars;
-   heurdata->ntotalbinvars += nbinvars;
-   heurdata->maxbinblocksize = MAX(maxbinblocksize, heurdata->maxbinblocksize);
-
-   SCIPstatisticMessage("   Twoopt BINARY presolving finished with <%d> blocks, <%d> block variables \n",
-      heurdata->nbinblocks, nbinblockvars);
+   heurdata->ntotalbinvars += ntotalbinvars;
 #endif
 
-   if( heurdata->intopt && nintvars > 1 )
+   /* if number of binary problem variables exceeds one, they are subject to 2-optimization algorithm, hence heuristic
+    * calls innerPresolve method to detect necessary structures */
+   if( ntotalbinvars > 1 )
    {
-      SCIP_CALL( innerPresolve(scip, &(vars[nbinvars]), &(heurdata->intvars), nintvars, &(heurdata->nintblocks), &maxintblocksize,
-            &nintblockvars, &(heurdata->intblockstart), &(heurdata->intblockend),
-            heur, heurdata) );
+      /* allocate the heuristic specific binary variables */
+      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(heurdata->binvars), ntotalbinvars) );
 
-      heurdata->execute = heurdata->execute || heurdata->nintblocks > 0;
+      /* copy binary variables */
+      i = 0;
+      for(; i < nbinvars; ++i )
+         heurdata->binvars[i] = vars[i];
+      for(; i < ntotalbinvars; ++i )
+         heurdata->binvars[i] = vars[i + nintvars];
+      heurdata->nbinvars = ntotalbinvars;
+
+      /* execute block presolving */
+      SCIP_CALL( innerPresolve(scip, heurdata->binvars, heurdata->nbinvars, &(heurdata->nbinblocks), &maxbinblocksize,
+            &nbinblockvars, &(heurdata->binblockstart), &(heurdata->binblockend), heur, heurdata) );
+
+      /* detect binary block */
+      if( heurdata->nbinblocks > 0 )
+         heurdata->execute = TRUE;
+
+#ifdef SCIP_STATISTIC
+      /* update statistics */
+      heurdata->binnblocks += heurdata->nbinblocks;
+      heurdata->binnblockvars += nbinblockvars;
+      heurdata->maxbinblocksize = MAX(maxbinblocksize, heurdata->maxbinblocksize);
+
+      SCIPstatisticMessage("   Twoopt BINARY presolving finished with <%d> blocks, <%d> block variables \n",
+         heurdata->nbinblocks, nbinblockvars);
+#endif
+   }
+
+   if( heurdata->intopt && ntotalintvars > 1 )
+   {
+      /* allocate the heuristic specific integer variables */
+      SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(heurdata->intvars), ntotalintvars) );
+
+      /* copy integer variables */
+      i = 0;
+      for(; i < nintvars; ++i )
+         heurdata->intvars[i] = vars[i + nbinvars];
+      for(; i < ntotalintvars; ++i )
+         heurdata->intvars[i] = vars[i + ntotalbinvars];
+      heurdata->nintvars = ntotalintvars;
+
+      /* execute block presolving */
+      SCIP_CALL( innerPresolve(scip, heurdata->intvars, heurdata->nintvars, &(heurdata->nintblocks), &maxintblocksize,
+            &nintblockvars, &(heurdata->intblockstart), &(heurdata->intblockend), heur, heurdata) );
+
+      /* detect integer block */
+      if( heurdata->nintblocks > 0 )
+         heurdata->execute = TRUE;
 
 #ifdef SCIP_STATISTIC
       /* update statistics */
       heurdata->intnblocks += heurdata->nintblocks;
       heurdata->intnblockvars += nintblockvars;
-      heurdata->ntotalintvars += nintvars;
+      heurdata->ntotalintvars += ntotalintvars;
       heurdata->maxintblocksize = MAX(maxintblocksize, heurdata->maxintblocksize);
      SCIPstatisticMessage("   Twoopt Integer presolving finished with <%d> blocks, <%d> block variables \n",
          heurdata->nintblocks, nintblockvars);
      SCIPstatisticMessage("   INTEGER coefficients are all equal \n");
 #endif
    }
-   heurdata->nintvars = nintvars;
 
    /* presolving is finished, heuristic data is updated*/
    heurdata->presolved = TRUE;
@@ -829,7 +874,8 @@ SCIP_DECL_HEURCOPY(heurCopyTwoopt)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurTwoopt(scip) );
@@ -844,8 +890,9 @@ SCIP_DECL_HEURFREE(heurFreeTwoopt)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -863,8 +910,9 @@ SCIP_DECL_HEURINIT(heurInitTwoopt)
 {
    SCIP_HEURDATA* heurdata;
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    heurdata = SCIPheurGetData(heur);
    assert(heurdata != NULL);
@@ -934,7 +982,6 @@ SCIP_RETCODE optimize(
    SCIP_HEURDATA*        heurdata            /**< the heuristic data */
    )
 {  /*lint --e{715}*/
-   int b;
    SCIP_Real* objchanges;
    SCIP_VAR** bestmasters;
    SCIP_VAR** bestslaves;
@@ -959,15 +1006,14 @@ SCIP_RETCODE optimize(
    arraysize = DEFAULT_ARRAYSIZE;
 
    /* iterate over blocks */
-   for( b = 0; b < nblocks; ++b )
+   for( int b = 0; b < nblocks; ++b )
    {
-      int m;
       int blocklen;
 
       blocklen = blockend[b] - blockstart[b] + 1;
 
       /* iterate over variables in current block */
-      for( m = 0; m < blocklen; ++m )
+      for( int m = 0; m < blocklen; ++m )
       {
          /* determine the new master variable for heuristic's optimization method */
          SCIP_VAR* master;
@@ -976,7 +1022,6 @@ SCIP_RETCODE optimize(
          SCIP_Real bestimprovement;
          SCIP_Real bestbound;
          int bestslavepos;
-         int s;
          int firstslave;
          int nslaves;
          int bestdirection;
@@ -1030,7 +1075,7 @@ SCIP_RETCODE optimize(
          /* Loop over block and determine a slave shift candidate for master variable.
           * If more than one candidate is available, choose the shift which improves objective function
           * the most. */
-         for( s = 0; s < nslaves; ++s )
+         for( int s = 0; s < nslaves; ++s )
          {
             SCIP_VAR* slave;
             SCIP_Real slaveobj;
@@ -1081,8 +1126,6 @@ SCIP_RETCODE optimize(
                continue;
 
             /* determine the shifting direction to improve the objective function */
-            /* assert(SCIPisFeasGT(scip, masterobj, slaveobj)); */
-
             /* The heuristic chooses the shifting direction and the corresponding maximum nonnegative
              * integer shift value for the two variables which preserves feasibility and improves
              * the objective function value. */
@@ -1090,35 +1133,35 @@ SCIP_RETCODE optimize(
             diffdirbound = 0.0;
             equaldirbound = 0.0;
 
-            if( SCIPisFeasLT(scip, masterobj - slaveobj, 0.0) )
+            if( SCIPisPositive(scip, slaveobj - masterobj) )
             {
                diffdirbound = determineBound(scip, worksol, master, DIRECTION_UP,  slave, DIRECTION_DOWN, activities, nrows);
                directions = 2;
                /* the improvement of objective function is calculated */
                changedobj = (masterobj - slaveobj) * diffdirbound;
             }
-            else if( SCIPisFeasGT(scip, masterobj - slaveobj, 0.0) )
+            else if( SCIPisPositive(scip, masterobj - slaveobj) )
             {
                diffdirbound = determineBound(scip, worksol, master, DIRECTION_DOWN,  slave, DIRECTION_UP, activities, nrows);
                directions = 1;
                changedobj = (slaveobj - masterobj) * diffdirbound;
             }
 
-            if( SCIPisFeasLT(scip, masterobj + slaveobj, 0.0) )
+            if( SCIPisPositive(scip, -(masterobj + slaveobj)) )
             {
                equaldirbound = determineBound(scip, worksol, master, DIRECTION_UP,  slave, DIRECTION_UP, activities, nrows);
-               if( SCIPisFeasLT(scip, (slaveobj + masterobj) * equaldirbound, changedobj) )
+               if( (masterobj + slaveobj) * equaldirbound < changedobj )
                {
-                  changedobj = (slaveobj + masterobj) * equaldirbound;
+                  changedobj = (masterobj + slaveobj) * equaldirbound;
                   directions = 3;
                }
             }
-            else if( SCIPisFeasGT(scip, masterobj + slaveobj, 0.0) )
+            else if( SCIPisPositive(scip, masterobj + slaveobj) )
             {
                equaldirbound = determineBound(scip, worksol, master, DIRECTION_DOWN,  slave, DIRECTION_DOWN, activities, nrows);
-               if( SCIPisFeasLT(scip, -(slaveobj + masterobj) * equaldirbound, changedobj) )
+               if( -(masterobj + slaveobj) * equaldirbound < changedobj )
                {
-                  changedobj = -(slaveobj + masterobj) * equaldirbound;
+                  changedobj = -(masterobj + slaveobj) * equaldirbound;
                   directions = 0;
                }
             }
@@ -1129,7 +1172,7 @@ SCIP_RETCODE optimize(
 
             /* choose the candidate which improves the objective function the most */
             if( (SCIPisFeasGT(scip, equaldirbound, 0.0) || SCIPisFeasGT(scip, diffdirbound, 0.0))
-               && SCIPisFeasLT(scip, changedobj, bestimprovement) )
+               && changedobj < bestimprovement )
             {
                bestimprovement = changedobj;
                bestslavepos = slaveindex;
@@ -1191,7 +1234,7 @@ SCIP_RETCODE optimize(
 
    SCIPsortRealPtrPtrInt(objchanges, (void**)bestmasters, (void**)bestslaves, bestdirections, npairs);
 
-   for( b = 0; b < npairs; ++b )
+   for( int b = 0; b < npairs; ++b )
    {
       SCIP_VAR* master;
       SCIP_VAR* slave;
@@ -1238,7 +1281,7 @@ SCIP_RETCODE optimize(
 #ifndef NDEBUG
          /* the improvement of objective function is calculated */
          changedobj = ((int)slavedir * slaveobj  + (int)masterdir *  masterobj) * bound;
-         assert(SCIPisFeasLT(scip, changedobj, 0.0));
+         assert( SCIPisPositive(scip, -changedobj) );
 #endif
 
          assert(SCIPvarGetStatus(master) == SCIP_VARSTATUS_COLUMN && SCIPvarGetStatus(slave) == SCIP_VARSTATUS_COLUMN);
@@ -1384,8 +1427,9 @@ SCIP_DECL_HEURINITSOL(heurInitsolTwoopt)
 {
    SCIP_HEURDATA* heurdata;
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -1421,8 +1465,9 @@ SCIP_DECL_HEUREXITSOL(heurExitsolTwoopt)
 
    assert(heur != NULL);
    assert(scip != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -1479,21 +1524,18 @@ static
 SCIP_DECL_HEUREXEC(heurExecTwoopt)
 {  /*lint --e{715}*/
    SCIP_HEURDATA*  heurdata;
+   SCIP_ROW** lprows;
+   SCIP_COL** cols;
    SCIP_SOL* bestsol;
    SCIP_SOL* worksol;
-   SCIP_ROW** lprows;
    SCIP_Real* activities;
-   SCIP_COL** cols;
-   int ncols;
-   int nbinvars;
-   int nintvars;
-   int ndiscvars;
-   int nlprows;
-   int i;
-   int ncolsforsorting;
    SCIP_Bool improvement;
    SCIP_Bool presolthiscall;
    SCIP_Bool varboundserr;
+   int ncols;
+   int ndiscvars;
+   int nlprows;
+   int ncolsforsorting;
 
    assert(heur != NULL);
    assert(scip != NULL);
@@ -1529,40 +1571,39 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
    if( (SCIPgetNNodes(scip) - SCIPsolGetNodenum(bestsol)) < heurdata->waitingnodes )
       return SCIP_OKAY;
 
-   presolthiscall = FALSE;
-   SCIP_CALL( SCIPgetLPColsData(scip,&cols, &ncols) );
-   ndiscvars = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip);
-   ncolsforsorting = MIN(ncols, ndiscvars);
+   ndiscvars = SCIPgetNVars(scip) - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+   assert(ndiscvars >= 0);
+
+   /* we need to be able to start diving from current node in order to resolve the LP
+    * with continuous variables
+    */
+   if( SCIPgetNVars(scip) > ndiscvars && ( !SCIPhasCurrentNodeLP(scip) || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL ) )
+      return SCIP_OKAY;
 
    /* ensure that heuristic specific presolve is applied when heuristic is executed first */
+   presolthiscall = FALSE;
+   SCIP_CALL( SCIPgetLPColsData(scip, &cols, &ncols) );
+   ncolsforsorting = MIN(ncols, ndiscvars);
    if( !heurdata->presolved )
    {
-      SCIP_CALL( SCIPgetLPColsData(scip,&cols, &ncols) );
+      SCIP_CALL( SCIPgetLPColsData(scip, &cols, &ncols) );
 
-      for( i = 0; i < ncolsforsorting; ++i )
+      for( int i = 0; i < ncolsforsorting; ++i )
          SCIPcolSort(cols[i]);
 
       SCIP_CALL( presolveTwoOpt(scip, heur, heurdata) );
       presolthiscall = TRUE;
    }
-
    assert(heurdata->presolved);
+   assert(heurdata->nbinvars + heurdata->nintvars <= ndiscvars);
 
    SCIPdebugMsg(scip, "  Twoopt heuristic is %sexecuting.\n", heurdata->execute ? "" : "not ");
+
    /* ensure that presolve has detected structures in the problem to which the 2-optimization can be applied.
     * That is if variables exist which share a common set of LP-rows. */
    if( !heurdata->execute )
       return SCIP_OKAY;
-
-   nbinvars = heurdata->nbinvars;
-   nintvars = heurdata->nintvars;
-   ndiscvars = nbinvars + nintvars;
-
-   /* we need to be able to start diving from current node in order to resolve the LP
-    * with continuous or implicit integer variables
-    */
-   if( SCIPgetNVars(scip) > ndiscvars && ( !SCIPhasCurrentNodeLP(scip) || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL ) )
-      return SCIP_OKAY;
+   assert(heurdata->nbinvars + heurdata->nintvars > 1);
 
    /* problem satisfies all necessary conditions for 2-optimization heuristic, execute heuristic! */
    *result = SCIP_DIDNOTFIND;
@@ -1576,7 +1617,7 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
    SCIP_CALL( SCIPgetLPRowsData(scip, &lprows, &nlprows) );
    SCIP_CALL( SCIPallocBufferArray(scip, &activities, nlprows) );
 
-   for( i = 0; i < nlprows; i++ )
+   for( int i = 0; i < nlprows; ++i )
    {
       SCIP_ROW* row;
 
@@ -1597,7 +1638,7 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
 
    if( !presolthiscall )
    {
-      for( i = 0; i < ncolsforsorting; ++i )
+      for( int i = 0; i < ncolsforsorting; ++i )
          SCIPcolSort(cols[i]);
    }
    SCIPdebugMsg(scip, "  Twoopt heuristic has initialized activities and sorted rows! \n");
@@ -1634,7 +1675,7 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
 
    if( SCIPgetNVars(scip) == ndiscvars )
    {
-      /* the problem is a pure IP, hence, no continuous or implicit variables are left for diving.
+      /* the problem is a pure IP, hence, no continuous variables are left for diving.
        * try if new working solution is feasible in original problem */
       SCIP_Bool success;
 #ifndef NDEBUG
@@ -1670,7 +1711,7 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
       allvars = SCIPgetVars(scip);
 
 #ifdef SCIP_DEBUG
-      for( i = ndiscvars; i < SCIPgetNVars(scip); ++i )
+      for( int i = ndiscvars; i < SCIPgetNVars(scip); ++i )
       {
          SCIPdebugMsg(scip, "  Cont. variable <%s>, status %d with bounds [%g <= %g <= x <= %g <= %g]\n",
             SCIPvarGetName(allvars[i]), SCIPvarGetStatus(allvars[i]), SCIPvarGetLbGlobal(allvars[i]), SCIPvarGetLbLocal(allvars[i]), SCIPvarGetUbLocal(allvars[i]),
@@ -1682,7 +1723,7 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
       SCIP_CALL( SCIPstartDive(scip) );
 
       /* set the bounds of the variables: fixed for integers, global bounds for continuous */
-      for( i = 0; i < SCIPgetNVars(scip); ++i )
+      for( int i = 0; i < SCIPgetNVars(scip); ++i )
       {
          if( SCIPvarGetStatus(allvars[i]) == SCIP_VARSTATUS_COLUMN )
          {
@@ -1692,7 +1733,7 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
       }
 
       /* apply this after global bounds to not cause an error with intermediate empty domains */
-      for( i = 0; i < ndiscvars; ++i )
+      for( int i = 0; i < ndiscvars; ++i )
       {
          if( SCIPvarGetStatus(allvars[i]) == SCIP_VARSTATUS_COLUMN )
          {
@@ -1700,13 +1741,13 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
 
             solval = SCIPgetSolVal(scip, worksol, allvars[i]);
 
-            assert(SCIPvarGetType(allvars[i]) != SCIP_VARTYPE_CONTINUOUS && SCIPisFeasIntegral(scip, solval));
+            assert(SCIPvarIsIntegral(allvars[i]) && SCIPisFeasIntegral(scip, solval));
 
             SCIP_CALL( SCIPchgVarLbDive(scip, allvars[i], solval) );
             SCIP_CALL( SCIPchgVarUbDive(scip, allvars[i], solval) );
          }
       }
-      for( i = 0; i < ndiscvars; ++i )
+      for( int i = 0; i < ndiscvars; ++i )
       {
          assert( SCIPisFeasEQ(scip, SCIPgetVarLbDive(scip, allvars[i]), SCIPgetVarUbDive(scip, allvars[i])) );
       }
@@ -1736,6 +1777,13 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
          /* copy the current LP solution to the working solution */
          SCIP_CALL( SCIPlinkLPSol(scip, worksol) );
 
+         /* in exact mode we have to end diving prior to trying the solution */
+         if( SCIPisExact(scip) )
+         {
+            SCIP_CALL( SCIPunlinkSol(scip, worksol) );
+            SCIP_CALL( SCIPendDive(scip) );
+         }
+
          /* check solution for feasibility */
 #ifndef NDEBUG
          SCIP_CALL( SCIPtrySol(scip, worksol, FALSE, FALSE, TRUE, TRUE, TRUE, &success) );
@@ -1758,7 +1806,10 @@ SCIP_DECL_HEUREXEC(heurExecTwoopt)
       }
 
       /* terminate the diving */
-      SCIP_CALL( SCIPendDive(scip) );
+      if( SCIPinDive(scip) )
+      {
+         SCIP_CALL( SCIPendDive(scip) );
+      }
    }
 
  TERMINATE:
@@ -1790,6 +1841,9 @@ SCIP_RETCODE SCIPincludeHeurTwoopt(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecTwoopt, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyTwoopt) );

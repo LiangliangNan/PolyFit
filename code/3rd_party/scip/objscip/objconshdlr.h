@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -43,8 +43,7 @@
 namespace scip
 {
 
-/**
- *  @brief C++ wrapper for constraint handlers
+/** @brief C++ wrapper for constraint handlers
  *
  *  This class defines the interface for constraint handlers implemented in C++. Note that there are pure virtual
  *  functions (these have to be implemented). These functions are: scip_trans(), scip_enfolp(), scip_enforelax(),
@@ -418,9 +417,9 @@ public:
    virtual SCIP_DECL_CONSPRINT(scip_print)
    {  /*lint --e{715}*/
       if ( file == NULL )
-	 fprintf(stdout, "constraint handler <%s> does not support printing constraints\n", SCIPconshdlrGetName(conshdlr));
+         fprintf(stdout, "constraint handler <%s> does not support printing constraints\n", SCIPconshdlrGetName(conshdlr));
       else
-	 fprintf(file, "constraint handler <%s> does not support printing constraints\n", SCIPconshdlrGetName(conshdlr));
+         fprintf(file, "constraint handler <%s> does not support printing constraints\n", SCIPconshdlrGetName(conshdlr));
       return SCIP_OKAY;
    }
 
@@ -430,6 +429,7 @@ public:
     */
    virtual SCIP_DECL_CONSCOPY(scip_copy)
    {  /*lint --e{715}*/
+      assert(valid != NULL);
       *valid = FALSE;
       return SCIP_OKAY;
    }
@@ -449,9 +449,8 @@ public:
     */
    virtual SCIP_DECL_CONSGETVARS(scip_getvars)
    {  /*lint --e{715}*/
-
-      (*success) = FALSE;
-
+      assert(success != NULL);
+      *success = FALSE;
       return SCIP_OKAY;
    }
 
@@ -461,9 +460,11 @@ public:
     */
    virtual SCIP_DECL_CONSGETNVARS(scip_getnvars)
    {  /*lint --e{715}*/
+      assert(nvars != NULL);
+      assert(success != NULL);
 
-      (*nvars) = 0;
-      (*success) = FALSE;
+      *nvars = 0;
+      *success = FALSE;
 
       return SCIP_OKAY;
    }
@@ -474,9 +475,30 @@ public:
     */
    virtual SCIP_DECL_CONSGETDIVEBDCHGS(scip_getdivebdchgs)
    {  /*lint --e{715}*/
+      assert(success != NULL);
+      *success = FALSE;
+      return SCIP_OKAY;
+   }
 
-      (*success) = FALSE;
+   /** constraint handler method which returns the permutation symmetry detection graph of a constraint (if possible)
+    *
+    *  @see SCIP_DECL_CONSGETPERMSYMGRAPH(x) in @ref type_cons.h
+    */
+   virtual SCIP_DECL_CONSGETPERMSYMGRAPH(scip_getpermsymgraph)
+   {  /*lint --e{715}*/
+      assert(success != NULL);
+      *success = FALSE;
+      return SCIP_OKAY;
+   }
 
+   /** constraint handler method which returns the signed permutation symmetry detection graph of a constraint (if possible)
+    *
+    *  @see SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(x) in @ref type_cons.h
+    */
+   virtual SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(scip_getsignedpermsymgraph)
+   {  /*lint --e{715}*/
+      assert(success != NULL);
+      *success = FALSE;
       return SCIP_OKAY;
    }
 };
@@ -489,7 +511,7 @@ public:
  *
  *  The method should be called in one of the following ways:
  *
- *   1. The user is resposible of deleting the object:
+ *   1. The user is responsible of deleting the object:
  *       SCIP_CALL( SCIPcreate(&scip) );
  *       ...
  *       MyConshdlr* myconshdlr = new MyConshdlr(...);

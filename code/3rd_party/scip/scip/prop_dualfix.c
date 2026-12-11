@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -43,7 +43,7 @@
 #include "scip/scip_prop.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define PROP_NAME                  "dualfix"
 #define PROP_DESC                  "roundable variables dual fixing"
@@ -74,6 +74,10 @@ SCIP_RETCODE performDualfix(
    SCIP_VAR** vars;
    int nvars;
    int v;
+
+   assert(nfixedvars != NULL);
+   assert(unbounded != NULL);
+   assert(cutoff != NULL);
 
    /* get active problem variables */
    vars = SCIPgetVars(scip);
@@ -188,13 +192,19 @@ SCIP_RETCODE performDualfix(
             continue;
       }
 
-      if( SCIPisInfinity(scip, REALABS(bound)) && !SCIPisZero(scip, obj) )
+      if( SCIPisInfinity(scip, REALABS(bound)) )
       {
-         SCIPdebugMsg(scip, " -> unbounded fixing\n");
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
-            "problem infeasible or unbounded: variable <%s> with objective %.15g can be made infinitely %s\n",
-            SCIPvarGetName(var), SCIPvarGetObj(var), bound < 0.0 ? "small" : "large");
-         *unbounded = TRUE;
+         if( !SCIPisZero(scip, obj) )
+         {
+            SCIPdebugMsg(scip, " -> unbounded fixing\n");
+            SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
+               "problem infeasible or unbounded: variable <%s> with objective %.15g can be made infinitely %s\n",
+               SCIPvarGetName(var), SCIPvarGetObj(var), bound < 0.0 ? "small" : "large");
+
+            *unbounded = TRUE;
+         }
+
+         SCIPdebugMsg(scip, "changed my mind; not applying fixing of variable <%s> to infinity\n", SCIPvarGetName(var));
          return SCIP_OKAY;
       }
 
@@ -233,7 +243,8 @@ SCIP_DECL_PROPCOPY(propCopyDualfix)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(prop != NULL);
-   assert(strcmp(SCIPpropGetName(prop), PROP_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of propagator */
    SCIP_CALL( SCIPincludePropDualfix(scip) );
@@ -250,8 +261,9 @@ SCIP_DECL_PROPPRESOL(propPresolDualfix)
    int oldnfixedvars;
 
    assert(prop != NULL);
-   assert(strcmp(SCIPpropGetName(prop), PROP_NAME) == 0);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -286,8 +298,9 @@ SCIP_DECL_PROPEXEC(propExecDualfix)
    SCIP_Bool unbounded;
 
    assert(prop != NULL);
-   assert(strcmp(SCIPpropGetName(prop), PROP_NAME) == 0);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 

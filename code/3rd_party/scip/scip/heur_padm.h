@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -24,11 +24,13 @@
 
 /**@file   heur_padm.h
  * @ingroup PRIMALHEURISTICS
- * @brief  PADM primal heuristic based on ideas published in the paper
- *         "A Decomposition Heuristic for Mixed-Integer Supply Chain Problems"
- *         by Martin Schmidt, Lars Schewe, and Dieter Weninger
+ * @brief  PADM primal heuristic
  * @author Dieter Weninger
  * @author Katrin Halbig
+ *
+ * Primal heuristic based on ideas published in the papers
+ * "A Decomposition Heuristic for Mixed-Integer Supply Chain Problems" by Martin Schmidt, Lars Schewe, and Dieter Weninger,
+ * and "Exploiting user-supplied Decompositions inside Heuristics" by Katrin Halbig, Adrian Göß and Dieter Weninger.
  *
  * The penalty alternating direction method (PADM) heuristic is a construction heuristic which additionally needs a
  * user decomposition with linking variables only.

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -58,6 +58,7 @@
 #include "scip/nodesel.h"
 #include "scip/presol.h"
 #include "scip/pricer.h"
+#include "scip/rational.h"
 #include "scip/reader.h"
 #include "scip/relax.h"
 #include "scip/sepa.h"
@@ -67,6 +68,7 @@
 #include "scip/benders.h"
 #include "scip/expr.h"
 #include "scip/nlpi.h"
+#include "scip/iisfinder.h"
 #include "scip/pub_nlpi.h"
 #include "scip/struct_scip.h" /* for SCIPsetPrintDebugMessage() */
 
@@ -88,6 +90,7 @@
 #define SCIP_DEFAULT_BRANCH_LPGAINNORMALIZE 's' /**< strategy for normalizing LP gain when updating pseudo costs of continuous variables */
 #define SCIP_DEFAULT_BRANCH_DELAYPSCOST    TRUE /**< should updating pseudo costs of continuous variables be delayed to after separation */
 #define SCIP_DEFAULT_BRANCH_DIVINGPSCOST   TRUE /**< should pseudo costs be updated also in diving and probing mode? */
+#define SCIP_DEFAULT_BRANCH_COLLECTANCPSCOST   FALSE /**< should ancestral pseudo costs be updated? */
 #define SCIP_DEFAULT_BRANCH_FORCEALL      FALSE /**< should all strong branching children be regarded even if
                                                  *   one is detected to be infeasible? (only with propagation) */
 #define SCIP_DEFAULT_BRANCH_FIRSTSBCHILD    'a' /**< child node to be regarded first during strong branching (only with propagation): 'u'p child, 'd'own child, 'h'istory-based, or 'a'utomatic */
@@ -110,6 +113,7 @@
 #define SCIP_DEFAULT_CONF_LPITERATIONS       10 /**< maximal number of LP iterations in each LP resolving loop
                                                  *   (-1: no limit) */
 #define SCIP_DEFAULT_CONF_USEPROP          TRUE /**< should propagation conflict analysis be used? */
+#define SCIP_DEFAULT_CONF_USEGENRES       FALSE /**< should generalized resolution conflict analysis be used? */
 #define SCIP_DEFAULT_CONF_USEINFLP          'b' /**< should infeasible LP conflict analysis be used?
                                                  *   ('o'ff, 'c'onflict graph, 'd'ual ray, 'b'oth conflict graph and dual ray)
                                                  */
@@ -122,11 +126,15 @@
 #define SCIP_DEFAULT_CONF_PREFINFPROOF     TRUE /**< prefer infeasibility proof to boundexceeding proof */
 #define SCIP_DEFAULT_CONF_SEPARATE         TRUE /**< should the conflict constraints be separated? */
 #define SCIP_DEFAULT_CONF_DYNAMIC          TRUE /**< should the conflict constraints be subject to aging? */
-
+#define SCIP_DEFAULT_CONF_REPROPAGATE      TRUE /**< should earlier nodes be repropagated in order to replace branching
+                                                 *   decisions by deductions? */
+#define SCIP_DEFAULT_CONF_KEEPREPROP       TRUE /**< should constraints be kept for repropagation even if they are too long? */
+#define SCIP_DEFAULT_CONF_REMOVEABLE       TRUE /**< should the conflict's relaxations be subject to LP aging and cleanup? */
 
 /* Conflict Analysis (conflict graph) */
 
 #define SCIP_DEFAULT_CONF_MAXSTORESIZE    10000 /**< maximal size of the conflict pool */
+
 #define SCIP_DEFAULT_CONF_RECONVLEVELS       -1 /**< number of depth levels up to which UIP reconvergence constraints are
                                                  *   generated (-1: generate reconvergence constraints in all depth levels) */
 #define SCIP_DEFAULT_CONF_CLEANBNDDEPEND   TRUE /**< should conflicts based on an old cutoff bound removed? */
@@ -140,10 +148,6 @@
 #define SCIP_DEFAULT_CONF_ALLOWLOCAL       TRUE /**< should conflict constraints be generated that are only valid locally? */
 #define SCIP_DEFAULT_CONF_SETTLELOCAL     FALSE /**< should conflict constraints be attached only to the local subtree
                                                  *   where they can be useful? */
-#define SCIP_DEFAULT_CONF_REPROPAGATE      TRUE /**< should earlier nodes be repropagated in order to replace branching
-                                                 *   decisions by deductions? */
-#define SCIP_DEFAULT_CONF_KEEPREPROP       TRUE /**< should constraints be kept for repropagation even if they are too long? */
-#define SCIP_DEFAULT_CONF_REMOVEABLE       TRUE /**< should the conflict's relaxations be subject to LP aging and cleanup? */
 #define SCIP_DEFAULT_CONF_DEPTHSCOREFAC     1.0 /**< score factor for depth level in bound relaxation heuristic of LP analysis */
 #define SCIP_DEFAULT_CONF_PROOFSCOREFAC     1.0 /**< score factor for impact on acticity in bound relaxation heuristic of LP analysis */
 #define SCIP_DEFAULT_CONF_UPLOCKSCOREFAC    0.0 /**< score factor for up locks in bound relaxation heuristic of LP analysis */
@@ -166,6 +170,17 @@
 
 #define SCIP_DEFAULT_CONF_SEPAALTPROOFS   FALSE /**< apply cut generating functions to construct alternative proofs */
 #define SCIP_DEFAULT_CONF_USELOCALROWS    TRUE  /**< use local rows to construct infeasibility proofs */
+
+/* Conflict Analysis (generalized resolution) */
+
+#define SCIP_DEFAULT_CONF_MAXVARSFRACRES   0.20 /**< maximal fraction of variables involved in a resolution conflict constraint */
+#define SCIP_DEFAULT_CONF_RESFUIPLEVELS       1 /**< number of depth levels up to which first UIP's are used in resolution conflict
+                                                 *   analysis (-1: use All-FirstUIP rule) */
+#define SCIP_DEFAULT_CONF_FIXANDCONTINUE  FALSE /**< should we fix unresolvable bound changes and continue? */
+#define SCIP_DEFAULT_CONF_MAXCOEFQUOT      1e+6 /**< largest allowed quotient of max, min coefficient in a conflict constraint generated by generalized resolution */
+#define SCIP_DEFAULT_CONF_REDUCTION        'm'  /**< which tightening reduction should be used?
+                                                 *   ('o'ff, 'm'ir) */
+#define SCIP_DEFAULT_CONF_MBREDUCTION     TRUE  /**< should apply the mixed binary reduction? */
 
 /* Constraints */
 
@@ -196,13 +211,24 @@
 #define SCIP_DEFAULT_HISTORY_ALLOWMERGE   FALSE /**< should variable histories be merged from sub-SCIPs whenever possible? */
 #define SCIP_DEFAULT_HISTORY_ALLOWTRANSFER FALSE /**< should variable histories be transferred to initialize SCIP copies? */
 
+/* IIS */
+#define SCIP_DEFAULT_IISFINDER_IRREDUCIBLE   TRUE  /**< should the resultant infeasible set be irreducible, i.e., an IIS not an IS */
+#define SCIP_DEFAULT_IISFINDER_REMOVEBOUNDS  FALSE /**< should bounds of the problem be considered for removal */
+#define SCIP_DEFAULT_IISFINDER_SILENT        FALSE /**< should the IIS finders be run silently and output suppressed */
+#define SCIP_DEFAULT_IISFINDER_STOPAFTERONE  TRUE  /**< should the IIS search stop after a single IIS finder is run (excluding post processing) */
+#define SCIP_DEFAULT_IISFINDER_REMOVEUNUSEDVARS TRUE /**< should vars that do not feature in any constraints be removed at the end of the IIS process */
+#define SCIP_DEFAULT_IISFINDER_TIMELIM       1e+20 /**< maximal time in seconds for all IIS finders to run */
+#define SCIP_DEFAULT_IISFINDER_NODELIM       -1L   /**< maximal number of nodes to process for all IIS finders (-1: no limit) */
+
 /* Limits */
 
 #define SCIP_DEFAULT_LIMIT_TIME           1e+20 /**< maximal time in seconds to run */
-#define SCIP_DEFAULT_LIMIT_MEMORY SCIP_MEM_NOLIMIT/**< maximal memory usage in MB */
+#define SCIP_DEFAULT_LIMIT_MEMORY SCIP_MEM_NOLIMIT /**< maximal memory usage in MB */
 #define SCIP_DEFAULT_LIMIT_GAP              0.0 /**< solving stops, if the gap is below the given value */
 #define SCIP_DEFAULT_LIMIT_ABSGAP           0.0 /**< solving stops, if the absolute difference between primal and dual
                                                  *   bound reaches this value */
+#define SCIP_DEFAULT_LIMIT_PRIMAL  SCIP_INVALID /**< solving stops, if primal bound is at least as good as given value */
+#define SCIP_DEFAULT_LIMIT_DUAL    SCIP_INVALID /**< solving stops, if dual bound is at least as good as given value */
 #define SCIP_DEFAULT_LIMIT_NODES           -1LL /**< maximal number of nodes to process (-1: no limit) */
 #define SCIP_DEFAULT_LIMIT_STALLNODES      -1LL /**< solving stops, if the given number of nodes was processed since the
                                                  *   last improvement of the primal solution value (-1: no limit) */
@@ -214,13 +240,13 @@
 #define SCIP_DEFAULT_LIMIT_RESTARTS          -1 /**< solving stops, if the given number of restarts was triggered (-1: no limit) */
 #define SCIP_DEFAULT_LIMIT_AUTORESTARTNODES  -1 /**< if solve exceeds this number of nodes, an automatic restart is triggered (-1: no automatic restart)*/
 
-
 /* LP */
 
 #define SCIP_DEFAULT_LP_SOLVEFREQ             1 /**< frequency for solving LP at the nodes; -1: never; 0: only root LP */
 #define SCIP_DEFAULT_LP_ITERLIM            -1LL /**< iteration limit for each single LP solve; -1: no limit */
 #define SCIP_DEFAULT_LP_ROOTITERLIM        -1LL /**< iteration limit for initial root LP solve; -1: no limit */
 #define SCIP_DEFAULT_LP_SOLVEDEPTH           -1 /**< maximal depth for solving LPs (-1: no depth limit) */
+#define SCIP_DEFAULT_LP_MINSOLVEDEPTH         0 /**< minimal depth for solving LPs */
 #define SCIP_DEFAULT_LP_INITALGORITHM       's' /**< LP algorithm for solving initial LP relaxations ('s'implex, 'b'arrier,
                                                  *   barrier with 'c'rossover) */
 #define SCIP_DEFAULT_LP_RESOLVEALGORITHM    's' /**< LP algorithm for resolving LP relaxations if a starting basis exists
@@ -286,7 +312,6 @@
 #define SCIP_DEFAULT_MISC_USEVARTABLE      TRUE /**< should a hashtable be used to map from variable names to variables? */
 #define SCIP_DEFAULT_MISC_USECONSTABLE     TRUE /**< should a hashtable be used to map from constraint names to constraints? */
 #define SCIP_DEFAULT_MISC_USESMALLTABLES  FALSE /**< should smaller hashtables be used? yields better performance for small problems with about 100 variables */
-#define SCIP_DEFAULT_MISC_EXACTSOLVE      FALSE /**< should the problem be solved exactly (with proven dual bounds)? */
 #define SCIP_DEFAULT_MISC_RESETSTAT        TRUE /**< should the statistics be reset if the transformed problem is
                                                  *   freed otherwise the statistics get reset after original problem is
                                                  *   freed (in case of Benders' decomposition this parameter should be set
@@ -304,10 +329,10 @@
 #define SCIP_DEFAULT_MISC_ALLOWSTRONGDUALREDS TRUE /**< should strong dual reductions be allowed in propagation and presolving? */
 #define SCIP_DEFAULT_MISC_ALLOWWEAKDUALREDS   TRUE /**< should weak dual reductions be allowed in propagation and presolving? */
 #define SCIP_DEFAULT_MISC_REFERENCEVALUE   1e99 /**< objective value for reference purposes */
-#define SCIP_DEFAULT_MISC_USESYMMETRY         7 /**< bitset describing used symmetry handling technique (0: off; 1: polyhedral (orbitopes and/or symresacks)
-                                                 *   2: orbital fixing; 3: orbitopes and orbital fixing; 4: Schreier Sims cuts; 5: Schreier Sims cuts and
-                                                 *   orbitopes); 6: Schreier Sims cuts and orbital fixing; 7: Schreier Sims cuts, orbitopes, and orbital
-                                                 *   fixing, see type_symmetry.h */
+#define SCIP_DEFAULT_MISC_USESYMMETRY         7 /**< bitset describing used symmetry handling technique (0: off; 1: polyhedral (orbitopes and symresacks, lexicographic and orbitopal reduction if dynamic)
+                                                 *   2: orbital reduction; 3: polyhedral methods and orbital reduction; 4: Schreier Sims cuts; 5: Schreier Sims cuts and polyhedral
+                                                 *   methods); 6: Schreier Sims cuts and orbital reduction; 7: Schreier Sims cuts, polyhedral methods, and orbital
+                                                 *   reduction, see type_symmetry.h */
 #define SCIP_DEFAULT_MISC_SCALEOBJ         TRUE /**< should the objective function be scaled? */
 #define SCIP_DEFAULT_MISC_SHOWDIVINGSTATS FALSE /**< should detailed statistics for diving heuristics be shown? */
 
@@ -316,7 +341,8 @@
 #endif
 
 /* Randomization */
-#define SCIP_DEFAULT_RANDOM_RANDSEEDSHIFT     0 /**< global shift of all random seeds in the plugins, this will have no impact on the permutation and LP seeds */
+#define SCIP_DEFAULT_RANDOM_RANDSEEDSHIFT     0 /**< global shift of all random seeds in the plugins, this will have no impact on the permutation seed */
+#define SCIP_DEFAULT_RANDOM_RANDSEEDSHIFTMULT 10 /**< multiplier for global shift of all random seeds in the plugins */
 #define SCIP_DEFAULT_RANDOM_PERMUTATIONSEED   0 /**< seed value for permuting the problem after reading/transformation (0: no permutation) */
 #define SCIP_DEFAULT_RANDOM_LPSEED            0 /**< random seed for LP solver, e.g. for perturbations in the simplex (0: LP default) */
 #define SCIP_DEFAULT_RANDOM_PERMUTECONSS   TRUE /**< should order of constraints be permuted (depends on permutationseed)? */
@@ -338,11 +364,11 @@
 #define SCIP_DEFAULT_PRESOL_CLQTABLEFAC     2.0 /**< limit on number of entries in clique table relative to number of problem nonzeros */
 #define SCIP_DEFAULT_PRESOL_RESTARTFAC    0.025 /**< fraction of integer variables that were fixed in the root node
                                                  *   triggering a restart with preprocessing after root node evaluation */
-#define SCIP_DEFAULT_PRESOL_IMMRESTARTFAC  0.10 /**< fraction of integer variables that were fixed in the root node triggering an
+#define SCIP_DEFAULT_PRESOL_IMMRESTARTFAC  0.05 /**< fraction of integer variables that were fixed in the root node triggering an
                                                  *   immediate restart with preprocessing */
 #define SCIP_DEFAULT_PRESOL_SUBRESTARTFAC  1.00 /**< fraction of integer variables that were globally fixed during the
                                                  *   solving process triggering a restart with preprocessing */
-#define SCIP_DEFAULT_PRESOL_RESTARTMINRED  0.10 /**< minimal fraction of integer variables removed after restart to allow
+#define SCIP_DEFAULT_PRESOL_RESTARTMINRED  0.05 /**< minimal fraction of integer variables removed after restart to allow
                                                  *   for an additional restart */
 #define SCIP_DEFAULT_PRESOL_DONOTMULTAGGR FALSE /**< should multi-aggregation of variables be forbidden? */
 #define SCIP_DEFAULT_PRESOL_DONOTAGGR     FALSE /**< should aggregation of variables be forbidden? */
@@ -407,7 +433,7 @@
                                                  *   branching
                                                  */
 #define SCIP_DEFAULT_REOPT_REDUCETOFRONTIER TRUE/**< delete stored nodes which were not reoptimized */
-#define SCIP_DEFAULT_REOPT_SAVECONSPROP     FALSE/**< save constraint propagation */
+#define SCIP_DEFAULT_REOPT_SAVEPROP       FALSE /**< save constraint and propagator propagation */
 #define SCIP_DEFAULT_REOPT_USESPLITCONS    TRUE /**< use constraints to reconstruct the subtree pruned be dual reduction
                                                  *   when reactivating the node
                                                  */
@@ -439,7 +465,7 @@
                                                  *   's'um, 'd'iscrete) */
 #define SCIP_DEFAULT_SEPA_CUTSELRESTART     'a' /**< cut selection during restart ('a'ge, activity 'q'uotient) */
 #define SCIP_DEFAULT_SEPA_CUTSELSUBSCIP     'a' /**< cut selection for sub SCIPs  ('a'ge, activity 'q'uotient) */
-#define SCIP_DEFAULT_SEPA_FILTERCUTPOOLREL TRUE /**< should cutpool separate only cuts with high relative efficacy? */
+#define SCIP_DEFAULT_SEPA_FILTERCUTPOOLREL FALSE /**< should cutpool separate only cuts with high relative efficacy? */
 #define SCIP_DEFAULT_SEPA_MAXRUNS            -1 /**< maximal number of runs for which separation is enabled (-1: unlimited) */
 #define SCIP_DEFAULT_SEPA_MAXROUNDS          -1 /**< maximal number of separation rounds per node (-1: unlimited) */
 #define SCIP_DEFAULT_SEPA_MAXROUNDSROOT      -1 /**< maximal number of separation rounds in the root node (-1: unlimited) */
@@ -450,8 +476,10 @@
                                                  *   or integrality improvement in the root node (-1: no additional restriction) */
 #define SCIP_DEFAULT_SEPA_MAXSTALLROUNDS      1 /**< maximal number of consecutive separation rounds without objective
                                                  *   or integrality improvement in local nodes (-1: no additional restriction) */
+#define SCIP_DEFAULT_SEPA_MAXCUTSGENFACTOR  2.0 /**< factor w.r.t. maxcuts for maximal number of cuts generated per separation round */
+#define SCIP_DEFAULT_SEPA_MAXCUTSROOTGENFACTOR 2.0 /**< factor w.r.t. maxcutsroot for maximal generated cuts at the root node */
 #define SCIP_DEFAULT_SEPA_MAXCUTS           100 /**< maximal number of cuts separated per separation round */
-#define SCIP_DEFAULT_SEPA_MAXCUTSROOT      2000 /**< maximal separated cuts at the root node */
+#define SCIP_DEFAULT_SEPA_MAXCUTSROOT      2000 /**< maximal separated cuts per separation round at the root node */
 #define SCIP_DEFAULT_SEPA_CUTAGELIMIT        80 /**< maximum age a cut can reach before it is deleted from global cut pool
                                                  *   (-1: cuts are never deleted from the global cut pool) */
 #define SCIP_DEFAULT_SEPA_POOLFREQ           10 /**< separation frequency for the global cut pool */
@@ -469,6 +497,7 @@
 #define SCIP_DEFAULT_CONCURRENT_CHANGECHILDSEL  TRUE /**< should the concurrent solvers use different child selection rules? */
 #define SCIP_DEFAULT_CONCURRENT_COMMVARBNDS     TRUE /**< should the concurrent solvers communicate variable bounds? */
 #define SCIP_DEFAULT_CONCURRENT_PRESOLVEBEFORE  TRUE /**< should the problem be presolved before it is copied to the concurrent solvers? */
+#define SCIP_DEFAULT_CONCURRENT_SYMMETRYBEFORE  TRUE /**< should symmetry be computed before concurrent solving? */
 #define SCIP_DEFAULT_CONCURRENT_INITSEED     5131912 /**< the seed used to initialize the random seeds for the concurrent solvers */
 #define SCIP_DEFAULT_CONCURRENT_FREQINIT        10.0 /**< initial frequency of synchronization with other threads
                                                       *   (fraction of time required for solving the root LP) */
@@ -503,6 +532,26 @@
 #define SCIP_DEFAULT_VISUAL_DISPLB        FALSE /**< should lower bound information be visualized? */
 #define SCIP_DEFAULT_VISUAL_OBJEXTERN      TRUE /**< should be output the external value of the objective? */
 
+/* exact SCIP parameters */
+#define SCIP_DEFAULT_EXACT_ENABLE         FALSE /**< should the problem be solved exactly (without numerical tolerances)? */
+#define SCIP_DEFAULT_EXACT_IMPROVINGSOLS   TRUE /**< should only exact solutions be checked which improve the primal bound? */
+#define SCIP_DEFAULT_EXACT_SAFEDBMETHOD     'a' /**< method for computing safe dual bounds
+                                                 *   ('n'eumaier-shcherbina, 'p'roject-and-shift, 'e'xact LP, 'a'utomatic) */
+#define SCIP_DEFAULT_EXACT_INTERLEAVEDBSTRAT   1 /**< strategy to interleave safe dual bounding with exact LP solve (0: never,
+                                                 *   1: only close to cutoff bound, 2: only at depth lvl 2,4,8,16,...,
+                                                 *   3: close to cutoff bound OR at depth lvl 2,4,8,16,...) */
+#define SCIP_DEFAULT_EXACT_PSDUALCOLSELECTION 1 /**< strategy for dual column selection in project-and-shift to compute interior point
+                                                 *   (0: no sel, 1: active rows of inexact primal LP, 2: active rows of exact primal LP) */
+#define SCIP_DEFAULT_EXACT_LPINFO         FALSE /**< should the exact LP solver display status messages? */
+#define SCIP_DEFAULT_EXACT_ALLOWNEGSLACK   TRUE /**< should negative slack variables be used for gomory cuts in exact solving mode? */
+#define SCIP_DEFAULT_CUTMAXDENOM        131072L /**< maximal denominator in cut coefficients, leading to slightly weaker (default is 2^17)
+                                                 *   but numerically better cuts (0: disabled) */
+#define SCIP_DEFAULT_CUTAPPROXMAXBOUNDVAL 10000L /**< maximal absolute bound value for wich cut coefficient should
+                                                 *   be approximated with bounded denominator (0: no restriction) */
+
+/* certificate settings */
+static const char SCIP_DEFAULT_CERTIFICATE_FILENAME[2] = {'-', '\0'}; /**< name of the certificate file, or "-" if no output should be created */
+#define SCIP_DEFAULT_CERTIFICATE_MAXFILESIZE SCIP_MEM_NOLIMIT /**< maximum size of the certificate file in MB (stop printing when reached) */
 
 /* Reading */
 
@@ -519,6 +568,11 @@
 
 #define SCIP_DEFAULT_WRITE_ALLCONSS       FALSE /**< should all constraints be written (including the redundant constraints)? */
 #define SCIP_DEFAULT_PRINTZEROS           FALSE /**< should variables set to zero be printed? */
+#define SCIP_DEFAULT_WRITE_IMPLINTLEVEL      0  /**< should integrality constraints (i.c.) be written for implied integral
+                                                 *   variables? (0: use original i.c., 1: add i.c. to strongly implied integral
+                                                 *   vars, 2: add i.c. to all implied integral vars, -1: remove i.c. from
+                                                 *   strongly implied integral vars, -2: remove i.c. from all implied integral
+                                                 *   vars)" */
 
 
 
@@ -634,6 +688,7 @@ SCIP_DECL_PARAMCHGD(paramChgdInfinity)
    SCIP_Real infinity;
 
    infinity = SCIPparamGetReal(param);
+   SCIPrationalChgInfinity(infinity);
 
    /* Check that infinity value of LP-solver is at least as large as the one used in SCIP. This is necessary, because we
     * transfer SCIP infinity values to the ones by the LPI, but not the converse. */
@@ -710,7 +765,7 @@ SCIP_DECL_PARAMCHGD(paramChgdEnableReopt)
    if( retcode == SCIP_INVALIDCALL )
       return SCIP_PARAMETERWRONGVAL;
 
-   return SCIP_OKAY;
+   return retcode;
 }
 
 /** information method for a parameter change of usesymmetry */
@@ -731,6 +786,26 @@ SCIP_DECL_PARAMCHGD(paramChgdUsesymmetry)
 
    return SCIP_OKAY;
 }
+
+#ifdef SCIP_WITH_EXACTSOLVE
+/** information method for a parameter change of exact solving mode */
+static
+SCIP_DECL_PARAMCHGD(paramChgdExactSolve)
+{  /*lint --e{715}*/
+   SCIP_RETCODE retcode;
+
+   assert( scip != NULL );
+   assert( param != NULL );
+
+   retcode = SCIPenableExactSolving(scip, SCIPparamGetBool(param));
+
+   /* an appropriate error message is already printed in the above method */
+   if( retcode == SCIP_INVALIDCALL )
+      return SCIP_PARAMETERWRONGVAL;
+
+   return retcode;
+}
+#endif
 
 /** set parameters for reoptimization */
 SCIP_RETCODE SCIPsetSetReoptimizationParams(
@@ -839,6 +914,9 @@ void SCIPsetEnableOrDisablePluginClocks(
 
    for( i = set->nbranchrules - 1; i >= 0; --i )
       SCIPbranchruleEnableOrDisableClocks(set->branchrules[i], enabled);
+
+   for ( i = set->niisfinders - 1; i >= 0; --i )
+      SCIPiisfinderEnableOrDisableClocks(set->iisfinders[i], enabled);
 }
 
 /* method to be invoked when the parameter timing/statistictiming is changed */
@@ -870,6 +948,7 @@ SCIP_RETCODE SCIPsetCopyPlugins(
    SCIP_Bool             copyeventhdlrs,     /**< should the event handlers be copied */
    SCIP_Bool             copynodeselectors,  /**< should the node selectors be copied */
    SCIP_Bool             copybranchrules,    /**< should the branchrules be copied */
+   SCIP_Bool             copyiisfinders,     /**< should the IIS finders be copied */
    SCIP_Bool             copydisplays,       /**< should the display columns be copied */
    SCIP_Bool             copydialogs,        /**< should the dialogs be copied */
    SCIP_Bool             copytables,         /**< should the statistics tables be copied */
@@ -891,33 +970,24 @@ SCIP_RETCODE SCIPsetCopyPlugins(
    /* copy all dialog plugins */
    if( copydialogs && sourceset->dialogs != NULL )
    {
-      for( p = sourceset->ndialogs - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->ndialogs; ++p )
       {
          /* @todo: the copying process of dialog handlers is currently not checked for consistency */
          SCIP_CALL( SCIPdialogCopyInclude(sourceset->dialogs[p], targetset) );
       }
    }
 
-   /* copy all reader plugins */
-   if( copyreaders && sourceset->readers != NULL )
-   {
-      for( p = sourceset->nreaders - 1; p >= 0; --p )
-      {
-         SCIP_CALL( SCIPreaderCopyInclude(sourceset->readers[p], targetset) );
-      }
-   }
-
    /* copy all variable pricer plugins */
    if( copypricers && sourceset->pricers != NULL )
    {
-      for( p = sourceset->npricers - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->npricers; ++p )
       {
          valid = FALSE;
          SCIP_CALL( SCIPpricerCopyInclude(sourceset->pricers[p], targetset, &valid) );
          *allvalid = *allvalid && valid;
          if( SCIPpricerIsActive(sourceset->pricers[p]) )
          {
-            SCIP_CALL( SCIPactivatePricer(targetset->scip, targetset->pricers[p]) );
+            SCIP_CALL( SCIPpricerActivate(targetset->pricers[p], targetset) );
          }
       }
    }
@@ -948,10 +1018,19 @@ SCIP_RETCODE SCIPsetCopyPlugins(
       }
    }
 
+   /* copy all reader plugins */
+   if( copyreaders && sourceset->readers != NULL )
+   {
+      for( p = 0; p < sourceset->nreaders; ++p )
+      {
+         SCIP_CALL( SCIPreaderCopyInclude(sourceset->readers[p], targetset) );
+      }
+   }
+
    /* copy all conflict handler plugins */
    if( copyconflicthdlrs && sourceset->conflicthdlrs != NULL )
    {
-      for( p = sourceset->nconflicthdlrs - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->nconflicthdlrs; ++p )
       {
          SCIP_CALL( SCIPconflicthdlrCopyInclude(sourceset->conflicthdlrs[p], targetset) );
       }
@@ -960,71 +1039,16 @@ SCIP_RETCODE SCIPsetCopyPlugins(
    /* copy all presolver plugins */
    if( copypresolvers && sourceset->presols != NULL )
    {
-      for( p = sourceset->npresols - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->npresols; ++p )
       {
          SCIP_CALL( SCIPpresolCopyInclude(sourceset->presols[p], targetset) );
-      }
-   }
-
-   /* copy all relaxator plugins */
-   if( copyrelaxators && sourceset->relaxs != NULL )
-   {
-      for( p = sourceset->nrelaxs - 1; p >= 0; --p )
-      {
-         SCIP_CALL( SCIPrelaxCopyInclude(sourceset->relaxs[p], targetset) );
-      }
-   }
-
-   /* copy all separator plugins */
-   if( copyseparators && sourceset->sepas != NULL )
-   {
-      for( p = sourceset->nsepas - 1; p >= 0; --p )
-      {
-         SCIP_CALL( SCIPsepaCopyInclude(sourceset->sepas[p], targetset) );
-      }
-   }
-
-   /* copy all cut selector plugins */
-   if( copycutselectors && sourceset->cutsels != NULL )
-   {
-      for( p = sourceset->ncutsels - 1; p >= 0; --p )
-      {
-         SCIP_CALL( SCIPcutselCopyInclude(sourceset->cutsels[p], targetset) );
-      }
-   }
-
-   /* copy all propagators plugins */
-   if( copypropagators && sourceset->props != NULL )
-   {
-      for( p = sourceset->nprops - 1; p >= 0; --p )
-      {
-         SCIP_CALL( SCIPpropCopyInclude(sourceset->props[p], targetset) );
-      }
-   }
-
-   /* copy all primal heuristics plugins */
-   if( copyheuristics && sourceset->heurs != NULL )
-   {
-      for( p = sourceset->nheurs - 1; p >= 0; --p )
-      {
-         SCIP_CALL( SCIPheurCopyInclude(sourceset->heurs[p], targetset) );
-      }
-   }
-
-   /* copy all event handler plugins */
-   if( copyeventhdlrs && sourceset->eventhdlrs != NULL )
-   {
-      for( p = sourceset->neventhdlrs - 1; p >= 0; --p )
-      {
-         /* @todo: the copying process of event handlers is currently not checked for consistency */
-         SCIP_CALL( SCIPeventhdlrCopyInclude(sourceset->eventhdlrs[p], targetset) );
       }
    }
 
    /* copy all node selector plugins */
    if( copynodeselectors && sourceset->nodesels != NULL )
    {
-      for( p = sourceset->nnodesels - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->nnodesels; ++p )
       {
          SCIP_CALL( SCIPnodeselCopyInclude(sourceset->nodesels[p], targetset) );
       }
@@ -1033,34 +1057,80 @@ SCIP_RETCODE SCIPsetCopyPlugins(
    /* copy all branchrule plugins */
    if( copybranchrules && sourceset->branchrules != NULL )
    {
-      for( p = sourceset->nbranchrules - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->nbranchrules; ++p )
       {
          SCIP_CALL( SCIPbranchruleCopyInclude(sourceset->branchrules[p], targetset) );
       }
    }
 
-   /* copy all display plugins */
-   if( copydisplays && sourceset->disps != NULL )
+   /* copy all iis finder plugins */
+   if( copyiisfinders && sourceset->iisfinders != NULL )
    {
-      for( p = sourceset->ndisps - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->niisfinders; ++p )
       {
-         SCIP_CALL( SCIPdispCopyInclude(sourceset->disps[p], targetset) );
+         SCIP_CALL( SCIPiisfinderCopyInclude(sourceset->iisfinders[p], targetset) );
       }
    }
 
-   /* copy all table plugins */
-   if( copytables && sourceset->tables != NULL )
+   /* copy all event handler plugins */
+   if( copyeventhdlrs && sourceset->eventhdlrs != NULL )
    {
-      for( p = sourceset->ntables - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->neventhdlrs; ++p )
       {
-         SCIP_CALL( SCIPtableCopyInclude(sourceset->tables[p], targetset) );
+         /* @todo: the copying process of event handlers is currently not checked for consistency */
+         SCIP_CALL( SCIPeventhdlrCopyInclude(sourceset->eventhdlrs[p], targetset) );
+      }
+   }
+
+   /* copy all relaxator plugins */
+   if( copyrelaxators && sourceset->relaxs != NULL )
+   {
+      for( p = 0; p < sourceset->nrelaxs; ++p )
+      {
+         SCIP_CALL( SCIPrelaxCopyInclude(sourceset->relaxs[p], targetset) );
+      }
+   }
+
+   /* copy all primal heuristics plugins */
+   if( copyheuristics && sourceset->heurs != NULL )
+   {
+      for( p = 0; p < sourceset->nheurs; ++p )
+      {
+         SCIP_CALL( SCIPheurCopyInclude(sourceset->heurs[p], targetset) );
+      }
+   }
+
+   /* copy all propagators plugins */
+   if( copypropagators && sourceset->props != NULL )
+   {
+      for( p = 0; p < sourceset->nprops; ++p )
+      {
+         SCIP_CALL( SCIPpropCopyInclude(sourceset->props[p], targetset) );
+      }
+   }
+
+   /* copy all separator plugins */
+   if( copyseparators && sourceset->sepas != NULL )
+   {
+      for( p = 0; p < sourceset->nsepas; ++p )
+      {
+         SCIP_CALL( SCIPsepaCopyInclude(sourceset->sepas[p], targetset) );
+      }
+   }
+
+   /* copy all cut selector plugins */
+   if( copycutselectors && sourceset->cutsels != NULL )
+   {
+      for( p = 0; p < sourceset->ncutsels; ++p )
+      {
+         SCIP_CALL( SCIPcutselCopyInclude(sourceset->cutsels[p], targetset) );
       }
    }
 
    /* copy all expression handlers */
    if( copyexprhdlrs && sourceset->exprhdlrs != NULL )
    {
-      for( p = sourceset->nexprhdlrs - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->nexprhdlrs; ++p )
       {
          SCIP_CALL( SCIPexprhdlrCopyInclude(sourceset->exprhdlrs[p], targetset) );
       }
@@ -1069,9 +1139,27 @@ SCIP_RETCODE SCIPsetCopyPlugins(
    /* copy all NLP interfaces */
    if( copynlpis && sourceset->nlpis != NULL )
    {
-      for( p = sourceset->nnlpis - 1; p >= 0; --p )
+      for( p = 0; p < sourceset->nnlpis; ++p )
       {
          SCIP_CALL( SCIPnlpiCopyInclude(sourceset->nlpis[p], targetset) );
+      }
+   }
+
+   /* copy all display plugins */
+   if( copydisplays && sourceset->disps != NULL )
+   {
+      for( p = 0; p < sourceset->ndisps; ++p )
+      {
+         SCIP_CALL( SCIPdispCopyInclude(sourceset->disps[p], targetset) );
+      }
+   }
+
+   /* copy all table plugins */
+   if( copytables && sourceset->tables != NULL )
+   {
+      for( p = 0; p < sourceset->ntables; ++p )
+      {
+         SCIP_CALL( SCIPtableCopyInclude(sourceset->tables[p], targetset) );
       }
    }
 
@@ -1201,6 +1289,10 @@ SCIP_RETCODE SCIPsetCreate(
    (*set)->branchrulessize = 0;
    (*set)->branchrulessorted = FALSE;
    (*set)->branchrulesnamesorted = FALSE;
+   (*set)->iisfinders = NULL;
+   (*set)->niisfinders = 0;
+   (*set)->iisfinderssize = 0;
+   (*set)->iisfinderssorted = FALSE;
    (*set)->banditvtables = NULL;
    (*set)->banditvtablessize = 0;
    (*set)->nbanditvtables = 0;
@@ -1235,6 +1327,7 @@ SCIP_RETCODE SCIPsetCreate(
    (*set)->extcodessize = 0;
    (*set)->visual_vbcfilename = NULL;
    (*set)->visual_bakfilename = NULL;
+   (*set)->certificate_filename = NULL;
    (*set)->nlp_solver = NULL;
    (*set)->nlp_disable = FALSE;
    (*set)->num_relaxfeastol = SCIP_INVALID;
@@ -1290,6 +1383,11 @@ SCIP_RETCODE SCIPsetCreate(
          &(*set)->branch_divingpscost, FALSE, SCIP_DEFAULT_BRANCH_DIVINGPSCOST,
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "branching/collectancpscost",
+         "should ancestral pseudo costs be updated?",
+         &(*set)->branch_collectancpscost, FALSE, SCIP_DEFAULT_BRANCH_COLLECTANCPSCOST,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
          "branching/forceallchildren",
          "should all strong branching children be regarded even if one is detected to be infeasible? (only with propagation)",
          &(*set)->branch_forceall, TRUE, SCIP_DEFAULT_BRANCH_FORCEALL,
@@ -1343,6 +1441,11 @@ SCIP_RETCODE SCIPsetCreate(
          "should propagation conflict analysis be used?",
          &(*set)->conf_useprop, FALSE, SCIP_DEFAULT_CONF_USEPROP,
          NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "conflict/usegenres",
+         "should generalized resolution conflict analysis be used?",
+         &(*set)->conf_usegenres, FALSE, SCIP_DEFAULT_CONF_USEGENRES,
+         NULL, NULL) );
    SCIP_CALL( SCIPsetAddCharParam(*set, messagehdlr, blkmem,
          "conflict/useinflp",
          "should infeasible LP conflict analysis be used? ('o'ff, 'c'onflict graph, 'd'ual ray, 'b'oth conflict graph and dual ray)",
@@ -1352,6 +1455,16 @@ SCIP_RETCODE SCIPsetCreate(
          "conflict/useboundlp",
          "should bound exceeding LP conflict analysis be used? ('o'ff, 'c'onflict graph, 'd'ual ray, 'b'oth conflict graph and dual ray)",
          &(*set)->conf_useboundlp, FALSE, SCIP_DEFAULT_CONF_USEBOUNDLP, "ocdb",
+         NULL, NULL) );
+      SCIP_CALL( SCIPsetAddCharParam(*set, messagehdlr, blkmem,
+         "conflict/reduction",
+         "which tightening reduction should be used? ('o'ff, 'm'ir)",
+         &(*set)->conf_reduction, FALSE, SCIP_DEFAULT_CONF_REDUCTION, "om",
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "conflict/mbreduction",
+         "should apply the mixed binary reduction?",
+         &(*set)->conf_mbreduction, TRUE, SCIP_DEFAULT_CONF_MBREDUCTION,
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
          "conflict/usesb",
@@ -1366,7 +1479,12 @@ SCIP_RETCODE SCIPsetCreate(
    SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
          "conflict/maxvarsfac",
          "maximal fraction of variables involved in a conflict constraint",
-         &(*set)->conf_maxvarsfac, TRUE, SCIP_DEFAULT_CONF_MAXVARSFAC, 0.0, SCIP_REAL_MAX,
+         &(*set)->conf_maxvarsfac, TRUE, SCIP_DEFAULT_CONF_MAXVARSFAC, 0.0, 1.0,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+         "conflict/maxvarsfracres",
+         "maximal fraction of variables involved in a resolution conflict constraint",
+         &(*set)->conf_maxvarsfracres, TRUE, SCIP_DEFAULT_CONF_MAXVARSFRACRES, 0.0, 1.0,
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
          "conflict/minmaxvars",
@@ -1387,6 +1505,11 @@ SCIP_RETCODE SCIPsetCreate(
          "conflict/fuiplevels",
          "number of depth levels up to which first UIP's are used in conflict analysis (-1: use All-FirstUIP rule)",
          &(*set)->conf_fuiplevels, TRUE, SCIP_DEFAULT_CONF_FUIPLEVELS, -1, INT_MAX,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
+         "conflict/resfuiplevels",
+         "number of depth levels up to which first UIP's are used in conflict analysis (-1: use All-FirstUIP rule)",
+         &(*set)->conf_resfuiplevels, TRUE, SCIP_DEFAULT_CONF_RESFUIPLEVELS, -1, INT_MAX,
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
          "conflict/interconss",
@@ -1453,7 +1576,12 @@ SCIP_RETCODE SCIPsetCreate(
          "should the conflict's relaxations be subject to LP aging and cleanup?",
          &(*set)->conf_removable, TRUE, SCIP_DEFAULT_CONF_REMOVEABLE,
          NULL, NULL) );
-   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "conflict/fixandcontinue",
+         "should we fix unresolvable bound changes and continue?",
+         &(*set)->conf_fixandcontinue, TRUE, SCIP_DEFAULT_CONF_FIXANDCONTINUE,
+         NULL, NULL) );
+  SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
          "conflict/graph/depthscorefac",
          "score factor for depth level in bound relaxation heuristic",
          &(*set)->conf_depthscorefac, TRUE, SCIP_DEFAULT_CONF_DEPTHSCOREFAC, SCIP_REAL_MIN, SCIP_REAL_MAX,
@@ -1529,6 +1657,11 @@ SCIP_RETCODE SCIPsetCreate(
          "conflict/weightvaliddepth",
          "weight of the valid depth of a conflict used in score calculation",
          &(*set)->conf_weightvaliddepth, TRUE, SCIP_DEFAULT_CONF_WEIGHTVALIDDEPTH, 0.0, 1.0, NULL, NULL) );
+   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+         "conflict/maxcoefquot",
+         " largest allowed quotient of max, min coefficient in a conflict constraint generated by generalized resolution",
+         &(*set)->conf_maxcoefquot, FALSE, SCIP_DEFAULT_CONF_MAXCOEFQUOT, 1.0, SCIP_REAL_MAX,
+         NULL, NULL) );
    SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
          "conflict/sepaaltproofs",
          "apply cut generating functions to construct alternative proofs",
@@ -1614,6 +1747,43 @@ SCIP_RETCODE SCIPsetCreate(
          &(*set)->history_allowtransfer, FALSE, SCIP_DEFAULT_HISTORY_ALLOWTRANSFER,
          NULL, NULL) );
 
+   /* IIS parameter */
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "iis/irreducible",
+         "should the resultant infeasible set be irreducible, i.e., an IIS not an IS",
+         &(*set)->iisfinder_irreducible, FALSE, SCIP_DEFAULT_IISFINDER_IRREDUCIBLE,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "iis/removebounds",
+         "should bounds of the problem be considered for removal",
+         &(*set)->iisfinder_removebounds, FALSE, SCIP_DEFAULT_IISFINDER_REMOVEBOUNDS,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "iis/silent",
+         "should the IIS finders be run silently and output suppressed",
+         &(*set)->iisfinder_silent, FALSE, SCIP_DEFAULT_IISFINDER_SILENT,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "iis/stopafterone",
+         "should the IIS search stop after a single IIS finder is run (excluding post processing)",
+         &(*set)->iisfinder_stopafterone, TRUE, SCIP_DEFAULT_IISFINDER_STOPAFTERONE,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "iis/removeunusedvars",
+         "should vars that do not feature in any constraints be removed at the end of the IIS process",
+         &(*set)->iisfinder_removeunusedvars, TRUE, SCIP_DEFAULT_IISFINDER_REMOVEUNUSEDVARS,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+         "iis/time",
+         "maximal time in seconds for all IIS finders to run",
+         &(*set)->iisfinder_time, FALSE, SCIP_DEFAULT_IISFINDER_TIMELIM, 0.0, SCIP_DEFAULT_IISFINDER_TIMELIM,
+         SCIPparamChgdLimit, NULL) );
+   SCIP_CALL( SCIPsetAddLongintParam(*set, messagehdlr, blkmem,
+         "iis/nodes",
+         "maximal number of nodes to process for all IIS finders (-1: no limit)",
+         &(*set)->iisfinder_nodes, FALSE, SCIP_DEFAULT_IISFINDER_NODELIM, -1LL, SCIP_LONGINT_MAX,
+         SCIPparamChgdLimit, NULL) );
+
    /* limit parameters */
    SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
          "limits/time",
@@ -1650,9 +1820,19 @@ SCIP_RETCODE SCIPsetCreate(
          "solving stops, if the absolute gap = |primalbound - dualbound| is below the given value",
          &(*set)->limit_absgap, FALSE, SCIP_DEFAULT_LIMIT_ABSGAP, 0.0, SCIP_REAL_MAX,
          SCIPparamChgdLimit, NULL) );
+   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+         "limits/primal",
+         "solving stops, if primal bound is at least as good as given value",
+         &(*set)->limit_primal, FALSE, SCIP_DEFAULT_LIMIT_PRIMAL, SCIP_REAL_MIN, SCIP_REAL_MAX,
+         SCIPparamChgdLimit, NULL) );
+   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+         "limits/dual",
+         "solving stops, if dual bound is at least as good as given value",
+         &(*set)->limit_dual, FALSE, SCIP_DEFAULT_LIMIT_DUAL, SCIP_REAL_MIN, SCIP_REAL_MAX,
+         SCIPparamChgdLimit, NULL) );
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
          "limits/solutions",
-         "solving stops, if the given number of solutions were found (-1: no limit)",
+         "solving stops, if the given number of solutions were found; this limit is first checked in presolving (-1: no limit)",
          &(*set)->limit_solutions, FALSE, SCIP_DEFAULT_LIMIT_SOLUTIONS, -1, INT_MAX,
          SCIPparamChgdLimit, NULL) );
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
@@ -1675,7 +1855,6 @@ SCIP_RETCODE SCIPsetCreate(
          "solving stops, if the given number of restarts was triggered (-1: no limit)",
          &(*set)->limit_restarts, FALSE, SCIP_DEFAULT_LIMIT_RESTARTS, -1, INT_MAX,
          SCIPparamChgdLimit, NULL) );
-
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
          "limits/autorestartnodes",
          "if solve exceeds this number of nodes for the first time, an automatic restart is triggered (-1: no automatic restart)",
@@ -1702,6 +1881,11 @@ SCIP_RETCODE SCIPsetCreate(
          "lp/solvedepth",
          "maximal depth for solving LP at the nodes (-1: no depth limit)",
          &(*set)->lp_solvedepth, FALSE, SCIP_DEFAULT_LP_SOLVEDEPTH, -1, SCIP_MAXTREEDEPTH,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
+         "lp/minsolvedepth",
+         "minimal depth for solving LP at the nodes",
+         &(*set)->lp_minsolvedepth, FALSE, SCIP_DEFAULT_LP_MINSOLVEDEPTH, 0, SCIP_MAXTREEDEPTH,
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddCharParam(*set, messagehdlr, blkmem,
          "lp/initalgorithm",
@@ -1946,22 +2130,11 @@ SCIP_RETCODE SCIPsetCreate(
          "should smaller hashtables be used? yields better performance for small problems with about 100 variables",
          &(*set)->misc_usesmalltables, FALSE, SCIP_DEFAULT_MISC_USESMALLTABLES,
          NULL, NULL) );
-#if 0 /**@todo activate exactsolve parameter and finish implementation of solving MIPs exactly */
-   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
-         "misc/exactsolve",
-         "should the problem be solved exactly (with proven dual bounds)?",
-         &(*set)->misc_exactsolve, FALSE, SCIP_DEFAULT_MISC_EXACTSOLVE,
-         NULL, NULL) );
-#else
-   (*set)->misc_exactsolve = SCIP_DEFAULT_MISC_EXACTSOLVE;
-#endif
-
    SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
          "misc/resetstat",
          "should the statistics be reset if the transformed problem is freed (in case of a Benders' decomposition this parameter should be set to FALSE)",
          &(*set)->misc_resetstat, FALSE, SCIP_DEFAULT_MISC_RESETSTAT,
          NULL, NULL) );
-
    SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
          "misc/improvingsols",
          "should only solutions be checked which improve the primal bound",
@@ -2044,10 +2217,16 @@ SCIP_RETCODE SCIPsetCreate(
 
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
          "misc/usesymmetry",
-         "bitset describing used symmetry handling technique (0: off; 1: polyhedral (orbitopes and/or symresacks);" \
-         " 2: orbital fixing; 3: orbitopes and orbital fixing; 4: Schreier Sims cuts; 5: Schreier Sims cuts and " \
-         "orbitopes); 6: Schreier Sims cuts and orbital fixing; 7: Schreier Sims cuts, orbitopes, and orbital " \
-         "fixing, see type_symmetry.h.",
+         "bitset describing used symmetry handling technique: " \
+         "(0: off; " \
+         "1: constraint-based (orbitopes, symresacks); lexicographic and orbitopal reduction) if dynamic; " \
+         "2: orbital reduction; " \
+         "3: orbitopes and symresacks, and lexicographic/orbital reduction; " \
+         "4: Schreier Sims cuts; " \
+         "5: Schreier Sims cuts, orbitopes, symresacks, and/or lexicographic reduction; " \
+         "6: Schreier Sims cuts, orbital reduction; " \
+         "7: Schreier Sims cuts, orbitopes, symresacks, and/or lexicographic/orbital reduction;) " \
+         "See type_symmetry.h.",
          &(*set)->misc_usesymmetry, FALSE, SCIP_DEFAULT_MISC_USESYMMETRY, 0, 7,
          paramChgdUsesymmetry, NULL) );
 
@@ -2056,6 +2235,12 @@ SCIP_RETCODE SCIPsetCreate(
          "randomization/randomseedshift",
          "global shift of all random seeds in the plugins and the LP random seed",
          &(*set)->random_randomseedshift, FALSE, SCIP_DEFAULT_RANDOM_RANDSEEDSHIFT, 0, INT_MAX,
+         NULL, NULL) );
+
+   SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
+         "randomization/randomseedshiftmultiplier",
+         "multiplier for global shift of all random seeds in the plugins and the LP random seed; this multiplier will be changed with every SCIP major release",
+         &(*set)->random_randomseedshiftmultiplier, FALSE, SCIP_DEFAULT_RANDOM_RANDSEEDSHIFTMULT, 0, INT_MAX,
          NULL, NULL) );
 
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
@@ -2384,8 +2569,8 @@ SCIP_RETCODE SCIPsetCreate(
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
          "reoptimization/saveconsprop",
-         "save constraint propagations",
-         &(*set)->reopt_saveconsprop, TRUE, SCIP_DEFAULT_REOPT_SAVECONSPROP,
+         "save constraint and propagator propagations",
+         &(*set)->reopt_saveprop, TRUE, SCIP_DEFAULT_REOPT_SAVEPROP,
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
          "reoptimization/usesplitcons", "use constraints to reconstruct the subtree pruned be dual reduction when reactivating the node",
@@ -2442,6 +2627,17 @@ SCIP_RETCODE SCIPsetCreate(
            "minimum cut activity quotient to convert cuts into constraints during a restart (0.0: all cuts are converted)",
            &(*set)->sepa_minactivityquot, FALSE, SCIP_DEFAULT_SEPA_MINACTIVITYQUOT, 0.0, 1.0,
            NULL, NULL) );
+   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+            "separating/maxcutsgenfactor",
+            "factor w.r.t. maxcuts for maximal number of cuts generated per separation round (-1.0: no limit, >= 0.0: valid finite limit)",
+            &(*set)->sepa_maxcutsgenfactor, FALSE, SCIP_DEFAULT_SEPA_MAXCUTSGENFACTOR, -1.0, SCIP_REAL_MAX,
+            NULL, NULL) );
+   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+         "separating/maxcutsrootgenfactor",
+         "factor w.r.t. maxcutsroot for maximal number of generated cuts per separation round at the root node "
+         "(-1.0: no limit, >= 0.0: valid finite limit)",
+         &(*set)->sepa_maxcutsrootgenfactor, FALSE, SCIP_DEFAULT_SEPA_MAXCUTSROOTGENFACTOR, -1.0, SCIP_REAL_MAX,
+         NULL, NULL) );
    SCIP_CALL( SCIPsetAddCharParam(*set, messagehdlr, blkmem,
          "separating/orthofunc",
          "function used for calc. scalar prod. in orthogonality test ('e'uclidean, 'd'iscrete)",
@@ -2509,7 +2705,7 @@ SCIP_RETCODE SCIPsetCreate(
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
          "separating/maxcutsroot",
-         "maximal number of separated cuts at the root node (0: disable root node separation)",
+         "maximal number of separated cuts per separation round at the root node (0: disable root node separation)",
          &(*set)->sepa_maxcutsroot, FALSE, SCIP_DEFAULT_SEPA_MAXCUTSROOT, 0, INT_MAX,
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
@@ -2560,6 +2756,11 @@ SCIP_RETCODE SCIPsetCreate(
          "concurrent/presolvebefore",
          "should the problem be presolved before it is copied to the concurrent solvers?",
          &(*set)->concurrent_presolvebefore, FALSE, SCIP_DEFAULT_CONCURRENT_PRESOLVEBEFORE,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "concurrent/symmetrybefore",
+         "should symmetry be computed before concurrent solving?",
+         &(*set)->concurrent_symmetrybefore, FALSE, SCIP_DEFAULT_CONCURRENT_SYMMETRYBEFORE,
          NULL, NULL) );
    SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
          "concurrent/initseed",
@@ -2677,6 +2878,79 @@ SCIP_RETCODE SCIPsetCreate(
          &(*set)->visual_objextern, FALSE, SCIP_DEFAULT_VISUAL_OBJEXTERN,
          NULL, NULL) );
 
+#ifdef SCIP_WITH_EXACTSOLVE
+   /* exact SCIP parameters */
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "exact/enable",
+         "should the problem be solved exactly (without numerical tolerances)?",
+         &(*set)->exact_enable, FALSE, SCIP_DEFAULT_EXACT_ENABLE,
+         paramChgdExactSolve, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "exact/improvingsols",
+         "should only exact solutions be checked which improve the primal bound?",
+         &(*set)->exact_improvingsols, TRUE, SCIP_DEFAULT_EXACT_IMPROVINGSOLS,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddCharParam(*set, messagehdlr, blkmem,
+         "exact/safedbmethod",
+         "method for computing safe dual bounds ('n'eumaier-shcherbina, 'p'roject-and-shift, 'e'xact LP, 'a'utomatic)",
+         &(*set)->exact_safedbmethod, FALSE, SCIP_DEFAULT_EXACT_SAFEDBMETHOD, "npea",
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
+         "exact/psdualcolselection",
+         "strategy for dual column selection in project-and-shift to compute interior point (0: no sel, 1: active rows of inexact primal LP, 2: active rows of exact primal LP)",
+         &(*set)->exact_psdualcolselection, TRUE, SCIP_DEFAULT_EXACT_PSDUALCOLSELECTION, 0, 2, NULL, NULL) );
+   SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
+         "exact/interleavedbstrat",
+         "strategy to interleave safe dual bounding with exact LP solve (0: never, 1: only close to cutoff bound, 2: only at depth lvl 2,4,8,16,..., 3: close to cutoff bound OR at depth lvl 2,4,8,16,...)",
+         &(*set)->exact_interleavedbstrat, FALSE, SCIP_DEFAULT_EXACT_INTERLEAVEDBSTRAT, 0, 3, NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "exact/lpinfo",
+         "should the exact LP solver display status messages?",
+         &(*set)->exact_lpinfo, FALSE, SCIP_DEFAULT_EXACT_LPINFO,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
+         "exact/allownegslack",
+         "should negative slack variables be used for gomory cuts in exact solving mode?",
+         &(*set)->exact_allownegslack, FALSE, SCIP_DEFAULT_EXACT_ALLOWNEGSLACK,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddLongintParam(*set, messagehdlr, blkmem,
+         "exact/cutmaxdenom",
+         "maximal denominator in cut coefficients, leading to slightly weaker but numerically better cuts (0: disabled)",
+         &(*set)->exact_cutmaxdenom, FALSE, SCIP_DEFAULT_CUTMAXDENOM, 0L, SCIP_LONGINT_MAX, NULL, NULL) );
+   SCIP_CALL( SCIPsetAddLongintParam(*set, messagehdlr, blkmem,
+         "exact/cutapproxmaxboundval",
+         "maximal absolute bound value for wich cut coefficient should be approximated with bounded denominator (0: no restriction)",
+         &(*set)->exact_cutapproxmaxboundval, FALSE, SCIP_DEFAULT_CUTAPPROXMAXBOUNDVAL, 0L, SCIP_LONGINT_MAX, NULL, NULL) );
+
+   /* certificate settings */
+   SCIP_CALL( SCIPsetAddStringParam(*set, messagehdlr, blkmem,
+         "certificate/filename",
+         "name of the certificate file, or \"-\" if no output should be created",
+         &(*set)->certificate_filename, FALSE, SCIP_DEFAULT_CERTIFICATE_FILENAME,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddRealParam(*set, messagehdlr, blkmem,
+         "certificate/maxfilesize",
+         "maximum size of the certificate file in MB (stop printing when reached)",
+         &(*set)->certificate_maxfilesize, FALSE, (SCIP_Real)SCIP_DEFAULT_CERTIFICATE_MAXFILESIZE, 0.0, (SCIP_Real)SCIP_MEM_NOLIMIT,
+         NULL, NULL) );
+#else
+   /* if SCIP is built without support for exact solving, we initialize the values of the exact parameters, but do not
+    * display the parameters to the SCIP user
+    */
+   (*set)->exact_enable = SCIP_DEFAULT_EXACT_ENABLE;
+   assert((*set)->exact_enable == FALSE);
+   (*set)->exact_improvingsols = SCIP_DEFAULT_EXACT_IMPROVINGSOLS;
+   (*set)->exact_safedbmethod = SCIP_DEFAULT_EXACT_SAFEDBMETHOD;
+   (*set)->exact_psdualcolselection = SCIP_DEFAULT_EXACT_PSDUALCOLSELECTION;
+   (*set)->exact_interleavedbstrat = SCIP_DEFAULT_EXACT_INTERLEAVEDBSTRAT;
+   (*set)->exact_lpinfo = SCIP_DEFAULT_EXACT_LPINFO;
+   (*set)->exact_allownegslack = SCIP_DEFAULT_EXACT_ALLOWNEGSLACK;
+   (*set)->exact_cutmaxdenom = SCIP_DEFAULT_CUTMAXDENOM;
+   (*set)->exact_cutapproxmaxboundval = SCIP_DEFAULT_CUTAPPROXMAXBOUNDVAL;
+   (*set)->certificate_filename = (char*)SCIP_DEFAULT_CERTIFICATE_FILENAME;
+   (*set)->certificate_maxfilesize = (SCIP_Real)SCIP_DEFAULT_CERTIFICATE_MAXFILESIZE;
+#endif
+
    /* Reading parameters */
    SCIP_CALL( SCIPsetAddBoolParam(*set, messagehdlr, blkmem,
          "reading/initialconss",
@@ -2714,6 +2988,13 @@ SCIP_RETCODE SCIPsetCreate(
          "write/genericnamesoffset",
          "when writing a generic problem the index for the first variable should start with?",
          &(*set)->write_genoffset, FALSE, SCIP_DEFAULT_WRITE_GENNAMES_OFFSET, 0, INT_MAX/2,
+         NULL, NULL) );
+   SCIP_CALL( SCIPsetAddIntParam(*set, messagehdlr, blkmem,
+         "write/implintlevel",
+         "should integrality constraints (i.c.) be written for implied integral variables? (0: use original i.c., "
+         "1: add i.c. to strongly implied integral vars, 2: add i.c. to all implied integral vars, "
+         "-1: remove i.c. from strongly implied integral vars, -2: remove i.c. from all implied integral vars)",
+         &(*set)->write_implintlevel, FALSE, SCIP_DEFAULT_WRITE_IMPLINTLEVEL, -2, 2,
          NULL, NULL) );
 
    return SCIP_OKAY;
@@ -2843,6 +3124,13 @@ SCIP_RETCODE SCIPsetFree(
       SCIP_CALL( SCIPbranchruleFree(&(*set)->branchrules[i], *set) );
    }
    BMSfreeMemoryArrayNull(&(*set)->branchrules);
+
+   /* free IIS */
+   for( i = 0; i < (*set)->niisfinders; ++i)
+   {
+      SCIP_CALL( SCIPiisfinderFree(&(*set)->iisfinders[i], *set, blkmem) );
+   }
+   BMSfreeMemoryArrayNull(&(*set)->iisfinders);
 
    /* free statistics tables */
    for( i = 0; i < (*set)->ntables; ++i )
@@ -3414,7 +3702,7 @@ SCIP_RETCODE SCIPsetChgStringParam(
    assert(set != NULL);
    assert(param != NULL);
 
-   retcode = SCIPparamSetString(param, set, messagehdlr, value, TRUE);
+   retcode = SCIPparamSetString(param, set, messagehdlr, value, FALSE, TRUE);
 
    if( retcode != SCIP_PARAMETERWRONGVAL )
    {
@@ -3435,6 +3723,21 @@ SCIP_RETCODE SCIPsetSetStringParam(
    assert(set != NULL);
 
    SCIP_CALL( SCIPparamsetSetString(set->paramset, set, messagehdlr, name, value) );
+
+   return SCIP_OKAY;
+}
+
+/** changes the value of an existing parameter */
+SCIP_RETCODE SCIPsetSetParam(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
+   const char*           name,               /**< name of the parameter */
+   const char*           value               /**< new value of the parameter as string */
+   )
+{
+   assert(set != NULL);
+
+   SCIP_CALL( SCIPparamsetSet(set->paramset, set, messagehdlr, name, value, FALSE) );
 
    return SCIP_OKAY;
 }
@@ -3488,6 +3791,20 @@ SCIP_RETCODE SCIPsetResetParams(
    )
 {
    SCIP_CALL( SCIPparamsetSetToDefaults(set->paramset, set, messagehdlr) );
+
+   return SCIP_OKAY;
+}
+
+/** checks whether the value pointers attached to each parameter are unique
+ *
+ *  When creating a parameter a value pointer can be attached. This function checks whether these pointers are
+ *  unique. Duplicate pointers indicate an error.
+ */
+SCIP_RETCODE SCIPsetCheckParamValuePtrUnique(
+   SCIP_SET*             set                 /**< global SCIP settings */
+   )
+{
+   SCIP_CALL( SCIPparamsetCheckValuePtrUnique(set->paramset, set) );
 
    return SCIP_OKAY;
 }
@@ -4882,6 +5199,63 @@ void SCIPsetSortBranchrulesName(
    }
 }
 
+/** inserts IIS finders in IIS finders list */
+SCIP_RETCODE SCIPsetIncludeIISfinder(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_IISFINDER*       iisfinder           /**< IIS finder */
+   )
+{
+   assert(set != NULL);
+   assert(iisfinder != NULL);
+
+   if( set->niisfinders >= set->iisfinderssize )
+   {
+      set->iisfinderssize = SCIPsetCalcMemGrowSize(set, set->niisfinders + 1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->iisfinders, set->iisfinderssize) );
+   }
+   assert(set->niisfinders < set->iisfinderssize);
+
+   set->iisfinders[set->niisfinders] = iisfinder;
+   set->niisfinders++;
+   set->iisfinderssorted = FALSE;
+
+   return SCIP_OKAY;
+}
+
+/** returns the IIS finders of the given name, or NULL if not existing */
+SCIP_IISFINDER* SCIPsetFindIISfinder(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   const char*           name                /**< name of IIS finder */
+   )
+{
+   int i;
+
+   assert(set != NULL);
+   assert(name != NULL);
+
+   for( i = 0; i < set->niisfinders; ++i )
+   {
+      if( strcmp(SCIPiisfinderGetName(set->iisfinders[i]), name) == 0 )
+         return set->iisfinders[i];
+   }
+
+   return NULL;
+}
+
+/** sorts IIS finders by priorities */
+void SCIPsetSortIISfinders(
+   SCIP_SET*             set                 /**< global SCIP settings */
+   )
+{
+   assert(set != NULL);
+
+   if( !set->iisfinderssorted )
+   {
+      SCIPsortPtr((void**)set->iisfinders, SCIPiisfinderComp, set->niisfinders);
+      set->iisfinderssorted = TRUE;
+   }
+}
+
 /** inserts display column in display column list */
 SCIP_RETCODE SCIPsetIncludeDisp(
    SCIP_SET*             set,                /**< global SCIP settings */
@@ -5850,6 +6224,20 @@ int SCIPsetGetPriceMaxvars(
       return set->price_maxvars;
 }
 
+/** returns factor for the maximal number of cuts that can be generated per round */
+SCIP_Real SCIPsetGetSepaMaxcutsGenFactor(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_Bool             root                /**< are we at the root node? */
+   )
+{
+   assert(set != NULL);
+
+   if( root )
+      return set->sepa_maxcutsrootgenfactor;
+   else
+      return set->sepa_maxcutsgenfactor;
+}
+
 /** returns the maximal number of cuts separated per round */
 int SCIPsetGetSepaMaxcuts(
    SCIP_SET*             set,                /**< global SCIP settings */
@@ -6132,7 +6520,7 @@ SCIP_Real SCIPsetRecompfac(
    return set->num_recompfac;
 }
 
-/** checks, if value is (positive) infinite */
+/** checks if value is (positive) infinite */
 SCIP_Bool SCIPsetIsInfinity(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to be compared against infinity */
@@ -6143,7 +6531,7 @@ SCIP_Bool SCIPsetIsInfinity(
    return (val >= set->num_infinity);
 }
 
-/** checks, if value is huge and should be handled separately (e.g., in activity computation) */
+/** checks if value is huge and should be handled separately (e.g., in activity computation) */
 SCIP_Bool SCIPsetIsHugeValue(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to be checked whether it is huge */
@@ -6154,7 +6542,7 @@ SCIP_Bool SCIPsetIsHugeValue(
    return (val >= set->num_hugeval);
 }
 
-/** checks, if values are in range of epsilon */
+/** checks if values are in range of epsilon */
 SCIP_Bool SCIPsetIsEQ(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6162,6 +6550,8 @@ SCIP_Bool SCIPsetIsEQ(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6172,7 +6562,7 @@ SCIP_Bool SCIPsetIsEQ(
    return EPSEQ(val1, val2, set->num_epsilon);
 }
 
-/** checks, if val1 is (more than epsilon) lower than val2 */
+/** checks if val1 is (more than epsilon) lower than val2 */
 SCIP_Bool SCIPsetIsLT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6180,6 +6570,8 @@ SCIP_Bool SCIPsetIsLT(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6190,7 +6582,7 @@ SCIP_Bool SCIPsetIsLT(
    return EPSLT(val1, val2, set->num_epsilon);
 }
 
-/** checks, if val1 is not (more than epsilon) greater than val2 */
+/** checks if val1 is not (more than epsilon) greater than val2 */
 SCIP_Bool SCIPsetIsLE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6198,6 +6590,8 @@ SCIP_Bool SCIPsetIsLE(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6208,7 +6602,7 @@ SCIP_Bool SCIPsetIsLE(
    return EPSLE(val1, val2, set->num_epsilon);
 }
 
-/** checks, if val1 is (more than epsilon) greater than val2 */
+/** checks if val1 is (more than epsilon) greater than val2 */
 SCIP_Bool SCIPsetIsGT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6216,6 +6610,8 @@ SCIP_Bool SCIPsetIsGT(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6226,7 +6622,7 @@ SCIP_Bool SCIPsetIsGT(
    return EPSGT(val1, val2, set->num_epsilon);
 }
 
-/** checks, if val1 is not (more than epsilon) lower than val2 */
+/** checks if val1 is not (more than epsilon) lower than val2 */
 SCIP_Bool SCIPsetIsGE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6234,6 +6630,8 @@ SCIP_Bool SCIPsetIsGE(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6244,7 +6642,7 @@ SCIP_Bool SCIPsetIsGE(
    return EPSGE(val1, val2, set->num_epsilon);
 }
 
-/** checks, if value is in range epsilon of 0.0 */
+/** checks if value is in range epsilon of 0.0 */
 SCIP_Bool SCIPsetIsZero(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6255,7 +6653,7 @@ SCIP_Bool SCIPsetIsZero(
    return EPSZ(val, set->num_epsilon);
 }
 
-/** checks, if value is greater than epsilon */
+/** checks if value is greater than epsilon */
 SCIP_Bool SCIPsetIsPositive(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6266,7 +6664,7 @@ SCIP_Bool SCIPsetIsPositive(
    return EPSP(val, set->num_epsilon);
 }
 
-/** checks, if value is lower than -epsilon */
+/** checks if value is lower than -epsilon */
 SCIP_Bool SCIPsetIsNegative(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6277,13 +6675,14 @@ SCIP_Bool SCIPsetIsNegative(
    return EPSN(val, set->num_epsilon);
 }
 
-/** checks, if value is integral within epsilon */
+/** checks if value is integral within epsilon */
 SCIP_Bool SCIPsetIsIntegral(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSISINT(val, set->num_epsilon);
 }
@@ -6298,6 +6697,8 @@ SCIP_Bool SCIPsetIsScalingIntegral(
    SCIP_Real scaledeps;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val));
+   assert(SCIPisFinite(scalar));
 
    scaledeps = REALABS(scalar);
    scaledeps = MAX(scaledeps, 1.0);
@@ -6306,7 +6707,7 @@ SCIP_Bool SCIPsetIsScalingIntegral(
    return EPSISINT(scalar*val, scaledeps);
 }
 
-/** checks, if given fractional part is smaller than epsilon */
+/** checks if given fractional part is smaller than epsilon */
 SCIP_Bool SCIPsetIsFracIntegral(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6315,6 +6716,7 @@ SCIP_Bool SCIPsetIsFracIntegral(
    assert(set != NULL);
    assert(SCIPsetIsGE(set, val, -set->num_epsilon));
    assert(SCIPsetIsLE(set, val, 1.0+set->num_epsilon));
+   assert(SCIPisFinite(val));
 
    return (val <= set->num_epsilon);
 }
@@ -6326,6 +6728,7 @@ SCIP_Real SCIPsetFloor(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSFLOOR(val, set->num_epsilon);
 }
@@ -6337,6 +6740,7 @@ SCIP_Real SCIPsetCeil(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSCEIL(val, set->num_epsilon);
 }
@@ -6348,6 +6752,7 @@ SCIP_Real SCIPsetRound(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSROUND(val, set->num_epsilon);
 }
@@ -6359,11 +6764,12 @@ SCIP_Real SCIPsetFrac(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSFRAC(val, set->num_epsilon);
 }
 
-/** checks, if values are in range of sumepsilon */
+/** checks if values are in range of sumepsilon */
 SCIP_Bool SCIPsetIsSumEQ(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6371,6 +6777,8 @@ SCIP_Bool SCIPsetIsSumEQ(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6381,7 +6789,7 @@ SCIP_Bool SCIPsetIsSumEQ(
    return EPSEQ(val1, val2, set->num_sumepsilon);
 }
 
-/** checks, if val1 is (more than sumepsilon) lower than val2 */
+/** checks if val1 is (more than sumepsilon) lower than val2 */
 SCIP_Bool SCIPsetIsSumLT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6389,6 +6797,8 @@ SCIP_Bool SCIPsetIsSumLT(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6399,7 +6809,7 @@ SCIP_Bool SCIPsetIsSumLT(
    return EPSLT(val1, val2, set->num_sumepsilon);
 }
 
-/** checks, if val1 is not (more than sumepsilon) greater than val2 */
+/** checks if val1 is not (more than sumepsilon) greater than val2 */
 SCIP_Bool SCIPsetIsSumLE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6407,6 +6817,8 @@ SCIP_Bool SCIPsetIsSumLE(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6417,7 +6829,7 @@ SCIP_Bool SCIPsetIsSumLE(
    return EPSLE(val1, val2, set->num_sumepsilon);
 }
 
-/** checks, if val1 is (more than sumepsilon) greater than val2 */
+/** checks if val1 is (more than sumepsilon) greater than val2 */
 SCIP_Bool SCIPsetIsSumGT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6425,6 +6837,8 @@ SCIP_Bool SCIPsetIsSumGT(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6435,7 +6849,7 @@ SCIP_Bool SCIPsetIsSumGT(
    return EPSGT(val1, val2, set->num_sumepsilon);
 }
 
-/** checks, if val1 is not (more than sumepsilon) lower than val2 */
+/** checks if val1 is not (more than sumepsilon) lower than val2 */
 SCIP_Bool SCIPsetIsSumGE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6443,6 +6857,8 @@ SCIP_Bool SCIPsetIsSumGE(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6453,7 +6869,7 @@ SCIP_Bool SCIPsetIsSumGE(
    return EPSGE(val1, val2, set->num_sumepsilon);
 }
 
-/** checks, if value is in range sumepsilon of 0.0 */
+/** checks if value is in range sumepsilon of 0.0 */
 SCIP_Bool SCIPsetIsSumZero(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6464,7 +6880,7 @@ SCIP_Bool SCIPsetIsSumZero(
    return EPSZ(val, set->num_sumepsilon);
 }
 
-/** checks, if value is greater than sumepsilon */
+/** checks if value is greater than sumepsilon */
 SCIP_Bool SCIPsetIsSumPositive(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6475,7 +6891,7 @@ SCIP_Bool SCIPsetIsSumPositive(
    return EPSP(val, set->num_sumepsilon);
 }
 
-/** checks, if value is lower than -sumepsilon */
+/** checks if value is lower than -sumepsilon */
 SCIP_Bool SCIPsetIsSumNegative(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6493,6 +6909,7 @@ SCIP_Real SCIPsetSumFloor(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSFLOOR(val, set->num_sumepsilon);
 }
@@ -6504,6 +6921,7 @@ SCIP_Real SCIPsetSumCeil(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSCEIL(val, set->num_sumepsilon);
 }
@@ -6515,6 +6933,7 @@ SCIP_Real SCIPsetSumRound(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSROUND(val, set->num_sumepsilon);
 }
@@ -6526,11 +6945,12 @@ SCIP_Real SCIPsetSumFrac(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSFRAC(val, set->num_sumepsilon);
 }
 
-/** checks, if relative difference of values is in range of feastol */
+/** checks if relative difference of values is in range of feastol */
 SCIP_Bool SCIPsetIsFeasEQ(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6540,6 +6960,8 @@ SCIP_Bool SCIPsetIsFeasEQ(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6552,7 +6974,7 @@ SCIP_Bool SCIPsetIsFeasEQ(
    return EPSZ(diff, set->num_feastol);
 }
 
-/** checks, if relative difference of val1 and val2 is lower than feastol */
+/** checks if relative difference of val1 and val2 is lower than feastol */
 SCIP_Bool SCIPsetIsFeasLT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6562,6 +6984,8 @@ SCIP_Bool SCIPsetIsFeasLT(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6574,7 +6998,7 @@ SCIP_Bool SCIPsetIsFeasLT(
    return EPSN(diff, set->num_feastol);
 }
 
-/** checks, if relative difference of val1 and val2 is not greater than feastol */
+/** checks if relative difference of val1 and val2 is not greater than feastol */
 SCIP_Bool SCIPsetIsFeasLE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6584,6 +7008,8 @@ SCIP_Bool SCIPsetIsFeasLE(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6596,7 +7022,7 @@ SCIP_Bool SCIPsetIsFeasLE(
    return !EPSP(diff, set->num_feastol);
 }
 
-/** checks, if relative difference of val1 and val2 is greater than feastol */
+/** checks if relative difference of val1 and val2 is greater than feastol */
 SCIP_Bool SCIPsetIsFeasGT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6606,6 +7032,8 @@ SCIP_Bool SCIPsetIsFeasGT(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6618,7 +7046,7 @@ SCIP_Bool SCIPsetIsFeasGT(
    return EPSP(diff, set->num_feastol);
 }
 
-/** checks, if relative difference of val1 and val2 is not lower than -feastol */
+/** checks if relative difference of val1 and val2 is not lower than -feastol */
 SCIP_Bool SCIPsetIsFeasGE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6628,6 +7056,8 @@ SCIP_Bool SCIPsetIsFeasGE(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6640,7 +7070,7 @@ SCIP_Bool SCIPsetIsFeasGE(
    return !EPSN(diff, set->num_feastol);
 }
 
-/** checks, if value is in range feasibility tolerance of 0.0 */
+/** checks if value is in range feasibility tolerance of 0.0 */
 SCIP_Bool SCIPsetIsFeasZero(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6651,7 +7081,7 @@ SCIP_Bool SCIPsetIsFeasZero(
    return EPSZ(val, set->num_feastol);
 }
 
-/** checks, if value is greater than feasibility tolerance */
+/** checks if value is greater than feasibility tolerance */
 SCIP_Bool SCIPsetIsFeasPositive(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6662,7 +7092,7 @@ SCIP_Bool SCIPsetIsFeasPositive(
    return EPSP(val, set->num_feastol);
 }
 
-/** checks, if value is lower than -feasibility tolerance */
+/** checks if value is lower than -feasibility tolerance */
 SCIP_Bool SCIPsetIsFeasNegative(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6673,18 +7103,19 @@ SCIP_Bool SCIPsetIsFeasNegative(
    return EPSN(val, set->num_feastol);
 }
 
-/** checks, if value is integral within the feasibility bounds */
+/** checks if value is integral within the feasibility bounds */
 SCIP_Bool SCIPsetIsFeasIntegral(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSISINT(val, set->num_feastol);
 }
 
-/** checks, if given fractional part is smaller than feastol */
+/** checks if given fractional part is smaller than feastol */
 SCIP_Bool SCIPsetIsFeasFracIntegral(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6693,6 +7124,7 @@ SCIP_Bool SCIPsetIsFeasFracIntegral(
    assert(set != NULL);
    assert(SCIPsetIsGE(set, val, -2*set->num_feastol));
    assert(SCIPsetIsLE(set, val, 1.0+set->num_feastol));
+   assert(SCIPisFinite(val));
 
    return (val <= set->num_feastol);
 }
@@ -6704,6 +7136,7 @@ SCIP_Real SCIPsetFeasFloor(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSFLOOR(val, set->num_feastol);
 }
@@ -6715,6 +7148,7 @@ SCIP_Real SCIPsetFeasCeil(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSCEIL(val, set->num_feastol);
 }
@@ -6726,6 +7160,7 @@ SCIP_Real SCIPsetFeasRound(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSROUND(val, set->num_feastol);
 }
@@ -6737,11 +7172,12 @@ SCIP_Real SCIPsetFeasFrac(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSFRAC(val, set->num_feastol);
 }
 
-/** checks, if relative difference of values is in range of dual feasibility tolerance */
+/** checks if relative difference of values is in range of dual feasibility tolerance */
 SCIP_Bool SCIPsetIsDualfeasEQ(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6751,6 +7187,8 @@ SCIP_Bool SCIPsetIsDualfeasEQ(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6763,7 +7201,7 @@ SCIP_Bool SCIPsetIsDualfeasEQ(
    return EPSZ(diff, set->num_dualfeastol);
 }
 
-/** checks, if relative difference of val1 and val2 is lower than dual feasibility tolerance */
+/** checks if relative difference of val1 and val2 is lower than dual feasibility tolerance */
 SCIP_Bool SCIPsetIsDualfeasLT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6773,6 +7211,8 @@ SCIP_Bool SCIPsetIsDualfeasLT(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6785,7 +7225,7 @@ SCIP_Bool SCIPsetIsDualfeasLT(
    return EPSN(diff, set->num_dualfeastol);
 }
 
-/** checks, if relative difference of val1 and val2 is not greater than dual feasibility tolerance */
+/** checks if relative difference of val1 and val2 is not greater than dual feasibility tolerance */
 SCIP_Bool SCIPsetIsDualfeasLE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6795,6 +7235,8 @@ SCIP_Bool SCIPsetIsDualfeasLE(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6807,7 +7249,7 @@ SCIP_Bool SCIPsetIsDualfeasLE(
    return !EPSP(diff, set->num_dualfeastol);
 }
 
-/** checks, if relative difference of val1 and val2 is greater than dual feasibility tolerance */
+/** checks if relative difference of val1 and val2 is greater than dual feasibility tolerance */
 SCIP_Bool SCIPsetIsDualfeasGT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6817,6 +7259,8 @@ SCIP_Bool SCIPsetIsDualfeasGT(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6829,7 +7273,7 @@ SCIP_Bool SCIPsetIsDualfeasGT(
    return EPSP(diff, set->num_dualfeastol);
 }
 
-/** checks, if relative difference of val1 and val2 is not lower than -dual feasibility tolerance */
+/** checks if relative difference of val1 and val2 is not lower than -dual feasibility tolerance */
 SCIP_Bool SCIPsetIsDualfeasGE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -6839,6 +7283,8 @@ SCIP_Bool SCIPsetIsDualfeasGE(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -6851,7 +7297,7 @@ SCIP_Bool SCIPsetIsDualfeasGE(
    return !EPSN(diff, set->num_dualfeastol);
 }
 
-/** checks, if value is in range feasibility tolerance of 0.0 */
+/** checks if value is in range feasibility tolerance of 0.0 */
 SCIP_Bool SCIPsetIsDualfeasZero(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6862,7 +7308,7 @@ SCIP_Bool SCIPsetIsDualfeasZero(
    return EPSZ(val, set->num_dualfeastol);
 }
 
-/** checks, if value is greater than dual feasibility tolerance */
+/** checks if value is greater than dual feasibility tolerance */
 SCIP_Bool SCIPsetIsDualfeasPositive(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6873,7 +7319,7 @@ SCIP_Bool SCIPsetIsDualfeasPositive(
    return EPSP(val, set->num_dualfeastol);
 }
 
-/** checks, if value is lower than -dual feasibility tolerance */
+/** checks if value is lower than -dual feasibility tolerance */
 SCIP_Bool SCIPsetIsDualfeasNegative(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6884,18 +7330,19 @@ SCIP_Bool SCIPsetIsDualfeasNegative(
    return EPSN(val, set->num_dualfeastol);
 }
 
-/** checks, if value is integral within the dual feasibility bounds */
+/** checks if value is integral within the dual feasibility bounds */
 SCIP_Bool SCIPsetIsDualfeasIntegral(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSISINT(val, set->num_dualfeastol);
 }
 
-/** checks, if given fractional part is smaller than dual feasibility tolerance */
+/** checks if given fractional part is smaller than dual feasibility tolerance */
 SCIP_Bool SCIPsetIsDualfeasFracIntegral(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val                 /**< value to process */
@@ -6904,6 +7351,7 @@ SCIP_Bool SCIPsetIsDualfeasFracIntegral(
    assert(set != NULL);
    assert(SCIPsetIsGE(set, val, -set->num_dualfeastol));
    assert(SCIPsetIsLE(set, val, 1.0+set->num_dualfeastol));
+   assert(SCIPisFinite(val));
 
    return (val <= set->num_dualfeastol);
 }
@@ -6915,6 +7363,7 @@ SCIP_Real SCIPsetDualfeasFloor(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSFLOOR(val, set->num_dualfeastol);
 }
@@ -6926,6 +7375,7 @@ SCIP_Real SCIPsetDualfeasCeil(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSCEIL(val, set->num_dualfeastol);
 }
@@ -6937,6 +7387,7 @@ SCIP_Real SCIPsetDualfeasRound(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSROUND(val, set->num_dualfeastol);
 }
@@ -6948,11 +7399,12 @@ SCIP_Real SCIPsetDualfeasFrac(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(val));
 
    return EPSFRAC(val, set->num_dualfeastol);
 }
 
-/** checks, if the given new lower bound is at least min(oldub - oldlb, |oldlb|) times the bound
+/** checks if the given new lower bound is at least min(oldub - oldlb, |oldlb|) times the bound
  *  strengthening epsilon better than the old one or the change in the lower bound would fix the
  *  sign of the variable
  */
@@ -6965,6 +7417,9 @@ SCIP_Bool SCIPsetIsLbBetter(
 {
    assert(set != NULL);
    assert(SCIPsetIsLE(set, oldlb, oldub));
+   assert(SCIPisFinite(newlb));
+   assert(SCIPisFinite(oldlb));
+   assert(SCIPisFinite(oldub));
 
    /* if lower bound is moved to 0 or higher, always accept bound change */
    if( oldlb < 0.0 && newlb >= 0.0 )
@@ -6973,7 +7428,7 @@ SCIP_Bool SCIPsetIsLbBetter(
    return EPSGT(newlb, oldlb, set->num_boundstreps * MAX(MIN(oldub - oldlb, REALABS(oldlb)), 1e-3));  /*lint !e666*/
 }
 
-/** checks, if the given new upper bound is at least min(oldub - oldlb, |oldub|) times the bound
+/** checks if the given new upper bound is at least min(oldub - oldlb, |oldub|) times the bound
  *  strengthening epsilon better than the old one or the change in the upper bound would fix the
  *  sign of the variable
  */
@@ -6986,6 +7441,9 @@ SCIP_Bool SCIPsetIsUbBetter(
 {
    assert(set != NULL);
    assert(SCIPsetIsLE(set, oldlb, oldub));
+   assert(SCIPisFinite(newub));
+   assert(SCIPisFinite(oldlb));
+   assert(SCIPisFinite(oldub));
 
    /* if upper bound is moved to 0 or lower, always accept bound change */
    if( oldub > 0.0 && newub <= 0.0 )
@@ -6994,7 +7452,7 @@ SCIP_Bool SCIPsetIsUbBetter(
    return EPSLT(newub, oldub, set->num_boundstreps * MAX(MIN(oldub - oldlb, REALABS(oldub)), 1e-3));  /*lint !e666*/
 }
 
-/** checks, if the given cut's efficacy is larger than the minimal cut efficacy */
+/** checks if the given cut's efficacy is larger than the minimal cut efficacy */
 SCIP_Bool SCIPsetIsEfficacious(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Bool             root,               /**< should the root's minimal cut efficacy be used? */
@@ -7002,6 +7460,7 @@ SCIP_Bool SCIPsetIsEfficacious(
    )
 {
    assert(set != NULL);
+   assert(SCIPisFinite(efficacy));
 
    if( root )
       return EPSP(efficacy, set->sepa_minefficacyroot);
@@ -7009,7 +7468,7 @@ SCIP_Bool SCIPsetIsEfficacious(
       return EPSP(efficacy, set->sepa_minefficacy);
 }
 
-/** checks, if relative difference of values is in range of epsilon */
+/** checks if relative difference of values is in range of epsilon */
 SCIP_Bool SCIPsetIsRelEQ(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7019,6 +7478,8 @@ SCIP_Bool SCIPsetIsRelEQ(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7031,7 +7492,7 @@ SCIP_Bool SCIPsetIsRelEQ(
    return EPSZ(diff, set->num_epsilon);
 }
 
-/** checks, if relative difference of val1 and val2 is lower than epsilon */
+/** checks if relative difference of val1 and val2 is lower than epsilon */
 SCIP_Bool SCIPsetIsRelLT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7041,6 +7502,8 @@ SCIP_Bool SCIPsetIsRelLT(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7053,7 +7516,7 @@ SCIP_Bool SCIPsetIsRelLT(
    return EPSN(diff, set->num_epsilon);
 }
 
-/** checks, if relative difference of val1 and val2 is not greater than epsilon */
+/** checks if relative difference of val1 and val2 is not greater than epsilon */
 SCIP_Bool SCIPsetIsRelLE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7063,6 +7526,8 @@ SCIP_Bool SCIPsetIsRelLE(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7075,7 +7540,7 @@ SCIP_Bool SCIPsetIsRelLE(
    return !EPSP(diff, set->num_epsilon);
 }
 
-/** checks, if relative difference of val1 and val2 is greater than epsilon */
+/** checks if relative difference of val1 and val2 is greater than epsilon */
 SCIP_Bool SCIPsetIsRelGT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7085,6 +7550,8 @@ SCIP_Bool SCIPsetIsRelGT(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7097,7 +7564,7 @@ SCIP_Bool SCIPsetIsRelGT(
    return EPSP(diff, set->num_epsilon);
 }
 
-/** checks, if relative difference of val1 and val2 is not lower than -epsilon */
+/** checks if relative difference of val1 and val2 is not lower than -epsilon */
 SCIP_Bool SCIPsetIsRelGE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7107,6 +7574,8 @@ SCIP_Bool SCIPsetIsRelGE(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7119,7 +7588,7 @@ SCIP_Bool SCIPsetIsRelGE(
    return !EPSN(diff, set->num_epsilon);
 }
 
-/** checks, if relative difference of values is in range of sumepsilon */
+/** checks if relative difference of values is in range of sumepsilon */
 SCIP_Bool SCIPsetIsSumRelEQ(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7129,6 +7598,8 @@ SCIP_Bool SCIPsetIsSumRelEQ(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7141,7 +7612,7 @@ SCIP_Bool SCIPsetIsSumRelEQ(
    return EPSZ(diff, set->num_sumepsilon);
 }
 
-/** checks, if relative difference of val1 and val2 is lower than sumepsilon */
+/** checks if relative difference of val1 and val2 is lower than sumepsilon */
 SCIP_Bool SCIPsetIsSumRelLT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7151,6 +7622,8 @@ SCIP_Bool SCIPsetIsSumRelLT(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7163,7 +7636,7 @@ SCIP_Bool SCIPsetIsSumRelLT(
    return EPSN(diff, set->num_sumepsilon);
 }
 
-/** checks, if relative difference of val1 and val2 is not greater than sumepsilon */
+/** checks if relative difference of val1 and val2 is not greater than sumepsilon */
 SCIP_Bool SCIPsetIsSumRelLE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7173,6 +7646,8 @@ SCIP_Bool SCIPsetIsSumRelLE(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7185,7 +7660,7 @@ SCIP_Bool SCIPsetIsSumRelLE(
    return !EPSP(diff, set->num_sumepsilon);
 }
 
-/** checks, if relative difference of val1 and val2 is greater than sumepsilon */
+/** checks if relative difference of val1 and val2 is greater than sumepsilon */
 SCIP_Bool SCIPsetIsSumRelGT(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7195,6 +7670,8 @@ SCIP_Bool SCIPsetIsSumRelGT(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7207,7 +7684,7 @@ SCIP_Bool SCIPsetIsSumRelGT(
    return EPSP(diff, set->num_sumepsilon);
 }
 
-/** checks, if relative difference of val1 and val2 is not lower than -sumepsilon */
+/** checks if relative difference of val1 and val2 is not lower than -sumepsilon */
 SCIP_Bool SCIPsetIsSumRelGE(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_Real             val1,               /**< first value to be compared */
@@ -7217,6 +7694,8 @@ SCIP_Bool SCIPsetIsSumRelGE(
    SCIP_Real diff;
 
    assert(set != NULL);
+   assert(SCIPisFinite(val1));
+   assert(SCIPisFinite(val2));
 
    /* avoid to compare two different infinities; the reason for that is
     * that such a comparison can lead to unexpected results */
@@ -7239,7 +7718,7 @@ SCIP_Bool SCIPsetGetSubscipsOff(
    return set->subscipsoff;
 }
 
-/** Checks, if an iteratively updated value is reliable or should be recomputed from scratch.
+/** Checks if an iteratively updated value is reliable or should be recomputed from scratch.
  *  This is useful, if the value, e.g., the activity of a linear constraint or the pseudo objective value, gets a high
  *  absolute value during the optimization process which is later reduced significantly. In this case, the last digits
  *  were canceled out when increasing the value and are random after decreasing it.
@@ -7286,7 +7765,7 @@ void SCIPsetPrintDebugMessage(
    assert( scip != NULL );
 
    /* strip directory from filename */
-#if defined(_WIN32) || defined(_WIN64)
+#ifdef _WIN32
    filename = strrchr(sourcefile, '\\');
 #else
    filename = strrchr(sourcefile, '/');
@@ -7334,5 +7813,5 @@ unsigned int SCIPsetInitializeRandomSeed(
 {
    assert(set != NULL);
 
-   return (unsigned int)(initialseedvalue + (unsigned) set->random_randomseedshift);
+   return (unsigned int)(initialseedvalue + (unsigned int)(1 + 6 * set->random_randomseedshiftmultiplier) * (unsigned int)set->random_randomseedshift);
 }

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -31,18 +31,23 @@
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-
 #include "blockmemshell/memory.h"
 #include "scip/cuts.h"
+#include "scip/certificate.h"
 #include "scip/dbldblarith.h"
+#include "scip/intervalarith.h"
 #include "scip/lp.h"
+#include "scip/misc.h"
 #include "scip/pub_lp.h"
+#include "scip/pub_lpexact.h"
 #include "scip/pub_message.h"
 #include "scip/pub_misc.h"
 #include "scip/pub_misc_select.h"
 #include "scip/pub_misc_sort.h"
 #include "scip/pub_var.h"
+#include "scip/scip_certificate.h"
 #include "scip/scip_cut.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_lp.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_message.h"
@@ -52,8 +57,23 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_var.h"
 #include "scip/struct_lp.h"
+#include "scip/struct_lpexact.h"
 #include "scip/struct_scip.h"
 #include "scip/struct_set.h"
+#include "scip/struct_certificate.h"
+#include "scip/type_certificate.h"
+#include "scip/rational.h"
+
+/*
+ * Default values for cut generation parameters
+ */
+#define DEFAULT_CUTGEN_POSTPROCESS     TRUE  /**< default for applying post-processing */
+#define DEFAULT_CUTGEN_BOUNDSWITCH      0.5  /**< default fraction of domain for bound switching */
+#define DEFAULT_CUTGEN_ALLOWLOCAL      TRUE  /**< default for allowing local cuts */
+#define DEFAULT_CUTGEN_VARTYPEUSEVBDS     2  /**< default variable types for varbound substitution */
+#define DEFAULT_CUTGEN_MINFRAC         0.05  /**< default minimal fractionality of rhs */
+#define DEFAULT_CUTGEN_MAXFRAC        0.999  /**< default maximal fractionality of rhs */
+#define DEFAULT_CUTGEN_MAXTESTDELTA    (-1)  /**< default maximum number of deltas to test (-1 = unlimited) */
 
 /* =========================================== general static functions =========================================== */
 #ifdef SCIP_DEBUG
@@ -65,28 +85,34 @@ void printCutQuad(
    QUAD(SCIP_Real        cutrhs),            /**< right hand side of the MIR row */
    int*                  cutinds,            /**< indices of problem variables for non-zero coefficients */
    int                   cutnnz,             /**< number of non-zeros in cut */
-   SCIP_Bool             ignorsol,
+   SCIP_Bool             ignoresol,
    SCIP_Bool             islocal
    )
 {
    SCIP_Real QUAD(activity);
    SCIP_VAR** vars;
-   int i;
 
    assert(scip != NULL);
    vars = SCIPgetVars(scip);
 
-   SCIPdebugMessage("CUT:");
+   SCIPdebugMsg(scip, "CUT:");
    QUAD_ASSIGN(activity, 0.0);
-   for( i = 0; i < cutnnz; ++i )
+
+   /**! [SnippetCodeStyleInLoopDeclaration] */
+   for( int i = 0; i < cutnnz; ++i )
    {
       SCIP_Real QUAD(coef);
 
       QUAD_ARRAY_LOAD(coef, cutcoefs, cutinds[i]);
 
-      SCIPdebugPrintf(" %+g<%s>", QUAD_TO_DBL(coef), SCIPvarGetName(vars[cutinds[i]]));
+      if( SCIPvarGetType(vars[cutinds[i]]) == SCIP_VARTYPE_BINARY )
+         SCIPdebugMsgPrint(scip, " %+g<%s>[B]", QUAD_TO_DBL(coef), SCIPvarGetName(vars[cutinds[i]]));
+      else if( SCIPvarGetType(vars[cutinds[i]]) == SCIP_VARTYPE_INTEGER )
+         SCIPdebugMsgPrint(scip, " %+g<%s>[I]", QUAD_TO_DBL(coef), SCIPvarGetName(vars[cutinds[i]]));
+      else
+         SCIPdebugMsgPrint(scip, " %+g<%s>[C]", QUAD_TO_DBL(coef), SCIPvarGetName(vars[cutinds[i]]));
 
-      if( !ignorsol )
+      if( ! ignoresol )
       {
          SCIPquadprecProdQD(coef, coef, (sol == NULL ? SCIPvarGetLPSol(vars[cutinds[i]]) : SCIPgetSolVal(scip, sol, vars[cutinds[i]])));
       }
@@ -104,7 +130,63 @@ void printCutQuad(
 
       SCIPquadprecSumQQ(activity, activity, coef);
    }
-   SCIPdebugPrintf(" <= %.6f (activity: %g)\n", QUAD_TO_DBL(cutrhs), QUAD_TO_DBL(activity));
+   /**! [SnippetCodeStyleInLoopDeclaration] */
+   SCIPdebugMsgPrint(scip, " <= %.6f (activity: %g)\n", QUAD_TO_DBL(cutrhs), QUAD_TO_DBL(activity));
+}
+
+static
+void printCut(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   SCIP_Real*            cutcoefs,           /**< non-zero coefficients of cut */
+   SCIP_Real             cutrhs,             /**< right hand side of the MIR row */
+   int*                  cutinds,            /**< indices of problem variables for non-zero coefficients */
+   int                   cutnnz,             /**< number of non-zeros in cut */
+   SCIP_Bool             ignoresol,
+   SCIP_Bool             islocal
+   )
+{
+   SCIP_Real activity;
+   SCIP_VAR** vars;
+   int i;
+
+   assert(scip != NULL);
+   vars = SCIPgetVars(scip);
+
+   SCIPdebugMsg(scip, "CUT:");
+   activity = 0.0;
+   for( i = 0; i < cutnnz; ++i )
+   {
+      SCIP_Real coef;
+
+      coef = cutcoefs[cutinds[i]];
+
+      if( SCIPvarGetType(vars[cutinds[i]]) == SCIP_VARTYPE_BINARY )
+         SCIPdebugMsgPrint(scip, " %+g<%s>[B]", coef, SCIPvarGetName(vars[cutinds[i]]));
+      else if( SCIPvarGetType(vars[cutinds[i]]) == SCIP_VARTYPE_INTEGER )
+         SCIPdebugMsgPrint(scip, " %+g<%s>[I]", coef, SCIPvarGetName(vars[cutinds[i]]));
+      else
+         SCIPdebugMsgPrint(scip, " %+g<%s>[C]", coef, SCIPvarGetName(vars[cutinds[i]]));
+
+      if( ! ignoresol )
+      {
+         coef = coef * (sol == NULL ? SCIPvarGetLPSol(vars[cutinds[i]]) : SCIPgetSolVal(scip, sol, vars[cutinds[i]]));
+      }
+      else
+      {
+         if( cutcoefs[i] > 0.0 )
+         {
+            coef = coef * (islocal ? SCIPvarGetLbLocal(vars[cutinds[i]]) : SCIPvarGetLbGlobal(vars[cutinds[i]]));
+         }
+         else
+         {
+            coef = coef * (islocal ? SCIPvarGetUbLocal(vars[cutinds[i]]) : SCIPvarGetUbGlobal(vars[cutinds[i]]));
+         }
+      }
+
+      activity += coef;
+   }
+   SCIPdebugMsgPrint(scip, " <= %.6f (activity: %g)\n", cutrhs, activity);
 }
 #endif
 
@@ -184,6 +266,7 @@ SCIP_RETCODE varVecAddScaledRowCoefsQuad(
    /* add the non-zeros to the aggregation row and keep non-zero index up to date */
    for( i = 0 ; i < row->len; ++i )
    {
+      SCIP_Real QUAD(scaledrowval);
       SCIP_Real QUAD(val);
       int probindex;
 
@@ -193,7 +276,8 @@ SCIP_RETCODE varVecAddScaledRowCoefsQuad(
       if( QUAD_HI(val) == 0.0 )
          inds[(*nnz)++] = probindex;
 
-      SCIPquadprecSumQD(val, val, row->vals[i] * scale);
+      SCIPquadprecProdDD(scaledrowval, row->vals[i], scale);
+      SCIPquadprecSumQQ(val, val, scaledrowval);
 
       /* the value must not be exactly zero due to sparsity pattern */
       QUAD_HI(val) = NONZERO(QUAD_HI(val));
@@ -201,6 +285,175 @@ SCIP_RETCODE varVecAddScaledRowCoefsQuad(
 
       QUAD_ARRAY_STORE(vals, probindex, val);
    }
+
+   return SCIP_OKAY;
+}
+
+/** add a scaled row to a dense vector indexed over the problem variables and keep the
+ *  index of non-zeros up-to-date
+ *
+ *  This is the quad precision version of varVecAddScaledRowCoefs() with a quad precision scaling factor.
+ */
+static
+SCIP_RETCODE varVecAddScaledRowCoefsQuadScale(
+   int*RESTRICT          inds,               /**< pointer to array with variable problem indices of non-zeros in variable vector */
+   SCIP_Real*RESTRICT    vals,               /**< array with values of variable vector */
+   int*RESTRICT          nnz,                /**< number of non-zeros coefficients of variable vector */
+   SCIP_ROW*             row,                /**< row coefficients to add to variable vector */
+   QUAD(SCIP_Real        scale)              /**< scale for adding given row to variable vector */
+   )
+{
+   int i;
+
+   assert(inds != NULL);
+   assert(vals != NULL);
+   assert(nnz != NULL);
+   assert(row != NULL);
+
+   /* add the non-zeros to the aggregation row and keep non-zero index up to date */
+   for( i = 0 ; i < row->len; ++i )
+   {
+      SCIP_Real QUAD(val);
+      SCIP_Real QUAD(rowval);
+      int probindex;
+
+      probindex = row->cols[i]->var_probindex;
+      QUAD_ARRAY_LOAD(val, vals, probindex);
+
+      if( QUAD_HI(val) == 0.0 )
+      {
+         inds[(*nnz)++] = probindex;
+         SCIPquadprecProdQD(val, scale, row->vals[i]);
+      }
+      else
+      {
+         SCIPquadprecProdQD(rowval, scale, row->vals[i]);
+         SCIPquadprecSumQQ(val, val, rowval);
+      }
+
+      /* the value must not be exactly zero due to sparsity pattern */
+      QUAD_HI(val) = NONZERO(QUAD_HI(val));
+      assert(QUAD_HI(val) != 0.0);
+
+      QUAD_ARRAY_STORE(vals, probindex, val);
+   }
+
+   return SCIP_OKAY;
+}
+
+/** add a scaled row to a dense vector indexed over the problem variables and keep the index of non-zeros up-to-date
+ *
+ *  In the safe variant, we need to transform all variables (implicitly) to nonnegative variables using their
+ *  upper/lower bounds.  When adding \f$\lambda * (c^Tx \le d)\f$ to \f$a^Tx \le b\f$, this results in:
+ *
+ *    \f{align*}{
+ *      m_i & =a_i+\lambda c_i \\
+ *      U \cap L & = \emptyset \\
+ *      U & = \{ i : x_i \le u_i\} \\
+ *      L & = \{ i : x_i \ge l_i\} \\
+ *      \sum_{i \in U} \overline{m_i}x_i + \sum_{i \in L}\underline{m_i}x_i
+ *                    & \le b+ \lambda d + \sum_{i \in U, u_i > 0}(\overline{m_i}-\underline{m_i})u_i + \sum_{i \in L, l_i < 0}(\underline{m_i}-\overline{m_i})l_i
+ *    \f}
+ *
+ *  This methods sums up the left hand side, and stores the change of the rhs due to the variable bounds in rhschange.
+ *
+ *  @note this method is safe for usage in exact solving mode
+ */
+static
+SCIP_RETCODE varVecAddScaledRowCoefsSafely(
+   SCIP*                 scip,               /**< scip data structure */
+   int*                  inds,               /**< pointer to array with variable problem indices of non-zeros in variable vector */
+   SCIP_Real*            vals,               /**< array with values of variable vector */
+   int*                  nnz,                /**< number of non-zeros coefficients of variable vector */
+   SCIP_ROW*             row,                /**< row coefficients to add to variable vector */
+   SCIP_Real             scale,              /**< scale for adding given row to variable vector */
+   SCIP_Real*            rhschange,          /**< change in rhs due to variable conjugation */
+   SCIP_Bool*            success             /**< was the addition successful? */
+   )
+{
+   int i;
+   SCIP_ROUNDMODE previousroundmode;
+   SCIP_VAR* var;
+   SCIP_ROWEXACT* rowexact;
+
+   assert(SCIPisExact(scip));
+   assert(inds != NULL);
+   assert(vals != NULL);
+   assert(nnz != NULL);
+   assert(row != NULL);
+   assert(rhschange != NULL);
+   assert(success != NULL);
+   assert(*success);
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetRoundingModeDownwards();
+
+   *rhschange = 0;
+   rowexact = SCIProwGetRowExact(row);
+
+   /* add the non-zeros to the aggregation row and keep non-zero index up to date */
+   for( i = 0 ; i < row->len; ++i )
+   {
+      SCIP_Real val;
+      SCIP_INTERVAL valinterval;
+      int probindex;
+
+      probindex = row->cols[i]->var_probindex;
+      var = row->cols[i]->var;
+      val = vals[probindex];
+
+      if( val == 0.0 )
+      {
+         assert(*nnz < SCIPgetNVars(scip));
+         inds[(*nnz)++] = probindex;
+      }
+
+      if( val == SCIP_INVALID ) /*lint !e777*/
+         val = 0.0;
+
+      SCIPintervalSetBounds(&valinterval, rowexact->valsinterval[i].inf, rowexact->valsinterval[i].sup);
+      SCIPintervalMulScalar(SCIPinfinity(scip), &valinterval, valinterval, scale);
+      SCIPintervalAddScalar(SCIPinfinity(scip), &valinterval, valinterval, val);
+
+      if( SCIPisInfinity(scip, REALABS(valinterval.inf)) || SCIPisInfinity(scip, REALABS(valinterval.sup)) )
+      {
+         *success = FALSE;
+         SCIPintervalSetRoundingMode(previousroundmode);
+         return SCIP_OKAY;
+      }
+
+      if( SCIPvarGetLbGlobal(var) > -SCIPinfinity(scip) && SCIPvarGetLbGlobal(var) >= 0 )
+         val = valinterval.inf;
+      else if(SCIPvarGetUbGlobal(var) < SCIPinfinity(scip) && SCIPvarGetUbGlobal(var) <= 0 )
+         val = valinterval.sup;
+      else if( SCIPvarGetLbGlobal(var) > -SCIPinfinity(scip) )
+      {
+         val = valinterval.inf;
+         SCIPintervalSetRoundingModeUpwards();
+         *rhschange += (valinterval.sup - valinterval.inf) * (-SCIPvarGetLbGlobal(var));
+      }
+      else if( SCIPvarGetUbGlobal(var) < SCIPinfinity(scip) )
+      {
+         val = valinterval.sup;
+         SCIPintervalSetRoundingModeUpwards();
+         *rhschange += (valinterval.sup - valinterval.inf) * (SCIPvarGetUbGlobal(var));
+      }
+      else
+      {
+         *success = FALSE;
+         SCIPintervalSetRoundingMode(previousroundmode);
+         return SCIP_OKAY;
+      }
+
+      /* we can't set the value to 0 or the sparsity pattern does not work. We can't perturb it slightly because we are solving
+       * exactly; this is taken care of in removeZerosSafely */
+      if( val == 0.0 )
+         val = SCIP_INVALID;
+
+      vals[probindex] = val;
+   }
+
+   SCIPintervalSetRoundingMode(previousroundmode);
 
    return SCIP_OKAY;
 }
@@ -235,7 +488,7 @@ SCIP_Real calcEfficacy(
          activity += cutcoefs[i] * SCIPgetSolVal(scip, sol, vars[cutinds[i]]);
          norm += SQR(cutcoefs[i]);
       }
-      norm = SQRT(norm);
+      norm = sqrt(norm);
       break;
    case 'm':
       for( i = 0; i < cutnnz; ++i )
@@ -294,7 +547,7 @@ SCIP_Real calcEfficacyNormQuad(
          QUAD_ARRAY_LOAD(coef, vals, inds[i]);
          norm += SQR(QUAD_TO_DBL(coef));
       }
-      norm = SQRT(norm);
+      norm = sqrt(norm);
       break;
    case 'm':
       for( i = 0; i < nnz; ++i )
@@ -332,6 +585,77 @@ SCIP_Real calcEfficacyNormQuad(
    return norm;
 }
 
+/** calculates the cut efficacy for the given solution; the cut coefs are stored densely */
+static
+SCIP_Real calcEfficacyDenseStorage(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_SOL*             sol,                /**< solution to calculate the efficacy for (NULL for LP solution) */
+   SCIP_Real*            cutcoefs,           /**< array of the non-zero coefficients in the cut; this is a quad precision array! */
+   SCIP_Real             cutrhs,             /**< the right hand side of the cut */
+   int*                  cutinds,            /**< array of the problem indices of variables with a non-zero coefficient in the cut */
+   int                   cutnnz              /**< the number of non-zeros in the cut */
+   )
+{
+   SCIP_VAR** vars;
+   SCIP_Real norm = 0.0;
+   SCIP_Real activity = 0.0;
+   SCIP_Real coef;
+   int i;
+
+   assert(scip != NULL);
+   assert(cutcoefs != NULL);
+   assert(cutinds != NULL);
+   assert(scip->set != NULL);
+
+   vars = SCIPgetVars(scip);
+
+   switch( scip->set->sepa_efficacynorm )
+   {
+   case 'e':
+      for( i = 0; i < cutnnz; ++i )
+      {
+         coef = cutcoefs[cutinds[i]];
+         activity += coef * SCIPgetSolVal(scip, sol, vars[cutinds[i]]);
+         norm += SQR(coef);
+      }
+      norm = sqrt(norm);
+      break;
+   case 'm':
+      for( i = 0; i < cutnnz; ++i )
+      {
+         SCIP_Real absval;
+
+         coef = cutcoefs[cutinds[i]];
+         activity += coef * SCIPgetSolVal(scip, sol, vars[cutinds[i]]);
+         absval = REALABS(coef);
+         norm = MAX(norm, absval);
+      }
+      break;
+   case 's':
+      for( i = 0; i < cutnnz; ++i )
+      {
+         coef = cutcoefs[cutinds[i]];
+         activity += coef * SCIPgetSolVal(scip, sol, vars[cutinds[i]]);
+         norm += REALABS(coef);
+      }
+      break;
+   case 'd':
+      for( i = 0; i < cutnnz; ++i )
+      {
+         coef = cutcoefs[cutinds[i]];
+         activity += coef * SCIPgetSolVal(scip, sol, vars[cutinds[i]]);
+         if( !SCIPisZero(scip, coef) )
+            norm = 1.0;
+      }
+      break;
+   default:
+      SCIPerrorMessage("invalid efficacy norm parameter '%c.'\n", scip->set->sepa_efficacynorm);
+      assert(FALSE); /*lint !e506*/
+   }
+
+   return (activity - cutrhs) / MAX(1e-6, norm);
+}
+
 /** calculates the cut efficacy for the given solution; the cut coefs are stored densely and in quad precision */
 static
 SCIP_Real calcEfficacyDenseStorageQuad(
@@ -365,7 +689,7 @@ SCIP_Real calcEfficacyDenseStorageQuad(
          activity += QUAD_TO_DBL(coef) * SCIPgetSolVal(scip, sol, vars[cutinds[i]]);
          norm += SQR(QUAD_TO_DBL(coef));
       }
-      norm = SQRT(norm);
+      norm = sqrt(norm);
       break;
    case 'm':
       for( i = 0; i < cutnnz; ++i )
@@ -403,10 +727,107 @@ SCIP_Real calcEfficacyDenseStorageQuad(
    return (activity - cutrhs) / MAX(1e-6, norm);
 }
 
-/** safely remove all items with |a_i| or |u_i - l_i| below the given value
+/** safely (in the exact solving mode sense) remove all items with |a_i| or |u_i - l_i)| below the given value
  *
  *  Returns TRUE if the cut became redundant.
  *  If it is a local cut, use local bounds, otherwise, use global bounds.
+ *
+ * * @note this method is safe for usage in exact solving mode
+ */
+static
+SCIP_Bool removeZerosSafely(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real             minval,             /**< minimal absolute value of coefficients that should not be removed */
+   SCIP_Real*            cutcoefs,           /**< array of the non-zero coefficients in the cut */
+   SCIP_Real*            cutrhs,             /**< the right hand side of the cut */
+   int*                  cutinds,            /**< array of the problem indices of variables with a non-zero coefficient in the cut */
+   int*                  cutnnz              /**< the number of non-zeros in the cut */
+   )
+{
+   int i;
+   SCIP_VAR** vars;
+   SCIP_ROUNDMODE previousroundmode;
+
+   assert(SCIPisExact(scip));
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetRoundingModeUpwards();
+
+   vars = SCIPgetVars(scip);
+
+   for( i = 0; i < *cutnnz; )
+   {
+      SCIP_Real val;
+      SCIP_Real lb;
+      SCIP_Real ub;
+      int v;
+      SCIP_Bool isfixed;
+
+      v = cutinds[i];
+      val = cutcoefs[v];
+
+      if( val == SCIP_INVALID ) /*lint !e777*/
+         val = 0.0;
+
+      /* for now we always use global bounds in exact solving mode (could be improved for local cuts in the future) */
+      lb = SCIPvarGetLbGlobal(vars[v]);
+      ub = SCIPvarGetUbGlobal(vars[v]);
+
+      if( !(SCIPisInfinity(scip, -lb) || SCIPisInfinity(scip, ub)) && SCIPisEQ(scip, ub, lb) )
+         isfixed = TRUE;
+      else
+         isfixed = FALSE;
+
+      if( EPSZ(val, minval) || isfixed )
+      {
+         /* adjust left and right hand sides with max contribution */
+         if( val < 0.0 )
+         {
+            if( SCIPisInfinity(scip, ub) )
+            {
+               SCIPintervalSetRoundingMode(previousroundmode);
+               return TRUE;
+            }
+            else
+               *cutrhs += (-val) * ub;
+         }
+         else
+         {
+            if( SCIPisInfinity(scip, -lb) )
+            {
+               SCIPintervalSetRoundingMode(previousroundmode);
+               return TRUE;
+            }
+            else
+               *cutrhs += (-val) * lb;
+         }
+
+         val = 0.0;
+         cutcoefs[v] = val;
+
+         /* remove non-zero entry */
+         --(*cutnnz);
+         cutinds[i] = cutinds[*cutnnz];
+      }
+      else
+         ++i;
+   }
+
+   /* relax rhs to 0, if it's very close to 0 */
+   if( *cutrhs < 0.0 && *cutrhs >= -SCIPepsilon(scip) )
+      *cutrhs = 0.0;
+
+   SCIPintervalSetRoundingMode(previousroundmode);
+
+   return FALSE;
+}
+
+/** safely remove all items with |a_i| or |u_i - l_i)| below the given value
+ *
+ *  Returns TRUE if the cut became redundant.
+ *  If it is a local cut, use local bounds, otherwise, use global bounds.
+ *
+ *  @note this method is safe for usage in exact solving mode
  */
 static
 SCIP_Bool removeZerosQuad(
@@ -527,6 +948,7 @@ SCIP_Bool removeZeros(
       SCIP_Real ub;
       int v;
       SCIP_Bool isfixed;
+      SCIP_Real QUAD(quadprod);
 
       v = cutinds[i];
       val = cutcoefs[v];
@@ -558,7 +980,8 @@ SCIP_Bool removeZeros(
                   return TRUE;
                else
                {
-                  SCIPquadprecSumQD(*cutrhs, *cutrhs, -val * ub);
+                  SCIPquadprecProdDD(quadprod, -val, ub);
+                  SCIPquadprecSumQQ(*cutrhs, *cutrhs, quadprod);
                }
             }
             else
@@ -567,7 +990,8 @@ SCIP_Bool removeZeros(
                   return TRUE;
                else
                {
-                  SCIPquadprecSumQD(*cutrhs, *cutrhs, -val * lb);
+                  SCIPquadprecProdDD(quadprod, -val, lb);
+                  SCIPquadprecSumQQ(*cutrhs, *cutrhs, quadprod);
                }
             }
          }
@@ -722,6 +1146,69 @@ SCIP_Bool chgQuadCoeffWithBound(
    return FALSE;
 }
 
+/** change given coefficient to new given value, adjust right hand side using the variables bound;
+ *  returns TRUE if the right hand side would need to be changed to infinity and FALSE otherwise
+ */
+static
+SCIP_Bool chgCoeffWithBoundSafely(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_VAR*             var,                /**< variable the coefficient belongs to */
+   SCIP_Real             oldcoeff,           /**< old coefficient value */
+   SCIP_Real             newcoeff,           /**< new coefficient value */
+   SCIP_Bool             cutislocal,         /**< is the cut local? */
+   SCIP_Real*            cutrhs              /**< pointer to adjust right hand side of cut */
+   )
+{
+   SCIP_INTERVAL delta;
+   SCIP_ROUNDMODE previousroundmode;
+
+   assert(SCIPisExact(scip));
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetRoundingModeUpwards();
+
+   SCIPintervalSet(&delta, newcoeff);
+   SCIPintervalSubScalar(SCIPinfinity(scip), &delta, delta, oldcoeff);
+
+   if( SCIPintervalGetSup(delta) > 0 )
+   {
+      SCIP_Real ub = cutislocal ? SCIPvarGetUbLocal(var) : SCIPvarGetUbGlobal(var);
+
+      if( SCIPisInfinity(scip, ub) )
+      {
+         SCIPintervalSetRoundingMode(previousroundmode);
+         return TRUE;
+      }
+      else
+      {
+         SCIPintervalMulScalar(SCIPinfinity(scip), &delta, delta, ub);
+         *cutrhs += SCIPintervalGetSup(delta);
+      }
+   }
+   else if( SCIPintervalGetInf(delta) < 0 )
+   {
+      SCIP_Real lb = cutislocal ? SCIPvarGetLbLocal(var) : SCIPvarGetLbGlobal(var);
+
+      if( SCIPisInfinity(scip, -lb) )
+      {
+         SCIPintervalSetRoundingMode(previousroundmode);
+         return TRUE;
+      }
+      else
+      {
+         SCIPintervalMulScalar(SCIPinfinity(scip), &delta, delta, lb);
+         *cutrhs += SCIPintervalGetSup(delta);
+      }
+   }
+   else
+   {
+      return TRUE;
+   }
+
+   return FALSE;
+}
+
+
 /** scales the cut and then tightens the coefficients of the given cut based on the maximal activity;
  *  see cons_linear.c consdataTightenCoefs() for details; the cut is given in a semi-sparse quad precision array;
  *
@@ -834,7 +1321,7 @@ SCIP_RETCODE cutTightenCoefsQuad(
          intcoeffs[i] = QUAD_TO_DBL(val);
       }
 
-      SCIP_CALL( SCIPcalcIntegralScalar(intcoeffs, *cutnnz, -SCIPsumepsilon(scip), SCIPepsilon(scip),
+      SCIP_CALL( SCIPcalcIntegralScalar(intcoeffs, *cutnnz, -SCIPsumepsilon(scip), SCIPsumepsilon(scip),
             (SCIP_Longint)scip->set->sepa_maxcoefratio, scip->set->sepa_maxcoefratio, &intscalar, &success) );
 
       SCIPfreeBufferArray(scip, &intcoeffs);
@@ -843,7 +1330,6 @@ SCIP_RETCODE cutTightenCoefsQuad(
       {
          /* if successful, apply the scaling */
          intscalar *= equiscale;
-
          SCIPquadprecProdQD(*cutrhs, *cutrhs, intscalar);
 
          for( i = 0; i < *cutnnz; )
@@ -916,18 +1402,9 @@ SCIP_RETCODE cutTightenCoefsQuad(
             }
          }
 
-         maxact = QUAD_TO_DBL(maxacttmp);
-
-         assert(EPSISINT(maxact, 1e-4));
-         maxact = SCIPround(scip, maxact);
-         QUAD_ASSIGN(maxacttmp, maxact);
-
-         /* check again for redundancy */
-         if( SCIPisFeasLE(scip, maxact, QUAD_TO_DBL(*cutrhs)) )
-         {
-            *redundant = TRUE;
-            return SCIP_OKAY;
-         }
+         assert(EPSISINT(QUAD_TO_DBL(maxacttmp), 1e-4));
+         SCIPquadprecSumQD(maxacttmp, maxacttmp, 0.5);
+         SCIPquadprecFloorQ(maxacttmp, maxacttmp);
       }
       else
       {
@@ -936,7 +1413,6 @@ SCIP_RETCODE cutTightenCoefsQuad(
 
          /* perform the scaling */
          SCIPquadprecProdQD(maxacttmp, maxacttmp, equiscale);
-
          SCIPquadprecProdQD(*cutrhs, *cutrhs, equiscale);
          maxabsintval *= equiscale;
 
@@ -964,8 +1440,6 @@ SCIP_RETCODE cutTightenCoefsQuad(
 
       /* perform the scaling */
       SCIPquadprecProdQD(maxacttmp, maxacttmp, scale);
-      maxact = QUAD_TO_DBL(maxacttmp);
-
       SCIPquadprecProdQD(*cutrhs, *cutrhs, scale);
       maxabsintval *= scale;
 
@@ -979,14 +1453,542 @@ SCIP_RETCODE cutTightenCoefsQuad(
       }
    }
 
+   maxact = QUAD_TO_DBL(maxacttmp);
+
+   /* check again for redundancy after scaling */
+   if( SCIPisFeasLE(scip, maxact, QUAD_TO_DBL(*cutrhs)) )
+   {
+      *redundant = TRUE;
+      return SCIP_OKAY;
+   }
+
    /* no coefficient tightening can be performed since the precondition doesn't hold for any of the variables */
    if( SCIPisGT(scip, maxact - maxabsintval, QUAD_TO_DBL(*cutrhs)) )
       return SCIP_OKAY;
 
+   /* first sort indices, so that in the following sort, the order for coefficients with same absolute value does not depend on how cutinds was initially ordered */
+   SCIPsortInt(cutinds, *cutnnz);
    SCIPsortDownInd(cutinds, compareAbsCoefsQuad, (void*) cutcoefs, *cutnnz);
 
    /* loop over the integral variables and try to tighten the coefficients; see cons_linear for more details */
    for( i = 0; i < *cutnnz; )
+   {
+      SCIP_Real QUAD(val);
+
+      if( cutinds[i] >= nintegralvars )
+      {
+         ++i;
+         continue;
+      }
+
+      QUAD_ARRAY_LOAD(val, cutcoefs, cutinds[i]);
+
+      assert(SCIPvarIsIntegral(vars[cutinds[i]]));
+
+      if( QUAD_TO_DBL(val) < 0.0 && SCIPisLE(scip, maxact + QUAD_TO_DBL(val), QUAD_TO_DBL(*cutrhs)) )
+      {
+         SCIP_Real QUAD(coef);
+         SCIP_Real lb = cutislocal ? SCIPvarGetLbLocal(vars[cutinds[i]]) : SCIPvarGetLbGlobal(vars[cutinds[i]]);
+
+         SCIPquadprecSumQQ(coef, *cutrhs, -maxacttmp);
+
+         if( isintegral )
+         {
+            /* if cut is integral, the true coefficient must also be integral; thus round it to exact integral value */
+            assert(SCIPisFeasIntegral(scip, QUAD_TO_DBL(coef)));
+            QUAD_ASSIGN(coef, SCIPround(scip, QUAD_TO_DBL(coef)));
+         }
+
+         if( QUAD_TO_DBL(coef) > QUAD_TO_DBL(val) )
+         {
+            SCIP_Real QUAD(delta);
+            SCIP_Real QUAD(tmp);
+
+            SCIPquadprecSumQQ(delta, -val, coef);
+            SCIPquadprecProdQD(delta, delta, lb);
+
+            SCIPquadprecSumQQ(tmp, delta, *cutrhs);
+            SCIPdebugMsg(scip, "tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
+               QUAD_TO_DBL(val), QUAD_TO_DBL(coef), QUAD_TO_DBL(*cutrhs), QUAD_TO_DBL(tmp), lb,
+               cutislocal ? SCIPvarGetUbLocal(vars[cutinds[i]]) : SCIPvarGetUbGlobal(vars[cutinds[i]]));
+
+            QUAD_ASSIGN_Q(*cutrhs, tmp);
+
+            assert(!SCIPisPositive(scip, QUAD_TO_DBL(coef)));
+
+            if( SCIPisNegative(scip, QUAD_TO_DBL(coef)) )
+            {
+               SCIPquadprecSumQQ(maxacttmp, maxacttmp, delta);
+               maxact = QUAD_TO_DBL(maxacttmp);
+               QUAD_ARRAY_STORE(cutcoefs, cutinds[i], coef);
+            }
+            else
+            {
+               QUAD_ASSIGN(coef, 0.0);
+               QUAD_ARRAY_STORE(cutcoefs, cutinds[i], coef);
+               --(*cutnnz);
+               cutinds[i] = cutinds[*cutnnz];
+               continue;
+            }
+         }
+      }
+      else if( QUAD_TO_DBL(val) > 0.0 && SCIPisLE(scip, maxact - QUAD_TO_DBL(val), QUAD_TO_DBL(*cutrhs)) )
+      {
+         SCIP_Real QUAD(coef);
+         SCIP_Real ub = cutislocal ? SCIPvarGetUbLocal(vars[cutinds[i]]) : SCIPvarGetUbGlobal(vars[cutinds[i]]);
+
+         SCIPquadprecSumQQ(coef, maxacttmp, -*cutrhs);
+
+         if( isintegral )
+         {
+            /* if cut is integral, the true coefficient must also be integral; thus round it to exact integral value */
+            assert(SCIPisFeasIntegral(scip, QUAD_TO_DBL(coef)));
+            QUAD_ASSIGN(coef, SCIPround(scip, QUAD_TO_DBL(coef)));
+         }
+
+         if( QUAD_TO_DBL(coef) < QUAD_TO_DBL(val) )
+         {
+            SCIP_Real QUAD(delta);
+            SCIP_Real QUAD(tmp);
+
+            SCIPquadprecSumQQ(delta, -val, coef);
+            SCIPquadprecProdQD(delta, delta, ub);
+
+            SCIPquadprecSumQQ(tmp, delta, *cutrhs);
+            SCIPdebugMsg(scip, "tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
+               QUAD_TO_DBL(val), QUAD_TO_DBL(coef), QUAD_TO_DBL(*cutrhs), QUAD_TO_DBL(tmp),
+               cutislocal ? SCIPvarGetLbLocal(vars[cutinds[i]]) : SCIPvarGetLbGlobal(vars[cutinds[i]]), ub);
+
+            QUAD_ASSIGN_Q(*cutrhs, tmp);
+
+            assert(SCIPisGE(scip, QUAD_TO_DBL(coef), 0.0));
+
+            if( SCIPisPositive(scip, QUAD_TO_DBL(coef)) )
+            {
+               SCIPquadprecSumQQ(maxacttmp, maxacttmp, delta);
+               maxact = QUAD_TO_DBL(maxacttmp);
+               QUAD_ARRAY_STORE(cutcoefs, cutinds[i], coef);
+            }
+            else
+            {
+               QUAD_ASSIGN(coef, 0.0);
+               QUAD_ARRAY_STORE(cutcoefs, cutinds[i], coef);
+               --(*cutnnz);
+               cutinds[i] = cutinds[*cutnnz];
+               continue;
+            }
+         }
+      }
+      else /* due to sorting we can stop completely if the precondition was not fulfilled for this variable */
+         break;
+
+      ++i;
+   }
+
+   return SCIP_OKAY;
+}
+
+/** multiplies a parameter for a variable in a row safely (using variable bounds and increasing the rhs)
+ *
+ *  @return the scaled value
+ */
+static
+SCIP_Real scaleValSafely(
+   SCIP*                 scip,               /**< SCIP structure */
+   SCIP_Real             val,                /**< the value that should be scaled */
+   SCIP_Real             scale,              /**< scaling factor */
+   SCIP_Bool             cutislocal,         /**< should local or global bounds be used */
+   SCIP_VAR*             var,                /**< the variable that is relevant */
+   SCIP_Real*            rhschange,          /**< resulting change in rhs of row */
+   SCIP_Bool*            success             /**< was the operation successful? (false if no bounds) */
+   )
+{
+   SCIP_ROUNDMODE previousroundmode;
+   SCIP_INTERVAL valinterval;
+   SCIP_Real ub;
+   SCIP_Real lb;
+   SCIP_Real newval = 0.0;
+
+   assert(SCIPisExact(scip));
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetRoundingModeDownwards();
+
+   *rhschange = 0;
+
+   SCIPintervalSet(&valinterval, val);
+   SCIPintervalMulScalar(SCIPinfinity(scip), &valinterval, valinterval, scale);
+
+   lb = cutislocal ? SCIPvarGetLbLocal(var) : SCIPvarGetLbGlobal(var);
+   ub = cutislocal ? SCIPvarGetUbLocal(var) : SCIPvarGetUbGlobal(var);
+
+   *success = TRUE;
+
+   if( lb > -SCIPinfinity(scip) && lb >= 0 )
+   {
+      SCIPdebugMessage("Lb positive, no change in rhs needed \n");
+      newval = SCIPintervalGetInf(valinterval);
+   }
+   else if(ub < SCIPinfinity(scip) && ub <= 0 )
+   {
+      SCIPdebugMessage("Ub negative, no change in rhs needed \n");
+      newval = SCIPintervalGetSup(valinterval);
+   }
+   else if( lb > -SCIPinfinity(scip) )
+   {
+      newval = SCIPintervalGetInf(valinterval);
+      SCIPintervalSetRoundingModeUpwards();
+      *rhschange = (SCIPintervalGetSup(valinterval) - SCIPintervalGetInf(valinterval)) * (-lb);
+      SCIPdebugMessage("Using lb %.17g corrected by %.17g. Change to rhs: %.17g \n", SCIPvarGetLbGlobal(var), -SCIPintervalGetSup(valinterval) + SCIPintervalGetInf(valinterval), *rhschange);
+   }
+   else if( ub < SCIPinfinity(scip) )
+   {
+      newval = SCIPintervalGetSup(valinterval);
+      SCIPintervalSetRoundingModeUpwards();
+      *rhschange = (SCIPintervalGetSup(valinterval) - SCIPintervalGetInf(valinterval)) * (ub);
+      SCIPdebugMessage("Using ub %.17g corrected by %.17g. Change to rhs: %.17g \n", SCIPvarGetUbGlobal(var), SCIPintervalGetSup(valinterval) - SCIPintervalGetInf(valinterval), *rhschange);
+   }
+   else
+   {
+      *success = FALSE;
+      SCIPintervalSetRoundingMode(previousroundmode);
+      return newval;
+   }
+
+   SCIPintervalSetRoundingMode(previousroundmode);
+
+   return newval;
+}
+
+/** scales the cut and then tightens the coefficients of the given cut based on the maximal activity;
+ *  see cons_linear.c consdataTightenCoefs() for details;
+ *
+ *  This is the safe version of cutTightenCoefs() below.
+ */
+static
+SCIP_RETCODE cutTightenCoefsSafely(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Bool             cutislocal,         /**< is the cut local? */
+   SCIP_Real*            cutcoefs,           /**< array of the non-zero coefficients in the cut */
+   SCIP_Real*            cutrhs,             /**< the right hand side of the cut */
+   int*                  cutinds,            /**< array of the problem indices of variables with a non-zero coefficient in the cut */
+   int*                  cutnnz,             /**< the number of non-zeros in the cut */
+   SCIP_Bool*            redundant           /**< whether the cut was detected to be redundant */
+   )
+{ /*lint --e{644}*/
+   int i;
+   int nintegralvars;
+   SCIP_Bool isintegral = TRUE;
+   SCIP_VAR** vars;
+   SCIP_INTERVAL maxact;
+   SCIP_INTERVAL tmp;
+   SCIP_Real maxabsintval = 0.0;
+   SCIP_Real maxabscontval = 0.0;
+   SCIP_ROUNDMODE previousroundmode;
+   SCIP_MIRINFO* mirinfo = NULL;
+
+   assert(SCIPisExact(scip));
+
+   if( SCIPisCertified(scip)   )
+   {
+      mirinfo = SCIPgetCertificate(scip)->mirinfo[SCIPgetCertificate(scip)->nmirinfos - 1];
+      assert(mirinfo != NULL);
+   }
+
+   SCIPintervalSet(&maxact, 0.0);
+
+   vars = SCIPgetVars(scip);
+   nintegralvars = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
+
+   assert(redundant != NULL);
+   *redundant = FALSE;
+
+   /* compute maximal activity and maximal absolute coefficient values for all and for integral variables in the cut */
+   for( i = 0; i < *cutnnz; ++i )
+   {
+      SCIP_Real val;
+
+      assert(cutinds[i] >= 0);
+      assert(vars[cutinds[i]] != NULL);
+
+      val = cutcoefs[cutinds[i]];
+
+      if( val < 0.0 )
+      {
+         SCIP_Real lb = cutislocal ? SCIPvarGetLbLocal(vars[cutinds[i]]) : SCIPvarGetLbGlobal(vars[cutinds[i]]);
+
+         if( SCIPisInfinity(scip, -lb) )
+            return SCIP_OKAY;
+
+         if( cutinds[i] < nintegralvars )
+            maxabsintval = MAX(maxabsintval, -val);
+         else
+         {
+            maxabscontval = MAX(maxabscontval, -val);
+            isintegral = FALSE;
+         }
+
+         SCIPintervalSet(&tmp, val);
+         SCIPintervalMulScalar(SCIPinfinity(scip), &tmp, tmp, lb);
+         SCIPintervalAdd(SCIPinfinity(scip), &maxact, maxact, tmp);
+      }
+      else
+      {
+         SCIP_Real ub = cutislocal ? SCIPvarGetUbLocal(vars[cutinds[i]]) : SCIPvarGetUbGlobal(vars[cutinds[i]]);
+
+         if( SCIPisInfinity(scip, ub) )
+            return SCIP_OKAY;
+
+         if( cutinds[i] < nintegralvars )
+            maxabsintval = MAX(maxabsintval, val);
+         else
+         {
+            maxabscontval = MAX(maxabscontval, val);
+            isintegral = FALSE;
+         }
+
+         SCIPintervalSet(&tmp, val);
+         SCIPintervalMulScalar(SCIPinfinity(scip), &tmp, tmp, ub);
+         SCIPintervalAdd(SCIPinfinity(scip), &maxact, maxact, tmp);
+      }
+   }
+
+   /* cut is redundant in activity bounds */
+   if( SCIPintervalGetSup(maxact) <= *cutrhs )
+   {
+      *redundant = TRUE;
+      return SCIP_OKAY;
+   }
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+
+   /* cut is only on integral variables, try to scale to integral coefficients */
+   if( isintegral )
+   {
+      SCIP_Real equiscale;
+      SCIP_Real intscalar;
+      SCIP_Bool success;
+      SCIP_Real* intcoeffs;
+      SCIP_Real rhschange;
+
+      SCIP_CALL( SCIPallocBufferArray(scip, &intcoeffs, *cutnnz) );
+
+      equiscale = 1.0 / MAX(maxabscontval, maxabsintval);
+
+      for( i = 0; i < *cutnnz; ++i )
+      {
+         SCIP_Real val;
+
+         val = cutcoefs[cutinds[i]];
+         val *= equiscale;
+
+         intcoeffs[i] = val;
+      }
+
+      SCIP_CALL( SCIPcalcIntegralScalar(intcoeffs, *cutnnz, -SCIPsumepsilon(scip), SCIPepsilon(scip),
+            (SCIP_Longint)scip->set->sepa_maxcoefratio, scip->set->sepa_maxcoefratio, &intscalar, &success) );
+
+      SCIPfreeBufferArray(scip, &intcoeffs);
+
+      if( success )
+      {
+         /* if successful, apply the scaling */
+         SCIPintervalSetRoundingModeUpwards();
+         intscalar *= equiscale;
+
+         *cutrhs *= intscalar;
+
+         if( SCIPisCertified(scip) )
+         {
+            assert(mirinfo != NULL);
+            mirinfo->scale = intscalar;
+         }
+
+         for( i = 0; i < *cutnnz; )
+         {
+            SCIP_Real val;
+            SCIP_Real intval;
+
+            val = cutcoefs[cutinds[i]];
+            val = scaleValSafely(scip, val, intscalar, cutislocal, vars[cutinds[i]], &rhschange, &success);
+
+            *cutrhs += rhschange;
+
+            if( !success )
+            {
+               /* TODO maybe change the coefficient to the other value instead of discarding the cut? */
+               *redundant = TRUE;
+               SCIPintervalSetRoundingMode(previousroundmode);
+               return SCIP_OKAY;
+            }
+            intval = SCIPround(scip, val);
+
+            if( chgCoeffWithBoundSafely(scip, vars[cutinds[i]], val, intval, cutislocal, cutrhs) )
+            {
+               /* TODO maybe change the coefficient to the other value instead of discarding the cut? */
+               SCIPintervalSetRoundingMode(previousroundmode);
+               *redundant = TRUE;
+               return SCIP_OKAY;
+            }
+
+            if( intval != 0.0 )
+            {
+               val = intval;
+               cutcoefs[cutinds[i]] = val;
+               ++i;
+            }
+            else
+            {
+               /* this must not be -0.0, otherwise the clean buffer memory is not cleared properly */
+               val = 0.0;
+               cutcoefs[cutinds[i]] = val;
+               --(*cutnnz);
+               cutinds[i] = cutinds[*cutnnz];
+            }
+         }
+
+         if( SCIPisCertified(scip) )
+         {
+            assert(mirinfo != NULL);
+            mirinfo->unroundedrhs = *cutrhs;
+         }
+         *cutrhs = floor(*cutrhs); /*lint !e835*/
+
+         /* recompute the maximal activity after scaling to integral values */
+         SCIPintervalSet(&maxact, 0.0);
+         maxabsintval = 0.0;
+
+         for( i = 0; i < *cutnnz; ++i )
+         {
+            SCIP_Real val;
+
+            assert(cutinds[i] >= 0);
+            assert(vars[cutinds[i]] != NULL);
+
+            val = cutcoefs[cutinds[i]];
+
+            if( val < 0.0 )
+            {
+               SCIP_Real lb = cutislocal ? SCIPvarGetLbLocal(vars[cutinds[i]]) : SCIPvarGetLbGlobal(vars[cutinds[i]]);
+
+               maxabsintval = MAX(maxabsintval, -val);
+
+               SCIPintervalSet(&tmp, val);
+               SCIPintervalMulScalar(SCIPinfinity(scip), &tmp, tmp, lb);
+               SCIPintervalAdd(SCIPinfinity(scip), &maxact, maxact, tmp);
+            }
+            else
+            {
+               SCIP_Real ub = cutislocal ? SCIPvarGetUbLocal(vars[cutinds[i]]) : SCIPvarGetUbGlobal(vars[cutinds[i]]);
+
+               maxabsintval = MAX(maxabsintval, val);
+
+               SCIPintervalSet(&tmp, val);
+               SCIPintervalMulScalar(SCIPinfinity(scip), &tmp, tmp, ub);
+               SCIPintervalAdd(SCIPinfinity(scip), &maxact, maxact, tmp);
+            }
+         }
+
+         assert(EPSISINT(SCIPintervalGetSup(maxact), 1e-4));/*lint !e666*/
+         /* check again for redundancy */
+         if( SCIPisFeasLE(scip, SCIPintervalGetSup(maxact), *cutrhs) )
+         {
+            *redundant = TRUE;
+            SCIPintervalSetRoundingMode(previousroundmode);
+            return SCIP_OKAY;
+         }
+      }
+      else
+      {
+         /* otherwise, apply the equilibrium scaling */
+
+         /* perform the scaling */
+         SCIPintervalMulScalar(SCIPinfinity(scip), &maxact, maxact, equiscale);
+         SCIPintervalSetRoundingModeUpwards();
+
+         *cutrhs *= equiscale;
+         maxabsintval *= equiscale;
+         if( SCIPisCertified(scip) )
+         {
+            assert(mirinfo != NULL);
+            mirinfo->scale = equiscale;
+         }
+
+         for( i = 0; i < *cutnnz; ++i )
+         {
+            SCIP_Real val;
+
+            val = cutcoefs[cutinds[i]];
+            val = scaleValSafely(scip, val, equiscale, cutislocal, vars[cutinds[i]], &rhschange, &success);
+
+            if( !success )
+            {
+               *redundant = TRUE;
+               SCIPintervalSetRoundingMode(previousroundmode);
+               return SCIP_OKAY;
+            }
+            cutcoefs[cutinds[i]] = val;
+            *cutrhs += rhschange;
+         }
+      }
+   }
+   else
+   {
+      /* cut has integer and continuous variables, so scale it to equilibrium */
+      SCIP_Real scale;
+      SCIP_Real maxabsval;
+      SCIP_Bool success;
+      SCIP_Real rhschange;
+
+      maxabsval = SCIPintervalGetSup(maxact) - *cutrhs;
+      maxabsval = MIN(maxabsval, maxabsintval);
+      maxabsval = MAX(maxabsval, maxabscontval);
+
+      scale = 1.0 / maxabsval; /*lint !e795*/
+
+      /* perform the scaling */
+      SCIPintervalSet(&maxact, scale);
+      SCIPintervalSetRoundingModeUpwards();
+      *cutrhs *= scale;
+      maxabsintval *= scale;
+      if( SCIPisCertified(scip) )
+      {
+         assert(mirinfo != NULL);
+         mirinfo->scale = scale;
+      }
+
+      for( i = 0; i < *cutnnz; ++i )
+      {
+         SCIP_Real val;
+
+         val = cutcoefs[cutinds[i]];
+         val = scaleValSafely(scip, val, scale, cutislocal, vars[cutinds[i]], &rhschange, &success);
+
+         *cutrhs += rhschange;
+
+         if( !success )
+         {
+            *redundant = TRUE;
+            SCIPintervalSetRoundingMode(previousroundmode);
+            return SCIP_OKAY;
+         }
+         cutcoefs[cutinds[i]] = val;
+      }
+   }
+
+   /* no coefficient tightening can be performed since the precondition doesn't hold for any of the variables */
+   if( SCIPisGT(scip, SCIPintervalGetSup(maxact) - maxabsintval, *cutrhs) )
+   {
+      SCIPintervalSetRoundingMode(previousroundmode);
+      return SCIP_OKAY;
+   }
+
+   SCIPsortDownInd(cutinds, compareAbsCoefs, (void*) cutcoefs, *cutnnz);
+
+#ifdef SCIP_DISABLED_CODE
+   /** @todo implement and certify coefficient tightening for cuts in exact solving mode */
+   /* loop over the integral variables and try to tighten the coefficients; see cons_linear for more details */
+   for( i = 0; i < *cutnnz && FALSE; )
    {
       SCIP_Real QUAD(val);
 
@@ -1099,9 +2101,11 @@ SCIP_RETCODE cutTightenCoefsQuad(
 
       ++i;
    }
+#endif /*lint --e{438}*/
 
    return SCIP_OKAY;
 }
+
 
 /** scales the cut and then tightens the coefficients of the given cut based on the maximal activity;
  *  see cons_linear.c consdataTightenCoefs() for details; the cut is given in a semi-sparse array;
@@ -1126,6 +2130,8 @@ SCIP_RETCODE cutTightenCoefs(
    SCIP_Real maxabsintval = 0.0;
    SCIP_Real maxabscontval = 0.0;
 
+   assert(!SCIPisExact(scip));
+
    QUAD_ASSIGN(maxacttmp, 0.0);
 
    vars = SCIPgetVars(scip);
@@ -1138,6 +2144,7 @@ SCIP_RETCODE cutTightenCoefs(
    for( i = 0; i < *cutnnz; ++i )
    {
       SCIP_Real val;
+      SCIP_Real QUAD(quadprod);
 
       assert(cutinds[i] >= 0);
       assert(vars[cutinds[i]] != NULL);
@@ -1159,7 +2166,8 @@ SCIP_RETCODE cutTightenCoefs(
             isintegral = FALSE;
          }
 
-         SCIPquadprecSumQD(maxacttmp, maxacttmp, val * lb);
+         SCIPquadprecProdDD(quadprod, val, lb);
+         SCIPquadprecSumQQ(maxacttmp, maxacttmp, quadprod);
       }
       else
       {
@@ -1176,7 +2184,8 @@ SCIP_RETCODE cutTightenCoefs(
             isintegral = FALSE;
          }
 
-         SCIPquadprecSumQD(maxacttmp, maxacttmp, val * ub);
+         SCIPquadprecProdDD(quadprod, val, ub);
+         SCIPquadprecSumQQ(maxacttmp, maxacttmp, quadprod);
       }
    }
 
@@ -1210,7 +2219,7 @@ SCIP_RETCODE cutTightenCoefs(
          intcoeffs[i] = val;
       }
 
-      SCIP_CALL( SCIPcalcIntegralScalar(intcoeffs, *cutnnz, -SCIPsumepsilon(scip), SCIPepsilon(scip),
+      SCIP_CALL( SCIPcalcIntegralScalar(intcoeffs, *cutnnz, -SCIPsumepsilon(scip), SCIPsumepsilon(scip),
             (SCIP_Longint)scip->set->sepa_maxcoefratio, scip->set->sepa_maxcoefratio, &intscalar, &success) );
 
       SCIPfreeBufferArray(scip, &intcoeffs);
@@ -1219,7 +2228,6 @@ SCIP_RETCODE cutTightenCoefs(
       {
          /* if successful, apply the scaling */
          intscalar *= equiscale;
-
          SCIPquadprecProdQD(*cutrhs, *cutrhs, intscalar);
 
          for( i = 0; i < *cutnnz; )
@@ -1262,6 +2270,7 @@ SCIP_RETCODE cutTightenCoefs(
          for( i = 0; i < *cutnnz; ++i )
          {
             SCIP_Real val;
+            SCIP_Real QUAD(quadprod);
 
             assert(cutinds[i] >= 0);
             assert(vars[cutinds[i]] != NULL);
@@ -1274,9 +2283,8 @@ SCIP_RETCODE cutTightenCoefs(
 
                maxabsintval = MAX(maxabsintval, -val);
 
-               val *= lb;
-
-               SCIPquadprecSumQD(maxacttmp, maxacttmp, val);
+               SCIPquadprecProdDD(quadprod, val, lb);
+               SCIPquadprecSumQQ(maxacttmp, maxacttmp, quadprod);
             }
             else
             {
@@ -1284,24 +2292,14 @@ SCIP_RETCODE cutTightenCoefs(
 
                maxabsintval = MAX(maxabsintval, val);
 
-               val *= ub;
-
-               SCIPquadprecSumQD(maxacttmp, maxacttmp, val);
+               SCIPquadprecProdDD(quadprod, val, ub);
+               SCIPquadprecSumQQ(maxacttmp, maxacttmp, quadprod);
             }
          }
 
-         maxact = QUAD_TO_DBL(maxacttmp);
-
-         assert(EPSISINT(maxact, 1e-4));
-         maxact = SCIPround(scip, maxact);
-         QUAD_ASSIGN(maxacttmp, maxact);
-
-         /* check again for redundancy */
-         if( SCIPisFeasLE(scip, maxact, QUAD_TO_DBL(*cutrhs)) )
-         {
-            *redundant = TRUE;
-            return SCIP_OKAY;
-         }
+         assert(EPSISINT(QUAD_TO_DBL(maxacttmp), 1e-4));
+         SCIPquadprecSumQD(maxacttmp, maxacttmp, 0.5);
+         SCIPquadprecFloorQ(maxacttmp, maxacttmp);
       }
       else
       {
@@ -1310,7 +2308,6 @@ SCIP_RETCODE cutTightenCoefs(
 
          /* perform the scaling */
          SCIPquadprecProdQD(maxacttmp, maxacttmp, equiscale);
-
          SCIPquadprecProdQD(*cutrhs, *cutrhs, equiscale);
          maxabsintval *= equiscale;
 
@@ -1332,8 +2329,6 @@ SCIP_RETCODE cutTightenCoefs(
 
       /* perform the scaling */
       SCIPquadprecProdQD(maxacttmp, maxacttmp, scale);
-      maxact = QUAD_TO_DBL(maxacttmp);
-
       SCIPquadprecProdQD(*cutrhs, *cutrhs, scale);
       maxabsintval *= scale;
 
@@ -1341,10 +2336,21 @@ SCIP_RETCODE cutTightenCoefs(
          cutcoefs[cutinds[i]] *= scale;
    }
 
+   maxact = QUAD_TO_DBL(maxacttmp);
+
+   /* check again for redundancy after scaling */
+   if( SCIPisFeasLE(scip, maxact, QUAD_TO_DBL(*cutrhs)) )
+   {
+      *redundant = TRUE;
+      return SCIP_OKAY;
+   }
+
    /* no coefficient tightening can be performed since the precondition doesn't hold for any of the variables */
    if( SCIPisGT(scip, maxact - maxabsintval, QUAD_TO_DBL(*cutrhs)) )
       return SCIP_OKAY;
 
+   /* first sort indices, so that in the following sort, the order for coefficients with same absolute value does not depend on how cutinds was initially ordered */
+   SCIPsortInt(cutinds, *cutnnz);
    SCIPsortDownInd(cutinds, compareAbsCoefs, (void*) cutcoefs, *cutnnz);
 
    /* loop over the integral variables and try to tighten the coefficients; see cons_linear for more details */
@@ -1385,7 +2391,7 @@ SCIP_RETCODE cutTightenCoefs(
             SCIPquadprecProdQD(delta, delta, lb);
 
             SCIPquadprecSumQQ(tmp, delta, *cutrhs);
-            SCIPdebugPrintf("tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
+            SCIPdebugMsg(scip, "tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
                val, QUAD_TO_DBL(coef), QUAD_TO_DBL(*cutrhs), QUAD_TO_DBL(tmp), lb,
                cutislocal ? SCIPvarGetUbLocal(vars[cutinds[i]]) : SCIPvarGetUbGlobal(vars[cutinds[i]]));
 
@@ -1431,7 +2437,7 @@ SCIP_RETCODE cutTightenCoefs(
             SCIPquadprecProdQD(delta, delta, ub);
 
             SCIPquadprecSumQQ(tmp, delta, *cutrhs);
-            SCIPdebugPrintf("tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
+            SCIPdebugMsg(scip, "tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
                val, QUAD_TO_DBL(coef), QUAD_TO_DBL(*cutrhs), QUAD_TO_DBL(tmp),
                cutislocal ? SCIPvarGetLbLocal(vars[cutinds[i]]) : SCIPvarGetLbGlobal(vars[cutinds[i]]), ub);
 
@@ -1500,6 +2506,8 @@ SCIP_Bool SCIPcutsTightenCoefficients(
 
    for( i = 0; i < *cutnnz; ++i )
    {
+      SCIP_Real QUAD(quadprod);
+
       assert(cutinds[i] >= 0);
       assert(vars[cutinds[i]] != NULL);
 
@@ -1518,7 +2526,8 @@ SCIP_Bool SCIPcutsTightenCoefficients(
          else
             absvals[i] = 0.0;
 
-         SCIPquadprecSumQD(maxacttmp, maxacttmp, lb * cutcoefs[i]);
+         SCIPquadprecProdDD(quadprod, lb, cutcoefs[i]);
+         SCIPquadprecSumQQ(maxacttmp, maxacttmp, quadprod);
       }
       else
       {
@@ -1535,7 +2544,8 @@ SCIP_Bool SCIPcutsTightenCoefficients(
          else
             absvals[i] = 0.0;
 
-         SCIPquadprecSumQD(maxacttmp, maxacttmp, ub * cutcoefs[i]);
+         SCIPquadprecProdDD(quadprod, ub, cutcoefs[i]);
+         SCIPquadprecSumQQ(maxacttmp, maxacttmp, quadprod);
       }
    }
 
@@ -1569,7 +2579,7 @@ SCIP_Bool SCIPcutsTightenCoefficients(
          SCIP_Real coef = (*cutrhs) - maxact;
          SCIP_Real lb = cutislocal ? SCIPvarGetLbLocal(vars[cutinds[i]]) : SCIPvarGetLbGlobal(vars[cutinds[i]]);
 
-         coef = floor(coef);
+         coef = SCIPfloor(scip, coef);
 
          if( coef > cutcoefs[i] )
          {
@@ -1580,7 +2590,7 @@ SCIP_Bool SCIPcutsTightenCoefficients(
             SCIPquadprecProdQD(delta, delta, lb);
 
             SCIPquadprecSumQD(tmp, delta, *cutrhs);
-            SCIPdebugPrintf("tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
+            SCIPdebugMsg(scip, "tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
                cutcoefs[i], coef, (*cutrhs), QUAD_TO_DBL(tmp), lb,
                cutislocal ? SCIPvarGetUbLocal(vars[cutinds[i]]) : SCIPvarGetUbGlobal(vars[cutinds[i]]));
 
@@ -1610,7 +2620,7 @@ SCIP_Bool SCIPcutsTightenCoefficients(
          SCIP_Real coef = maxact - (*cutrhs);
          SCIP_Real ub = cutislocal ? SCIPvarGetUbLocal(vars[cutinds[i]]) : SCIPvarGetUbGlobal(vars[cutinds[i]]);
 
-         coef = ceil(coef);
+         coef = SCIPceil(scip, coef);
 
          if( coef < cutcoefs[i] )
          {
@@ -1621,7 +2631,7 @@ SCIP_Bool SCIPcutsTightenCoefficients(
             SCIPquadprecProdQD(delta, delta, ub);
 
             SCIPquadprecSumQD(tmp, delta, *cutrhs);
-            SCIPdebugPrintf("tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
+            SCIPdebugMsg(scip, "tightened coefficient from %g to %g; rhs changed from %g to %g; the bounds are [%g,%g]\n",
                cutcoefs[i], coef, (*cutrhs), QUAD_TO_DBL(tmp),
                cutislocal ? SCIPvarGetLbLocal(vars[cutinds[i]]) : SCIPvarGetLbGlobal(vars[cutinds[i]]), ub);
 
@@ -1659,7 +2669,13 @@ SCIP_Bool SCIPcutsTightenCoefficients(
 /* =========================================== aggregation row =========================================== */
 
 
-/** create an empty aggregation row */
+/** create an empty aggregation row
+ *
+ *  @note By default, this data structure uses quad precision via double-double arithmetic, i.e., it allocates a
+ *        SCIP_Real array of length two times SCIPgetNVars() for storing the coefficients.  In exact solving mode, we
+ *        cannot use quad precision because we need to control the ronding mode, hence only the first SCIPgetNVars()
+ *        entries are used.
+ */
 SCIP_RETCODE SCIPaggrRowCreate(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_AGGRROW**        aggrrow             /**< pointer to return aggregation row */
@@ -1804,6 +2820,7 @@ SCIP_RETCODE SCIPaggrRowAddRow(
    int                   sidetype            /**< specify row side type (-1 = lhs, 0 = automatic, 1 = rhs) */
    )
 {
+   SCIP_Real QUAD(quadprod);
    SCIP_Real sideval;
    SCIP_Bool uselhs;
    int i;
@@ -1865,10 +2882,129 @@ SCIP_RETCODE SCIPaggrRowAddRow(
          sideval = SCIPfloor(scip, sideval); /* row is integral: round right hand side up */
    }
 
-   SCIPquadprecSumQD(aggrrow->rhs, aggrrow->rhs, weight * sideval);
+   SCIPquadprecProdDD(quadprod, weight, sideval);
+   SCIPquadprecSumQQ(aggrrow->rhs, aggrrow->rhs, quadprod);
 
    /* add up coefficients */
    SCIP_CALL( varVecAddScaledRowCoefsQuad(aggrrow->inds, aggrrow->vals, &aggrrow->nnz, row, weight) );
+
+   return SCIP_OKAY;
+}
+
+/** add weighted row to aggregation row
+ *
+ *  @note this method is the variant of SCIPaggrRowAddRow that is safe to use in exact solving mode
+ */
+SCIP_RETCODE SCIPaggrRowAddRowSafely(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_AGGRROW*         aggrrow,            /**< aggregation row */
+   SCIP_ROW*             row,                /**< row to add to aggregation row */
+   SCIP_Real             weight,             /**< scale for adding given row to aggregation row */
+   int                   sidetype,           /**< specify row side type (-1 = lhs, 0 = automatic, 1 = rhs) */
+   SCIP_Bool*            success             /**< was the row added successfully */
+   )
+{
+   SCIP_Real sideval;
+   SCIP_Real sidevalchg;
+   SCIP_Bool uselhs;
+   SCIP_ROW* userow;
+   SCIP_ROWEXACT* rowexact;
+   SCIP_ROUNDMODE previousroundmode;
+   int i;
+
+   assert(SCIPisExact(scip));
+   assert(success != NULL);
+
+   /* update local flag */
+   aggrrow->local = aggrrow->local || row->local;
+
+   /* update rank */
+   aggrrow->rank = MAX(row->rank, aggrrow->rank);
+
+   i = aggrrow->nrows++;
+
+   if( aggrrow->nrows > aggrrow->rowssize )
+   {
+      int newsize = SCIPcalcMemGrowSize(scip, aggrrow->nrows);
+      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &aggrrow->rowsinds, aggrrow->rowssize, newsize) );
+      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &aggrrow->slacksign, aggrrow->rowssize, newsize) );
+      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &aggrrow->rowweights, aggrrow->rowssize, newsize) );
+      aggrrow->rowssize = newsize;
+   }
+   aggrrow->rowsinds[i] = SCIProwGetLPPos(row);
+   aggrrow->rowweights[i] = weight;
+
+   if( sidetype == -1 )
+   {
+      assert(!SCIPisInfinity(scip, -row->lhs));
+      uselhs = TRUE;
+   }
+   else if( sidetype == 1 )
+   {
+      assert(!SCIPisInfinity(scip, row->rhs));
+      uselhs = FALSE;
+   }
+   else
+   {
+      /* Automatically decide, whether we want to use the left or the right hand side of the row in the summation.
+       * If possible, use the side that leads to a positive slack value in the summation.
+       */
+      if( SCIPisInfinity(scip, row->rhs) || (!SCIPisInfinity(scip, -row->lhs) && weight < 0.0) )
+         uselhs = TRUE;
+      else
+         uselhs = FALSE;
+   }
+   rowexact = SCIProwGetRowExact(row);
+   if( !SCIProwExactHasFpRelax(rowexact) )
+   {
+      *success = FALSE;
+      return SCIP_OKAY;
+   }
+   else if( SCIProwExactGetRowRhs(rowexact) != NULL && weight >= 0.0 )
+      userow = SCIProwExactGetRowRhs(rowexact);
+   else
+      userow = row;
+
+   aggrrow->slacksign[i] = uselhs ? -1 : 1;
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+
+   if( uselhs )
+   {
+      SCIPintervalSetRoundingModeDownwards();
+      sideval = userow->lhs - userow->constant;
+#ifdef SCIP_DISABLED_CODE
+      /* this is disabled because we can't certify it yet in exact solving mode; if enabled change also in cutsSubstituteMIRSafely() */
+      /* row is integral? round left hand side up */
+      if( userow->integral )
+         sideval = ceil(sideval)
+#endif
+   }
+   else
+   {
+      SCIPintervalSetRoundingModeUpwards();
+      sideval = userow->rhs - userow->constant;
+#ifdef SCIP_DISABLED_CODE
+      /* this is disabled because we can't certify it yet in exact solving mode; if enabled change also in cutsSubstituteMIRSafely() */
+      /* row is integral? round right hand side down */
+      if( userow->integral )
+         sideval = floor(sideval);
+#endif
+   }
+
+   SCIPintervalSetRoundingModeUpwards();
+   sidevalchg = QUAD_TO_DBL(aggrrow->rhs);
+   sidevalchg += sideval * weight;
+   QUAD_ASSIGN(aggrrow->rhs, sidevalchg);
+
+   /* add up coefficients */
+   *success = TRUE;
+   SCIP_CALL( varVecAddScaledRowCoefsSafely(scip, aggrrow->inds, aggrrow->vals, &aggrrow->nnz, userow, weight, &sidevalchg, success) );
+
+   sidevalchg += QUAD_TO_DBL(aggrrow->rhs);
+   QUAD_ASSIGN(aggrrow->rhs, sidevalchg);
+
+   SCIPintervalSetRoundingMode(previousroundmode);
 
    return SCIP_OKAY;
 }
@@ -1968,20 +3104,22 @@ SCIP_RETCODE SCIPaggrRowAddObjectiveFunction(
          if( SCIPisZero(scip, scale * SCIPvarGetObj(vars[i])) )
             continue;
 
-         QUAD_ASSIGN(val, scale * SCIPvarGetObj(vars[i]));
+         QUAD_ASSIGN(val, scale * SCIPvarGetObj(vars[i])); /*lint !e665*/
          QUAD_ARRAY_STORE(aggrrow->vals, i, val);
          aggrrow->inds[aggrrow->nnz++] = i;
       }
 
       /* add right-hand side value */
-      QUAD_ASSIGN(aggrrow->rhs, scale * rhs);
+      QUAD_ASSIGN(aggrrow->rhs, scale * rhs); /*lint !e665*/
    }
    else
    {
       int i;
+      SCIP_Real QUAD(quadprod);
       /* add the non-zeros to the aggregation row and keep non-zero index up to date */
       for( i = 0 ; i < nvars; ++i )
       {
+         SCIP_Real varobj;
          assert(SCIPvarGetProbindex(vars[i]) == i);
 
          /* skip all variables with zero objective coefficient */
@@ -1993,7 +3131,9 @@ SCIP_RETCODE SCIPaggrRowAddObjectiveFunction(
          if( QUAD_HI(val) == 0.0 )
             aggrrow->inds[aggrrow->nnz++] = i;
 
-         SCIPquadprecSumQD(val, val, scale * SCIPvarGetObj(vars[i]));
+         varobj = SCIPvarGetObj(vars[i]);
+         SCIPquadprecProdDD(quadprod, scale, varobj);
+         SCIPquadprecSumQQ(val, val, quadprod);
 
          /* the value must not be exactly zero due to sparsity pattern */
          QUAD_HI(val) = NONZERO(QUAD_HI(val));
@@ -2003,7 +3143,8 @@ SCIP_RETCODE SCIPaggrRowAddObjectiveFunction(
       }
 
       /* add right-hand side value */
-      SCIPquadprecSumQD(aggrrow->rhs, aggrrow->rhs, scale * rhs);
+      SCIPquadprecProdDD(quadprod, scale, rhs);
+      SCIPquadprecSumQQ(aggrrow->rhs, aggrrow->rhs, quadprod);
    }
 
    return SCIP_OKAY;
@@ -2022,6 +3163,7 @@ SCIP_RETCODE SCIPaggrRowAddCustomCons(
    SCIP_Bool             local               /**< is constraint only valid locally */
    )
 {
+   SCIP_Real QUAD(quadprod);
    int i;
 
    assert(weight >= 0.0);
@@ -2034,7 +3176,8 @@ SCIP_RETCODE SCIPaggrRowAddCustomCons(
    aggrrow->rank = MAX(rank, aggrrow->rank);
 
    /* add right hand side value */
-   SCIPquadprecSumQD(aggrrow->rhs, aggrrow->rhs, weight * rhs);
+   SCIPquadprecProdDD(quadprod, weight, rhs);
+   SCIPquadprecSumQQ(aggrrow->rhs, aggrrow->rhs, quadprod);
 
    /* add the non-zeros to the aggregation row and keep non-zero index up to date */
    for( i = 0 ; i < len; ++i )
@@ -2047,7 +3190,8 @@ SCIP_RETCODE SCIPaggrRowAddCustomCons(
       if( QUAD_HI(val) == 0.0 )
          aggrrow->inds[aggrrow->nnz++] = probindex;
 
-      SCIPquadprecSumQD(val, val, vals[i] * weight);
+      SCIPquadprecProdDD(quadprod, vals[i], weight);
+      SCIPquadprecSumQQ(val, val, quadprod);
 
       /* the value must not be exactly zero due to sparsity pattern */
       QUAD_HI(val) = NONZERO(QUAD_HI(val));
@@ -2057,6 +3201,28 @@ SCIP_RETCODE SCIPaggrRowAddCustomCons(
    }
 
    return SCIP_OKAY;
+}
+
+/** version for use in exact solving mode of SCIPaggrRowClear() */
+void SCIPaggrRowClearSafely(
+   SCIP_AGGRROW*         aggrrow             /**< the aggregation row */
+   )
+{
+   int i;
+
+   /* in exact solving mode, we do not use quad precision, because we need to control the rounding mode; hence, we only
+    * use and clear the first SCIPgetNVars() entries
+    */
+   for( i = 0; i < aggrrow->nnz; ++i )
+   {
+      aggrrow->vals[aggrrow->inds[i]] = 0.0;
+   }
+
+   aggrrow->nnz = 0;
+   aggrrow->nrows = 0;
+   aggrrow->rank = 0;
+   QUAD_ASSIGN(aggrrow->rhs, 0.0);
+   aggrrow->local = FALSE;
 }
 
 /** clear all entries int the aggregation row but don't free memory */
@@ -2093,8 +3259,10 @@ SCIP_Real SCIPaggrRowCalcEfficacyNorm(
    return calcEfficacyNormQuad(scip, aggrrow->vals, aggrrow->inds, aggrrow->nnz);
 }
 
-/** Adds one row to the aggregation row. Differs from SCIPaggrRowAddRow() by providing some additional
- *  parameters required for SCIPaggrRowSumRows()
+/** adds one row to the aggregation row
+ *
+ *  @note this method differs from SCIPaggrRowAddRow() by providing some additional parameters required for
+ *        SCIPaggrRowSumRows()
  */
 static
 SCIP_RETCODE addOneRow(
@@ -2109,6 +3277,7 @@ SCIP_RETCODE addOneRow(
    SCIP_Bool*            rowtoolong          /**< is the aggregated row too long */
    )
 {
+   SCIP_Real QUAD(quadprod);
    SCIP_Real sideval;
    SCIP_Bool uselhs;
    int i;
@@ -2171,7 +3340,8 @@ SCIP_RETCODE addOneRow(
    }
 
    /* add right hand side, update rank and local flag */
-   SCIPquadprecSumQD(aggrrow->rhs, aggrrow->rhs, sideval * weight);
+   SCIPquadprecProdDD(quadprod, sideval, weight);
+   SCIPquadprecSumQQ(aggrrow->rhs, aggrrow->rhs, quadprod);
    aggrrow->rank = MAX(aggrrow->rank, row->rank);
    aggrrow->local = aggrrow->local || row->local;
 
@@ -2201,8 +3371,165 @@ SCIP_RETCODE addOneRow(
    return SCIP_OKAY;
 }
 
-/** aggregate rows using the given weights; the current content of the aggregation
- *  row, \p aggrrow, gets overwritten
+/** adds one row to the aggregation row
+ *
+ *  @note this method differs from SCIPaggrRowAddRowSafely() by providing some additional parameters required for
+ *        SCIPaggrRowSumRows()
+ *
+ *  @note this method is the variant of addOneRow() that is safe to use in exact solving mode
+ */
+static
+SCIP_RETCODE addOneRowSafely(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_AGGRROW*         aggrrow,            /**< the aggregation row */
+   SCIP_ROW*             row,                /**< the row to add */
+   SCIP_Real             weight,             /**< weight of row to add */
+   SCIP_Bool             sidetypebasis,      /**< choose sidetypes of row (lhs/rhs) based on basis information? */
+   SCIP_Bool             allowlocal,         /**< should local rows allowed to be used? */
+   int                   negslack,           /**< should negative slack variables allowed to be used? (0: no, 1: only for integral rows, 2: yes) */
+   int                   maxaggrlen,         /**< maximal length of aggregation row */
+   SCIP_Bool*            rowtoolong,         /**< is the aggregated row too long */
+   SCIP_Bool*            rowused,            /**< was the row really added? */
+   SCIP_Bool*            success,            /**< was the row added successfully? */
+   SCIP_Bool*            lhsused             /**< was the lhs or the rhs of the row used? */
+   )
+{
+   SCIP_Real sideval;
+   SCIP_Real sidevalchg;
+   SCIP_Bool uselhs;
+   SCIP_ROW* userow;
+   SCIP_ROWEXACT* rowexact;
+   SCIP_ROUNDMODE previousroundmode;
+   int i;
+
+   assert(SCIPisExact(scip));
+   assert(rowtoolong != NULL);
+   *rowtoolong = FALSE;
+   *rowused = FALSE;
+
+   if( SCIPisFeasZero(scip, weight) || SCIProwIsModifiable(row) || (SCIProwIsLocal(row) && !allowlocal) )
+   {
+      return SCIP_OKAY;
+   }
+
+   if( sidetypebasis && !SCIPisEQ(scip, SCIProwGetLhs(row), SCIProwGetRhs(row)) )
+   {
+      SCIP_BASESTAT stat = SCIProwGetBasisStatus(row);
+
+      if( stat == SCIP_BASESTAT_LOWER )
+      {
+         assert( ! SCIPisInfinity(scip, -SCIProwGetLhs(row)) );
+         uselhs = TRUE;
+      }
+      else if( stat == SCIP_BASESTAT_UPPER )
+      {
+         assert( ! SCIPisInfinity(scip, SCIProwGetRhs(row)) );
+         uselhs = FALSE;
+      }
+      else if( SCIPisInfinity(scip, SCIProwGetRhs(row)) || (weight < 0.0 && ! SCIPisInfinity(scip, -SCIProwGetLhs(row))) )
+         uselhs = TRUE;
+      else
+         uselhs = FALSE;
+   }
+   else if( (weight < 0.0 && !SCIPisInfinity(scip, -row->lhs)) || SCIPisInfinity(scip, row->rhs) )
+      uselhs = TRUE;
+   else
+      uselhs = FALSE;
+
+   rowexact = SCIProwGetRowExact(row);
+   if( !SCIProwExactHasFpRelax(rowexact) )
+   {
+      *success = FALSE;
+      return SCIP_OKAY;
+   }
+   else if( SCIProwExactGetRowRhs(rowexact) != NULL && weight >= 0.0 )
+      userow = SCIProwExactGetRowRhs(rowexact);
+   else
+      userow = row;
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+
+   if( uselhs )
+   {
+      *lhsused = TRUE;
+      assert( ! SCIPisInfinity(scip, -SCIProwGetLhs(row)) );
+
+      if( weight > 0.0 && ((negslack == 0) || (negslack == 1 && !row->integral)) )
+         return SCIP_OKAY;
+
+      SCIPintervalSetRoundingModeDownwards();
+
+      sideval = userow->lhs - userow->constant;
+#ifdef SCIP_DISABLED_CODE
+      /* this is disabled because we can't certify it yet in exact solving mode; if enabled change also in cutsSubstituteMIRSafely() */
+      /* row is integral? round left hand side up */
+      if( userow->integral )
+         sideval = ceil(sideval);
+#endif
+   }
+   else
+   {
+      *lhsused = FALSE;
+      assert( ! SCIPisInfinity(scip, SCIProwGetRhs(row)) );
+
+      if( weight < 0.0 && ((negslack == 0) || (negslack == 1 && !row->integral)) )
+         return SCIP_OKAY;
+
+      SCIPintervalSetRoundingModeUpwards();
+
+      sideval = userow->rhs - userow->constant;
+#ifdef SCIP_DISABLED_CODE
+      /* this is disabled because we can't certify it yet in exact solving mode; if enabled change also in cutsSubstituteMIRSafely() */
+      /* row is integral? round right hand side down */
+      if( userow->integral )
+         sideval = floor(sideval);
+#endif
+   }
+
+   SCIPintervalSetRoundingModeUpwards();
+
+   sidevalchg = QUAD_TO_DBL(aggrrow->rhs);
+   sidevalchg += sideval * weight;
+   QUAD_ASSIGN(aggrrow->rhs, sidevalchg);
+
+   aggrrow->rank = MAX(aggrrow->rank, userow->rank);
+   aggrrow->local = aggrrow->local || userow->local;
+
+   /* ensure the array for storing the row information is large enough */
+   i = aggrrow->nrows++;
+   *rowused = TRUE;
+   if( aggrrow->nrows > aggrrow->rowssize )
+   {
+      int newsize = SCIPcalcMemGrowSize(scip, aggrrow->nrows);
+      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &aggrrow->rowsinds, aggrrow->rowssize, newsize) );
+      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &aggrrow->slacksign, aggrrow->rowssize, newsize) );
+      SCIP_CALL( SCIPreallocBlockMemoryArray(scip, &aggrrow->rowweights, aggrrow->rowssize, newsize) );
+      aggrrow->rowssize = newsize;
+   }
+
+   /* add information of addditional row */
+   aggrrow->rowsinds[i] = row->lppos;
+   aggrrow->rowweights[i] = weight;
+   aggrrow->slacksign[i] = uselhs ? -1 : 1;
+
+   /* add up coefficients */
+   SCIP_CALL( varVecAddScaledRowCoefsSafely(scip, aggrrow->inds, aggrrow->vals, &aggrrow->nnz, userow, weight, &sidevalchg, success) );
+
+   sidevalchg += QUAD_TO_DBL(aggrrow->rhs);
+   QUAD_ASSIGN(aggrrow->rhs, sidevalchg);
+
+   /* check if row is too long now */
+   if( aggrrow->nnz > maxaggrlen )
+      *rowtoolong = TRUE;
+
+   SCIPintervalSetRoundingMode(previousroundmode);
+
+   return SCIP_OKAY;
+}
+
+/** aggregate rows using the given weights; the current content of the aggregation row, \p aggrrow, is overwritten
+ *
+ *  @note this method is safe for usage in exact solving mode
  */
 SCIP_RETCODE SCIPaggrRowSumRows(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -2217,12 +3544,20 @@ SCIP_RETCODE SCIPaggrRowSumRows(
    SCIP_Bool*            valid               /**< is the aggregation valid */
    )
 {
+   SCIP_AGGRROW* certificaterow = NULL;
    SCIP_ROW** rows;
+   SCIP_ROW** usedrows = NULL;
+   SCIP_ROW** negslackrows = NULL;
    SCIP_VAR** vars;
+   SCIP_Real* usedweights = NULL;
+   SCIP_Real* negslackweights = NULL;
    int nrows;
    int nvars;
    int k;
+   int nusedrows;
+   int nnegslackrows;
    SCIP_Bool rowtoolong;
+   SCIP_Bool rowused, rowusedcert, lhsused;
 
    assert( scip != NULL );
    assert( aggrrow != NULL );
@@ -2231,17 +3566,95 @@ SCIP_RETCODE SCIPaggrRowSumRows(
    SCIP_CALL( SCIPgetVarsData(scip, &vars, &nvars, NULL, NULL, NULL, NULL) );
    SCIP_CALL( SCIPgetLPRowsData(scip, &rows, &nrows) );
 
-   SCIPaggrRowClear(aggrrow);
-   *valid = FALSE;
+   if( SCIPisExact(scip) )
+      SCIPaggrRowClearSafely(aggrrow);
+   else
+      SCIPaggrRowClear(aggrrow);
+   *valid = TRUE;
+   lhsused = FALSE;
+   nusedrows = 0;
+   nnegslackrows = 0;
+
+   SCIPdebugMessage("Summing up %d rows in aggrrow \n", nrowinds);
+
+   if( SCIPisCertified(scip) )
+   {
+      SCIP_CALL( SCIPallocBufferArray(scip, &usedrows, nrows) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &usedweights, nrows) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &negslackrows, nrows) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &negslackweights, nrows) );
+      SCIP_CALL( SCIPaggrRowCreate(scip, &certificaterow) );
+   }
 
    if( rowinds != NULL && nrowinds > -1 )
    {
       for( k = 0; k < nrowinds; ++k )
       {
-         SCIP_CALL( addOneRow(scip, aggrrow, rows[rowinds[k]], weights[rowinds[k]], sidetypebasis, allowlocal, negslack, maxaggrlen, &rowtoolong) );
+         if( !SCIPisExact(scip) )
+         {
+            SCIP_CALL( addOneRow(scip, aggrrow, rows[rowinds[k]], weights[rowinds[k]], sidetypebasis, allowlocal, negslack, maxaggrlen, &rowtoolong) );
 
-         if( rowtoolong )
-            return SCIP_OKAY;
+            if( rowtoolong )
+               *valid = FALSE;
+         }
+         else  /*lint --e{644}*/
+         {
+            SCIPdebugMessage("Adding %g times row: ", weights[rowinds[k]]);
+            SCIPdebug(SCIPprintRow(scip, rows[rowinds[k]], NULL));
+            SCIP_CALL( addOneRowSafely(scip, aggrrow, rows[rowinds[k]], weights[rowinds[k]], sidetypebasis, allowlocal,
+                  negslack, maxaggrlen, &rowtoolong, &rowused, valid, &lhsused) );
+
+            if( rowtoolong )
+               *valid = FALSE;
+
+            if( !(*valid) )
+               break;
+
+            if( certificaterow != NULL )
+            {
+               assert(usedrows != NULL);
+               assert(usedweights != NULL);
+               assert(negslackrows != NULL);
+               assert(negslackweights != NULL);
+
+               SCIP_ROW* row = rows[rowinds[k]];
+               SCIP_Bool integral = FALSE;
+
+               /* just exclude the negative continuous slacks for the certificate rows */
+               if( row->integral &&
+                  ((!lhsused && SCIPrealIsExactlyIntegral(row->rhs) &&  SCIPrealIsExactlyIntegral(row->constant)) ||
+                  (lhsused && SCIPrealIsExactlyIntegral(row->lhs) &&  SCIPrealIsExactlyIntegral(row->constant))) )
+               {
+                  SCIPdebugMessage("row has integral slack\n");
+                  rowusedcert = FALSE;
+                  integral = TRUE;
+               }
+               else
+               {
+                  /* the certificate row may exceed the limit maxaggrlen */
+                  SCIP_CALL( addOneRowSafely(scip, certificaterow, rows[rowinds[k]], weights[rowinds[k]], sidetypebasis,
+                        allowlocal, 0, nvars, &rowtoolong, &rowusedcert, valid, &lhsused) );
+                  assert(!rowtoolong);
+               }
+               if( rowusedcert )
+               {
+                  usedrows[nusedrows] = rows[rowinds[k]];
+                  usedweights[nusedrows] = weights[rowinds[k]];
+                  nusedrows++;
+               }
+               if( rowused && !rowusedcert && !integral )
+               {
+                  SCIPdebugMessage("row has negative continous slack\n");
+                  assert( (lhsused && weights[rowinds[k]] >= 0) || ((!lhsused) && weights[rowinds[k]] <= 0) || row->integral );
+                  negslackrows[nnegslackrows] = rows[rowinds[k]];
+                  negslackweights[nnegslackrows] = -weights[rowinds[k]];
+                  nnegslackrows++;
+               }
+            }
+         }
+
+         if( !(*valid) )
+            break;
       }
    }
    else
@@ -2250,15 +3663,95 @@ SCIP_RETCODE SCIPaggrRowSumRows(
       {
          if( weights[k] != 0.0 )
          {
-            SCIP_CALL( addOneRow(scip, aggrrow, rows[k], weights[k], sidetypebasis, allowlocal, negslack, maxaggrlen, &rowtoolong) );
+            if( !SCIPisExact(scip) )
+            {
+               SCIP_CALL( addOneRow(scip, aggrrow, rows[k], weights[k], sidetypebasis, allowlocal, negslack, maxaggrlen, &rowtoolong) );
 
-            if( rowtoolong )
-               return SCIP_OKAY;
+               if( rowtoolong )
+                  *valid = FALSE;
+            }
+            else
+            {
+               SCIPdebugMessage("Adding %g times row: ", weights[k]);
+               SCIPdebug(SCIPprintRow(scip, rows[k], NULL));
+               SCIP_CALL( addOneRowSafely(scip, aggrrow, rows[k], weights[k], sidetypebasis, allowlocal, negslack,
+                     maxaggrlen, &rowtoolong, &rowused, valid, &lhsused) );
+
+               if( rowtoolong )
+                  *valid = FALSE;
+
+               if( !(*valid) )
+                  break;
+
+               if( certificaterow != NULL )
+               {
+                  assert(usedrows != NULL);
+                  assert(usedweights != NULL);
+                  assert(negslackrows != NULL);
+                  assert(negslackweights != NULL);
+
+                  SCIP_ROW* row = rows[k];
+                  SCIP_Bool integral = FALSE;
+
+                  /* just exclude the negative continuous slacks for the certificate rows */
+                  if( row->integral &&
+                     ((!lhsused && SCIPrealIsExactlyIntegral(row->rhs) &&  SCIPrealIsExactlyIntegral(row->constant)) ||
+                     (lhsused && SCIPrealIsExactlyIntegral(row->lhs) &&  SCIPrealIsExactlyIntegral(row->constant))) )
+                  {
+                     rowusedcert = FALSE;
+                     SCIPdebugMessage("row has integral slack\n");
+                     integral = TRUE;
+                  }
+                  else
+                  {
+                     /* the certificate row may exceed the limit maxaggrlen */
+                     SCIP_CALL( addOneRowSafely(scip, certificaterow, rows[k], weights[k], sidetypebasis, allowlocal, 0,
+                           nvars, &rowtoolong, &rowusedcert, valid, &lhsused) );
+                     assert(!rowtoolong);
+                  }
+                  if( rowusedcert )
+                  {
+                     usedrows[nusedrows] = rows[k];
+                     usedweights[nusedrows] = weights[k];
+                     nusedrows++;
+                  }
+                  if( rowused && !rowusedcert && !integral )
+                  {
+                     SCIPdebugMessage("row has negative continous slack\n");
+                     assert( (lhsused && weights[k] >= 0) || ((!lhsused) && weights[k] <= 0) || row->integral );
+                     negslackrows[nnegslackrows] = rows[k];
+                     negslackweights[nnegslackrows] = -weights[k];
+                     nnegslackrows++;
+                  }
+               }
+            }
+
+            if( !(*valid) )
+               break;
          }
       }
    }
 
-   SCIPaggrRowRemoveZeros(scip, aggrrow, FALSE, valid);
+   if( *valid )
+   {
+      SCIPaggrRowRemoveZeros(scip, aggrrow, FALSE, valid);
+
+      if( certificaterow != NULL )
+      {
+         SCIPaggrRowRemoveZeros(scip, certificaterow, FALSE, valid);
+         SCIP_CALL( SCIPaddCertificateAggrInfo(scip, certificaterow, usedrows, usedweights, certificaterow->nrows,
+               negslackrows, negslackweights, nnegslackrows) );
+      }
+   }
+
+   if( certificaterow != NULL )
+   {
+      SCIPaggrRowFree(scip, &certificaterow);
+      SCIPfreeBufferArray(scip, &negslackweights);
+      SCIPfreeBufferArray(scip, &negslackrows);
+      SCIPfreeBufferArray(scip, &usedweights);
+      SCIPfreeBufferArray(scip, &usedrows);
+   }
 
    return SCIP_OKAY;
 }
@@ -2275,7 +3768,7 @@ SCIP_RETCODE postprocessCut(
    SCIP_Real*            cutcoefs,           /**< non-zeros coefficients of cut */
    int*                  nnz,                /**< number non-zeros coefficients of cut */
    SCIP_Real*            cutrhs,             /**< right hand side of cut */
-   SCIP_Bool*            success             /**< pointer to return whether post-processing was succesful or cut is redundant */
+   SCIP_Bool*            success             /**< pointer to return whether post-processing was successful or cut is redundant */
    )
 {
    int i;
@@ -2395,6 +3888,74 @@ SCIP_RETCODE postprocessCutQuad(
    return SCIP_OKAY;
 }
 
+/** checks for cut redundancy and performs activity based coefficient tightening;
+ *  removes coefficients that are zero with QUAD_EPSILON tolerance and uses variable bounds
+ *  to remove small coefficients (relative to the maximum absolute coefficient).
+ *  The cutcoefs must be a quad precision array, i.e. allocated with size
+ *  QUAD_ARRAY_SIZE(nvars) and accessed with QUAD_ARRAY_LOAD and QUAD_ARRAY_STORE
+ *  macros.
+ */
+static
+SCIP_RETCODE postprocessCutSafely(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Bool             cutislocal,         /**< is the cut a local cut */
+   int*                  cutinds,            /**< variable problem indices of non-zeros in cut */
+   SCIP_Real*            cutcoefs,           /**< non-zeros coefficients of cut */
+   int*                  nnz,                /**< number non-zeros coefficients of cut */
+   SCIP_Real*            cutrhs,             /**< right hand side of cut */
+   SCIP_Bool*            success             /**< pointer to return whether the cleanup was successful or if it is useless */
+   )
+{
+   int i;
+   SCIP_Bool redundant;
+   SCIP_Real maxcoef;
+   SCIP_Real minallowedcoef;
+
+   assert(SCIPisExact(scip));
+
+   assert(scip != NULL);
+   assert(cutinds != NULL);
+   assert(cutcoefs != NULL);
+   assert(cutrhs != NULL);
+   assert(success != NULL);
+
+   *success = FALSE;
+
+   if( removeZerosSafely(scip, SCIPfeastol(scip), cutcoefs, cutrhs, cutinds, nnz) )
+   {
+      /* right hand side was changed to infinity -> cut is redundant */
+      return SCIP_OKAY;
+   }
+
+   if( *nnz == 0 )
+      return SCIP_OKAY;
+
+   SCIP_CALL( cutTightenCoefsSafely(scip, cutislocal, cutcoefs, cutrhs, cutinds, nnz, &redundant) );
+   if( redundant )
+   {
+      /* cut is redundant */
+      return SCIP_OKAY;
+   }
+
+   maxcoef = 0.0;
+   for( i = 0; i < *nnz; ++i )
+   {
+      SCIP_Real abscoef;
+      SCIP_Real coef;
+      coef = cutcoefs[cutinds[i]];
+      abscoef = REALABS(coef);
+      maxcoef = MAX(abscoef, maxcoef);
+   }
+
+   maxcoef /= scip->set->sepa_maxcoefratio;
+   minallowedcoef = SCIPsumepsilon(scip);
+   minallowedcoef = MAX(minallowedcoef, maxcoef);
+
+   *success = ! removeZerosSafely(scip, minallowedcoef, cutcoefs, cutrhs, cutinds, nnz);
+
+   return SCIP_OKAY;
+}
+
 /** removes almost zero entries from the aggregation row. */
 void SCIPaggrRowRemoveZeros(
    SCIP*                 scip,               /**< SCIP datastructure */
@@ -2405,6 +3966,15 @@ void SCIPaggrRowRemoveZeros(
 {
    assert(aggrrow != NULL);
    assert(valid != NULL);
+
+   if( SCIPisExact(scip) )
+   {
+      SCIP_Real rhs;
+      rhs = QUAD_TO_DBL(aggrrow->rhs);
+      *valid = !removeZerosSafely(scip, SCIPsumepsilon(scip), aggrrow->vals, &rhs, aggrrow->inds, &aggrrow->nnz);
+      QUAD_ASSIGN(aggrrow->rhs, rhs);
+      return;
+   }
 
    *valid = ! removeZerosQuad(scip, SCIPsumepsilon(scip), useglbbounds ? FALSE : aggrrow->local, aggrrow->vals,
       QUAD(&aggrrow->rhs), aggrrow->inds, &aggrrow->nnz);
@@ -2519,9 +4089,90 @@ SCIP_Real SCIPaggrRowGetRhs(
 
 #define MAXCMIRSCALE               1e+6 /**< maximal scaling (scale/(1-f0)) allowed in c-MIR calculations */
 
-/** finds the best lower bound of the variable to use for MIR transformation */
+/* In order to derive cuts, we partition the variable array up in (not necessarily contiguous) sections.
+ * The only requirement we place on these sections is that section i can only have variable bounds variables whose section
+ * is strictly greater than i. This way, we can process the variable array in a 'linear' manner. */
+
+/* @todo maintain a DAG for used varbounds and use topological ordering instead, this would also allow
+ * variable bounds on variables of the same section to be used */
+
+#define NSECTIONS 6
+
+typedef struct MIR_Data
+{
+   int                   totalnnz; /* The total number of nonzeros in all of the sections */
+   int*                  secindices[NSECTIONS]; /* The indices of the variables belonging to the section */
+   int                   secnnz[NSECTIONS];  /* The number of nonzero indices in the section */
+
+   SCIP_Bool             isenfint[NSECTIONS];/**< Does the section have an integrality constraint? */
+   SCIP_Bool             isimplint[NSECTIONS];/**< Is the section implied integer variables? */
+
+   /* Settings for cut derivation, per section */
+   int                   usevbds[NSECTIONS]; /**< Should variable bound substitution be done for this section? */
+
+   /* Problem data that we reuse often */
+   SCIP_VAR**            vars;               /**< pointer to SCIPs variable array */
+   int                   nvars;              /**< total number of variables */
+   int                   nbinvars;           /**< total number of non-implint binary variables */
+   int                   nintvars;           /**< total number of non-implint integer variables */
+   int                   nbinimplvars;       /**< total number of implint binary variables */
+   int                   nintimplvars;       /**< total number of implint integer variables */
+   int                   ncontimplvars;      /**< total number of implint continuous variables */
+   int                   ncontvars;          /**< total number of non-implied continuous variables */
+
+   SCIP_Real*            cutcoefs;           /**< working cut indices value array */
+   SCIP_Real             QUAD(cutrhs);       /**< the working right hand side of the cut*/
+
+   int*                  cutinds;            /**< working cut variable problem index array */
+   int                   ncutinds;           /**< number of values in the working cut variable problem index array */
+} MIR_DATA;
+
+/** Returns the section of a variable.
+ *
+ *  For now, this is equal to the variable type section of the variable in the problem.
+ */
 static
-SCIP_RETCODE findBestLb(
+int varSection(
+   MIR_DATA*             data,               /**< The MIR separation data */
+   int                   probindex           /**< Problem index of a variable */
+   )
+{
+   int limit;
+
+   assert(data != NULL);
+
+   limit = data->nvars - data->ncontvars;
+   if( probindex >= limit )
+      return 0;
+
+   limit -= data->ncontimplvars;
+   if( probindex >= limit )
+      return 1;
+
+   limit -= data->nintimplvars;
+   if( probindex >= limit )
+      return 2;
+
+   limit -= data->nbinimplvars;
+   if( probindex >= limit )
+      return 3;
+
+   limit -= data->nintvars;
+   if( probindex >= limit )
+      return 4;
+
+   assert(limit == data->nbinvars);
+
+   return 5;
+}
+
+/** finds the best lower bound of the variable to use for MIR transformation.
+ *
+ *  Currently, we use a slightly different function for the exact MIR cuts than for the normal MIR cuts due to differences
+ *  in how the codes can handle variable bound substitution. This function can only be used with the safe MIR code. */
+/*  @todo make behavior identical to the unsafe MIR cut computation */
+static
+SCIP_RETCODE findBestLbSafely(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_VAR*             var,                /**< problem variable */
    SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
@@ -2529,11 +4180,12 @@ SCIP_RETCODE findBestLb(
    SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
    SCIP_Real*            bestlb,             /**< pointer to store best bound value */
    SCIP_Real*            simplebound,        /**< pointer to store simple bound value */
-   int*                  bestlbtype          /**< pointer to store best bound type */
+   int*                  bestlbtype          /**< pointer to store best bound type (-2: local bound, -1: global bound, >= 0 variable bound index) */
    )
 {
    assert(bestlb != NULL);
    assert(bestlbtype != NULL);
+   assert(usevbds >= 0 && usevbds <= 2);
 
    *bestlb = SCIPvarGetLbGlobal(var);
    *bestlbtype = -1;
@@ -2552,7 +4204,7 @@ SCIP_RETCODE findBestLb(
 
    *simplebound = *bestlb;
 
-   if( usevbds && SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS )
+   if( usevbds && !SCIPvarIsIntegral(var) )
    {
       SCIP_Real bestvlb;
       int bestvlbidx;
@@ -2561,6 +4213,7 @@ SCIP_RETCODE findBestLb(
       if( bestvlbidx >= 0 && (bestvlb > *bestlb || (*bestlbtype < 0 && SCIPisGE(scip, bestvlb, *bestlb))) )
       {
          SCIP_VAR** vlbvars;
+         SCIP_VAR* vlbvar;
 
          /* we have to avoid cyclic variable bound usage, so we enforce to use only variable bounds variables of smaller index */
          /**@todo this check is not needed for continuous variables; but allowing all but binary variables
@@ -2568,8 +4221,11 @@ SCIP_RETCODE findBestLb(
           */
          vlbvars = SCIPvarGetVlbVars(var);
          assert(vlbvars != NULL);
-         if( (usevbds == 2 || SCIPvarGetType(vlbvars[bestvlbidx]) == SCIP_VARTYPE_BINARY) &&
-             SCIPvarGetProbindex(vlbvars[bestvlbidx]) < SCIPvarGetProbindex(var) )
+         vlbvar = vlbvars[bestvlbidx];
+         assert(vlbvar != NULL);
+         if( ( usevbds == 2 || ( SCIPvarGetType(vlbvar) == SCIP_VARTYPE_BINARY
+            && !SCIPvarIsImpliedIntegral(vlbvar) ) )
+            && SCIPvarGetProbindex(vlbvar) < SCIPvarGetProbindex(var) )
          {
             *bestlb = bestvlb;
             *bestlbtype = bestvlbidx;
@@ -2580,9 +4236,12 @@ SCIP_RETCODE findBestLb(
    return SCIP_OKAY;
 }
 
-/** finds the best upper bound of the variable to use for MIR transformation */
+/** finds the best upper bound of the variable to use for MIR transformation.
+ * currently, we use a slightly different function for the exact MIR cuts than for the normal MIR cuts due to differences
+ * in how the codes can handle variable bound substitution. This function can only be used with the safe MIR code. */
+/* @todo make behavior identical to the unsafe MIR cut computation */
 static
-SCIP_RETCODE findBestUb(
+SCIP_RETCODE findBestUbSafely(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_VAR*             var,                /**< problem variable */
    SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
@@ -2590,7 +4249,7 @@ SCIP_RETCODE findBestUb(
    SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
    SCIP_Real*            bestub,             /**< pointer to store best bound value */
    SCIP_Real*            simplebound,        /**< pointer to store simple bound */
-   int*                  bestubtype          /**< pointer to store best bound type */
+   int*                  bestubtype          /**< pointer to store best bound type (-2: local bound, -1: global bound, >= 0 variable bound index) */
    )
 {
    assert(bestub != NULL);
@@ -2613,7 +4272,7 @@ SCIP_RETCODE findBestUb(
 
    *simplebound = *bestub;
 
-   if( usevbds && SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS )
+   if( usevbds && !SCIPvarIsIntegral(var) )
    {
       SCIP_Real bestvub;
       int bestvubidx;
@@ -2622,6 +4281,7 @@ SCIP_RETCODE findBestUb(
       if( bestvubidx >= 0 && (bestvub < *bestub || (*bestubtype < 0 && SCIPisLE(scip, bestvub, *bestub))) )
       {
          SCIP_VAR** vubvars;
+         SCIP_VAR* vubvar;
 
          /* we have to avoid cyclic variable bound usage, so we enforce to use only variable bounds variables of smaller index */
          /**@todo this check is not needed for continuous variables; but allowing all but binary variables
@@ -2629,8 +4289,11 @@ SCIP_RETCODE findBestUb(
           */
          vubvars = SCIPvarGetVubVars(var);
          assert(vubvars != NULL);
-         if( (usevbds == 2 || SCIPvarGetType(vubvars[bestvubidx]) == SCIP_VARTYPE_BINARY) &&
-             SCIPvarGetProbindex(vubvars[bestvubidx]) < SCIPvarGetProbindex(var) )
+         vubvar = vubvars[bestvubidx];
+         assert(vubvar != NULL);
+         if( ( usevbds == 2 || ( SCIPvarGetType(vubvar) == SCIP_VARTYPE_BINARY
+            && !SCIPvarIsImpliedIntegral(vubvar) ) )
+            && SCIPvarGetProbindex(vubvar) < SCIPvarGetProbindex(var) )
          {
             *bestub = bestvub;
             *bestubtype = bestvubidx;
@@ -2642,8 +4305,9 @@ SCIP_RETCODE findBestUb(
 }
 
 /** determine the best bounds with respect to the given solution for complementing the given variable */
+/* @todo make behavior identical to the unsafe MIR cut computation */
 static
-SCIP_RETCODE determineBestBounds(
+SCIP_RETCODE determineBestBoundsSafely(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_VAR*             var,                /**< variable to determine best bound for */
    SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
@@ -2659,8 +4323,8 @@ SCIP_RETCODE determineBestBounds(
                                               *   NULL for using closest bound for all variables */
    SCIP_Real*            bestlb,             /**< pointer to store best lower bound of variable */
    SCIP_Real*            bestub,             /**< pointer to store best upper bound of variable */
-   int*                  bestlbtype,         /**< pointer to store type of best lower bound of variable */
-   int*                  bestubtype,         /**< pointer to store type of best upper bound of variable */
+   int*                  bestlbtype,         /**< pointer to store type of the best lower bound of variable (-2: local bound, -1: global bound, >= 0 variable bound index) */
+   int*                  bestubtype,         /**< pointer to store type of best upper bound of variable (-2: local bound, -1: global bound, >= 0 variable bound index) */
    SCIP_BOUNDTYPE*       selectedbound,      /**< pointer to store whether the lower bound or the upper bound should be preferred */
    SCIP_Bool*            freevariable        /**< pointer to store if this is a free variable */
    )
@@ -2674,7 +4338,7 @@ SCIP_RETCODE determineBestBounds(
    /* check if the user specified a bound to be used */
    if( boundsfortrans != NULL && boundsfortrans[v] > -3 )
    {
-      assert(SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS || ( boundsfortrans[v] == -2 || boundsfortrans[v] == -1 ));
+      assert(!SCIPvarIsIntegral(var) || boundsfortrans[v] == -2 || boundsfortrans[v] == -1);
       assert(boundtypesfortrans != NULL);
 
       /* user has explicitly specified a bound to be used */
@@ -2712,7 +4376,7 @@ SCIP_RETCODE determineBestBounds(
          *selectedbound = SCIP_BOUNDTYPE_LOWER;
 
          /* find closest upper bound in standard upper bound (and variable upper bounds for continuous variables) */
-         SCIP_CALL( findBestUb(scip, var, sol, fixintegralrhs ? usevbds : 0, allowlocal && fixintegralrhs, bestub, &simpleub, bestubtype) );
+         SCIP_CALL( findBestUbSafely(scip, var, sol, fixintegralrhs ? usevbds : 0, allowlocal && fixintegralrhs, bestub, &simpleub, bestubtype) );
       }
       else
       {
@@ -2751,7 +4415,7 @@ SCIP_RETCODE determineBestBounds(
          *selectedbound = SCIP_BOUNDTYPE_UPPER;
 
          /* find closest lower bound in standard lower bound (and variable lower bounds for continuous variables) */
-         SCIP_CALL( findBestLb(scip, var, sol, fixintegralrhs ? usevbds : 0, allowlocal && fixintegralrhs, bestlb, &simplelb, bestlbtype) );
+         SCIP_CALL( findBestLbSafely(scip, var, sol, fixintegralrhs ? usevbds : 0, allowlocal && fixintegralrhs, bestlb, &simplelb, bestlbtype) );
       }
    }
    else
@@ -2761,10 +4425,10 @@ SCIP_RETCODE determineBestBounds(
       /* bound selection should be done automatically */
 
       /* find closest lower bound in standard lower bound (and variable lower bounds for continuous variables) */
-      SCIP_CALL( findBestLb(scip, var, sol, usevbds, allowlocal, bestlb, &simplelb, bestlbtype) );
+      SCIP_CALL( findBestLbSafely(scip, var, sol, usevbds, allowlocal, bestlb, &simplelb, bestlbtype) );
 
       /* find closest upper bound in standard upper bound (and variable upper bounds for continuous variables) */
-      SCIP_CALL( findBestUb(scip, var, sol, usevbds, allowlocal, bestub, &simpleub, bestubtype) );
+      SCIP_CALL( findBestUbSafely(scip, var, sol, usevbds, allowlocal, bestub, &simpleub, bestubtype) );
 
       /* check, if variable is free variable */
       if( SCIPisInfinity(scip, - *bestlb) && SCIPisInfinity(scip, *bestub) )
@@ -2840,6 +4504,688 @@ SCIP_RETCODE determineBestBounds(
    return SCIP_OKAY; /*lint !e438*/
 }
 
+/** finds the best lower bound of the variable to use for MIR transformation */
+static
+SCIP_RETCODE findBestLb(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_VAR*             var,                /**< problem variable */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   int                   usevbds,            /**< should variable bounds be used in bound transformation? (0: no, 1: only binary, 2: all) */
+   SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
+   SCIP_Real*            bestlb,             /**< pointer to store best bound value */
+   int*                  bestlbtype          /**< pointer to store best bound type (-2: local bound, -1: global bound, >= 0 variable bound index) */
+   )
+{
+   assert(bestlb != NULL);
+   assert(bestlbtype != NULL);
+   assert(usevbds >= 0 && usevbds <= 2);
+
+   *bestlb = SCIPvarGetLbGlobal(var);
+   *bestlbtype = -1;
+
+   if( allowlocal )
+   {
+      SCIP_Real loclb;
+
+      loclb = SCIPvarGetLbLocal(var);
+      if( SCIPisGT(scip, loclb, *bestlb) )
+      {
+         *bestlb = loclb;
+         *bestlbtype = -2;
+      }
+   }
+
+   if( usevbds > 0 )
+   {
+      SCIP_Real bestvlb;
+      int bestvlbidx;
+
+      SCIP_CALL( SCIPgetVarClosestVlb(scip, var, sol, &bestvlb, &bestvlbidx) );
+      if( bestvlbidx >= 0 && (bestvlb > *bestlb || (*bestlbtype < 0 && SCIPisGE(scip, bestvlb, *bestlb))) )
+      {
+         SCIP_VAR** vlbvars;
+         SCIP_VAR* vlbvar;
+
+         /* we have to avoid cyclic variable bound usage, so we enforce to use only variable bounds variables of smaller index */
+         /**@todo this check is not needed for continuous variables; but allowing all but binary variables
+          *       to be replaced by variable bounds seems to be buggy (wrong result on gesa2)
+          */
+         vlbvars = SCIPvarGetVlbVars(var);
+         assert(vlbvars != NULL);
+         vlbvar = vlbvars[bestvlbidx];
+         assert(vlbvar != NULL);
+         if( ( usevbds == 2 || ( SCIPvarGetType(vlbvar) == SCIP_VARTYPE_BINARY
+            && !SCIPvarIsImpliedIntegral(vlbvar) ) ) )
+         {
+            assert(SCIPvarGetProbindex(vlbvar) < SCIPvarGetProbindex(var));
+            *bestlb = bestvlb;
+            *bestlbtype = bestvlbidx;
+         }
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+/** finds the best upper bound of the variable to use for MIR transformation */
+static
+SCIP_RETCODE findBestUb(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_VAR*             var,                /**< problem variable */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   int                   usevbds,            /**< should variable bounds be used in bound transformation? (0: no, 1: only binary, 2: all) */
+   SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
+   SCIP_Real*            bestub,             /**< pointer to store best bound value */
+   int*                  bestubtype          /**< pointer to store best bound type (-2: local bound, -1: global bound, >= 0 variable bound index) */
+   )
+{
+   assert(bestub != NULL);
+   assert(bestubtype != NULL);
+   assert(usevbds >= 0 && usevbds <= 2);
+
+   *bestub = SCIPvarGetUbGlobal(var);
+   *bestubtype = -1;
+
+   if( allowlocal )
+   {
+      SCIP_Real locub;
+
+      locub = SCIPvarGetUbLocal(var);
+      if( SCIPisLT(scip, locub, *bestub) )
+      {
+         *bestub = locub;
+         *bestubtype = -2;
+      }
+   }
+
+   if( usevbds > 0 )
+   {
+      SCIP_Real bestvub;
+      int bestvubidx;
+
+      SCIP_CALL( SCIPgetVarClosestVub(scip, var, sol, &bestvub, &bestvubidx) );
+      if( bestvubidx >= 0 && (bestvub < *bestub || (*bestubtype < 0 && SCIPisLE(scip, bestvub, *bestub))) )
+      {
+         SCIP_VAR** vubvars;
+         SCIP_VAR* vubvar;
+
+         /* we have to avoid cyclic variable bound usage, so we enforce to use only variable bounds variables of smaller index */
+         /**@todo this check is not needed for continuous variables; but allowing all but binary variables
+          *       to be replaced by variable bounds seems to be buggy (wrong result on gesa2)
+          */
+         vubvars = SCIPvarGetVubVars(var);
+         assert(vubvars != NULL);
+         vubvar = vubvars[bestvubidx];
+         assert(vubvar != NULL);
+         if( ( usevbds == 2 || ( SCIPvarGetType(vubvar) == SCIP_VARTYPE_BINARY
+            && !SCIPvarIsImpliedIntegral(vubvar) ) ) )
+         {
+            assert( SCIPvarGetProbindex(vubvar) < SCIPvarGetProbindex(var) );
+            *bestub = bestvub;
+            *bestubtype = bestvubidx;
+         }
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+
+/** finds the best lower bound of the variable to use for MIR transformation.
+ *  Differs from findBestLB() in that it allows more variable bound substitutions based on the variable sections. */
+static
+SCIP_RETCODE findMIRBestLb(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_VAR*             var,                /**< problem variable */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   MIR_DATA*             data,               /**< the MIR data that specifies the variable sections */
+   int                   usevbds,            /**< should variable bounds be used in bound transformation? (0: no, 1: only binary, 2: all) */
+   SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
+   SCIP_Real*            bestlb,             /**< pointer to store best bound value */
+   SCIP_Real*            simplebound,        /**< pointer to store simple bound value */
+   int*                  bestlbtype          /**< pointer to store best bound type (-2: local bound, -1: global bound, >= 0 variable bound index) */
+   )
+{
+   assert(bestlb != NULL);
+   assert(bestlbtype != NULL);
+   assert(usevbds >= 0 && usevbds <= 2);
+
+   *bestlb = SCIPvarGetLbGlobal(var);
+   *bestlbtype = -1;
+
+   if( allowlocal )
+   {
+      SCIP_Real loclb;
+
+      loclb = SCIPvarGetLbLocal(var);
+      if( SCIPisGT(scip, loclb, *bestlb) )
+      {
+         *bestlb = loclb;
+         *bestlbtype = -2;
+      }
+   }
+
+   *simplebound = *bestlb;
+
+   if( usevbds > 0 )
+   {
+      int nvlbs = SCIPvarGetNVlbs(var);
+
+      if( nvlbs > 0 )
+      {
+         SCIP_Real bestvlb = SCIP_REAL_MIN;
+         int bestvlbtype = -1;
+         int boundedsection = varSection(data, SCIPvarGetProbindex(var));
+
+         SCIP_VAR** vlbvars;
+         SCIP_Real* vlbcoefs;
+         SCIP_Real* vlbconsts;
+         int i;
+
+         vlbvars = SCIPvarGetVlbVars(var);
+         vlbcoefs = SCIPvarGetVlbCoefs(var);
+         vlbconsts = SCIPvarGetVlbConstants(var);
+
+         /* search best VLB */
+         for( i = 0; i < nvlbs; i++ )
+         {
+            /* For now, we only allow variable bounds from sections that are strictly greater to prevent cyclic usage.*/
+            /** @todo: We don't use the caching mechanism of SCIPvarGetClosestVLB() because the cached variable bound
+             * may be illegal. Building a local cache here may be worth it. */
+            if( SCIPvarIsActive(vlbvars[i]) && boundedsection < varSection(data, SCIPvarGetProbindex(vlbvars[i])) &&
+                  (usevbds == 2 || SCIPvarIsBinary(vlbvars[i])) )
+            {
+               SCIP_Real vlbsol;
+               SCIP_Real vlbbnd;
+
+               vlbsol = SCIPgetSolVal(scip, sol, vlbvars[i]);
+               vlbbnd = vlbcoefs[i] * vlbsol + vlbconsts[i];
+
+               if( vlbbnd > bestvlb )
+               {
+                  bestvlb = vlbbnd;
+                  bestvlbtype = i;
+               }
+            }
+         }
+
+         if( bestvlbtype >= 0 && SCIPisGE(scip, bestvlb, *bestlb) )
+         {
+            *bestlb = bestvlb;
+            *bestlbtype = bestvlbtype;
+         }
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+/** finds the best upper bound of the variable to use for MIR transformation.
+ *  Differs from findBestUB() in that it allows more variable bound substitutions based on the variable sections. */
+static
+SCIP_RETCODE findMIRBestUb(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_VAR*             var,                /**< problem variable */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   MIR_DATA*             data,               /**< the MIR data that specifies the variable sections */
+   int                   usevbds,            /**< should variable bounds be used in bound transformation? (0: no, 1: only binary, 2: all) */
+   SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
+   SCIP_Real*            bestub,             /**< pointer to store best bound value */
+   SCIP_Real*            simplebound,        /**< pointer to store simple bound */
+   int*                  bestubtype          /**< pointer to store best bound type (-2: local bound, -1: global bound, >= 0 variable bound index) */
+   )
+{
+   assert(bestub != NULL);
+   assert(bestubtype != NULL);
+   assert(usevbds >= 0 && usevbds <= 2);
+
+   *bestub = SCIPvarGetUbGlobal(var);
+   *bestubtype = -1;
+
+   if( allowlocal )
+   {
+      SCIP_Real locub;
+
+      locub = SCIPvarGetUbLocal(var);
+      if( SCIPisLT(scip, locub, *bestub) )
+      {
+         *bestub = locub;
+         *bestubtype = -2;
+      }
+   }
+
+   *simplebound = *bestub;
+
+   if( usevbds > 0 )
+   {
+      int nvubs = SCIPvarGetNVubs(var);
+
+      if( nvubs > 0 )
+      {
+         SCIP_Real bestvub = SCIP_REAL_MAX;
+         int bestvubtype = -1;
+         int boundedsection = varSection(data, SCIPvarGetProbindex(var));
+
+         SCIP_VAR** vubvars;
+         SCIP_Real* vubcoefs;
+         SCIP_Real* vubconsts;
+         int i;
+
+         vubvars = SCIPvarGetVubVars(var);
+         vubcoefs = SCIPvarGetVubCoefs(var);
+         vubconsts = SCIPvarGetVubConstants(var);
+
+         /* search best VUB */
+         for( i = 0; i < nvubs; i++ )
+         {
+            /* For now, we only allow variable bounds from sections that are strictly greater to prevent cyclic usage.*/
+            /** @todo: We don't use the caching mechanism of SCIPvarGetClosestVLB() because the cached variable bound
+             * may be illegal. Building a local cache here may be worth it. */
+            if( SCIPvarIsActive(vubvars[i]) && boundedsection < varSection(data, SCIPvarGetProbindex(vubvars[i])) &&
+               (usevbds == 2 || SCIPvarIsBinary(vubvars[i])) )
+            {
+               SCIP_Real vubsol;
+               SCIP_Real vubbnd;
+
+               vubsol = SCIPgetSolVal(scip, sol, vubvars[i]);
+               vubbnd = vubcoefs[i] * vubsol + vubconsts[i];
+
+               if( vubbnd < bestvub )
+               {
+                  bestvub = vubbnd;
+                  bestvubtype = i;
+               }
+            }
+         }
+
+         if( bestvubtype >= 0 && SCIPisLE(scip, bestvub, *bestub) )
+         {
+            *bestub = bestvub;
+            *bestubtype = bestvubtype;
+         }
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+/** determine the best bounds with respect to the given solution for complementing the given variable */
+static
+SCIP_RETCODE determineBestBounds(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_VAR*             var,                /**< variable to determine best bound for */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   MIR_DATA*             data,               /**< the MIR data that specifies the variable sections */
+   SCIP_Real             boundswitch,        /**< fraction of domain up to which lower bound is used in transformation */
+   int                   usevbds,            /**< should variable bounds be used in bound transformation? (0: no, 1: only binary, 2: all) */
+   SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
+   SCIP_Bool             fixintegralrhs,     /**< should complementation tried to be adjusted such that rhs gets fractional? */
+   SCIP_Bool             ignoresol,          /**< should the LP solution be ignored? (eg, apply MIR to dualray) */
+   int*                  boundsfortrans,     /**< bounds that should be used for transformed variables: vlb_idx/vub_idx,
+                                              *   -1 for global lb/ub, -2 for local lb/ub, or -3 for using closest bound;
+                                              *   NULL for using closest bound for all variables */
+   SCIP_BOUNDTYPE*       boundtypesfortrans, /**< type of bounds that should be used for transformed variables;
+                                              *   NULL for using closest bound for all variables */
+   SCIP_Real*            bestlb,             /**< pointer to store best lower bound of variable */
+   SCIP_Real*            bestub,             /**< pointer to store best upper bound of variable */
+   int*                  bestlbtype,         /**< pointer to store type of best lower bound of variable (-2: local bound, -1: global bound, >= 0 variable bound index) */
+   int*                  bestubtype,         /**< pointer to store type of best upper bound of variable (-2: local bound, -1: global bound, >= 0 variable bound index) */
+   SCIP_BOUNDTYPE*       selectedbound,      /**< pointer to store whether the lower bound or the upper bound should be preferred */
+   SCIP_Bool*            freevariable        /**< pointer to store if this is a free variable */
+   )
+{
+   SCIP_Real simplelb;
+   SCIP_Real simpleub;
+   int v;
+
+   assert(usevbds >= 0 && usevbds <= 2);
+
+   v = SCIPvarGetProbindex(var);
+
+   /* check if the user specified a bound to be used */
+   if( boundsfortrans != NULL && boundsfortrans[v] > -3 )
+   {
+      assert(!SCIPvarIsIntegral(var) || boundsfortrans[v] == -2 || boundsfortrans[v] == -1);
+      assert(boundtypesfortrans != NULL);
+
+      /* user has explicitly specified a bound to be used */
+      if( boundtypesfortrans[v] == SCIP_BOUNDTYPE_LOWER )
+      {
+         /* user wants to use lower bound */
+         *bestlbtype = boundsfortrans[v];
+         if( *bestlbtype == -1 )
+            *bestlb = SCIPvarGetLbGlobal(var); /* use global standard lower bound */
+         else if( *bestlbtype == -2 )
+            *bestlb = SCIPvarGetLbLocal(var);  /* use local standard lower bound */
+         else
+         {
+            SCIP_Real vlbsol;
+            SCIP_VAR** vlbvars;
+            SCIP_Real* vlbcoefs;
+            SCIP_Real* vlbconsts;
+            int k;
+
+            assert(!ignoresol);
+
+            /* use the given variable lower bound */
+            vlbvars = SCIPvarGetVlbVars(var);
+            vlbcoefs = SCIPvarGetVlbCoefs(var);
+            vlbconsts = SCIPvarGetVlbConstants(var);
+            k = boundsfortrans[v];
+            assert(k >= 0 && k < SCIPvarGetNVlbs(var));
+            assert(vlbvars != NULL);
+            assert(vlbcoefs != NULL);
+            assert(vlbconsts != NULL);
+
+            vlbsol = SCIPgetSolVal(scip, sol, vlbvars[k]);
+
+            *bestlb = vlbcoefs[k] * vlbsol + vlbconsts[k];
+         }
+
+         assert(!SCIPisInfinity(scip, - *bestlb));
+         *selectedbound = SCIP_BOUNDTYPE_LOWER;
+
+         /* find closest upper bound in standard upper bound (and variable upper bounds for continuous variables) */
+         SCIP_CALL( findMIRBestUb(scip, var, sol, data, fixintegralrhs ? usevbds : 0, allowlocal && fixintegralrhs, bestub, &simpleub, bestubtype) );
+      }
+      else
+      {
+         assert(boundtypesfortrans[v] == SCIP_BOUNDTYPE_UPPER);
+
+         /* user wants to use upper bound */
+         *bestubtype = boundsfortrans[v];
+         if( *bestubtype == -1 )
+            *bestub = SCIPvarGetUbGlobal(var); /* use global standard upper bound */
+         else if( *bestubtype == -2 )
+            *bestub = SCIPvarGetUbLocal(var);  /* use local standard upper bound */
+         else
+         {
+            SCIP_Real vubsol;
+            SCIP_VAR** vubvars;
+            SCIP_Real* vubcoefs;
+            SCIP_Real* vubconsts;
+            int k;
+
+            assert(!ignoresol);
+
+            /* use the given variable upper bound */
+            vubvars = SCIPvarGetVubVars(var);
+            vubcoefs = SCIPvarGetVubCoefs(var);
+            vubconsts = SCIPvarGetVubConstants(var);
+            k = boundsfortrans[v];
+            assert(k >= 0 && k < SCIPvarGetNVubs(var));
+            assert(vubvars != NULL);
+            assert(vubcoefs != NULL);
+            assert(vubconsts != NULL);
+
+            vubsol = SCIPgetSolVal(scip, sol, vubvars[k]);
+            *bestub = vubcoefs[k] * vubsol + vubconsts[k];
+         }
+
+         assert(!SCIPisInfinity(scip, *bestub));
+         *selectedbound = SCIP_BOUNDTYPE_UPPER;
+
+         /* find closest lower bound in standard lower bound (and variable lower bounds for continuous variables) */
+         SCIP_CALL( findMIRBestLb(scip, var, sol, data, fixintegralrhs ? usevbds : 0, allowlocal && fixintegralrhs, bestlb, &simplelb, bestlbtype) );
+      }
+   }
+   else
+   {
+      SCIP_Real varsol;
+
+      /* bound selection should be done automatically */
+
+      /* find closest lower bound in standard lower bound (and variable lower bounds for continuous variables) */
+      SCIP_CALL( findMIRBestLb(scip, var, sol, data, usevbds, allowlocal, bestlb, &simplelb, bestlbtype) );
+
+      /* find closest upper bound in standard upper bound (and variable upper bounds for continuous variables) */
+      SCIP_CALL( findMIRBestUb(scip, var, sol, data, usevbds, allowlocal, bestub, &simpleub, bestubtype) );
+
+      /* check, if variable is free variable */
+      if( SCIPisInfinity(scip, - *bestlb) && SCIPisInfinity(scip, *bestub) )
+      {
+         /* we found a free variable in the row with non-zero coefficient
+            *  -> MIR row can't be transformed in standard form
+            */
+         *freevariable = TRUE;
+         return SCIP_OKAY;
+      }
+
+      if( !ignoresol )
+      {
+         /* select transformation bound */
+         varsol = SCIPgetSolVal(scip, sol, var);
+
+         if( SCIPisInfinity(scip, *bestub) ) /* if there is no ub, use lb */
+            *selectedbound = SCIP_BOUNDTYPE_LOWER;
+         else if( SCIPisInfinity(scip, - *bestlb) ) /* if there is no lb, use ub */
+            *selectedbound = SCIP_BOUNDTYPE_UPPER;
+         else if( SCIPisLT(scip, varsol, (1.0 - boundswitch) * (*bestlb) + boundswitch * (*bestub)) )
+            *selectedbound = SCIP_BOUNDTYPE_LOWER;
+         else if( SCIPisGT(scip, varsol, (1.0 - boundswitch) * (*bestlb) + boundswitch * (*bestub)) )
+            *selectedbound = SCIP_BOUNDTYPE_UPPER;
+         else if( *bestlbtype == -1 )  /* prefer global standard bounds */
+            *selectedbound = SCIP_BOUNDTYPE_LOWER;
+         else if( *bestubtype == -1 )  /* prefer global standard bounds */
+            *selectedbound = SCIP_BOUNDTYPE_UPPER;
+         else if( ((*bestlbtype) >= 0 || (*bestubtype) >= 0) && !SCIPisEQ(scip, *bestlb - simplelb, simpleub - *bestub) )
+         {
+            if( *bestlb - simplelb > simpleub - *bestub )
+               *selectedbound = SCIP_BOUNDTYPE_LOWER;
+            else
+               *selectedbound = SCIP_BOUNDTYPE_UPPER;
+         }
+         else if( *bestlbtype >= 0 )   /* prefer variable bounds over local bounds */
+            *selectedbound = SCIP_BOUNDTYPE_LOWER;
+         else if( *bestubtype >= 0 )   /* prefer variable bounds over local bounds */
+            *selectedbound = SCIP_BOUNDTYPE_UPPER;
+         else                         /* no decision yet? just use lower bound */
+            *selectedbound = SCIP_BOUNDTYPE_LOWER;
+      }
+      else
+      {
+         SCIP_Real glbub = SCIPvarGetUbGlobal(var);
+         SCIP_Real glblb = SCIPvarGetLbGlobal(var);
+         SCIP_Real distlb = REALABS(glblb - *bestlb);
+         SCIP_Real distub = REALABS(glbub - *bestub);
+
+         assert(!SCIPisInfinity(scip, - *bestlb) || !SCIPisInfinity(scip, *bestub));
+
+         if( SCIPisInfinity(scip, - *bestlb) )
+            *selectedbound = SCIP_BOUNDTYPE_UPPER;
+         else if( !SCIPisNegative(scip, *bestlb) )
+         {
+            if( SCIPisInfinity(scip, *bestub) )
+               *selectedbound = SCIP_BOUNDTYPE_LOWER;
+            else if( SCIPisZero(scip, glblb) )
+               *selectedbound = SCIP_BOUNDTYPE_LOWER;
+            else if( SCIPisLE(scip, distlb, distub) )
+               *selectedbound = SCIP_BOUNDTYPE_LOWER;
+            else
+               *selectedbound = SCIP_BOUNDTYPE_UPPER;
+         }
+         else
+         {
+            assert(!SCIPisInfinity(scip, - *bestlb));
+            *selectedbound = SCIP_BOUNDTYPE_LOWER;
+         }
+      }
+   }
+
+   return SCIP_OKAY; /*lint !e438*/
+}
+
+/** Performs bound substitution for a MIR cut */
+static
+void doMIRBoundSubstitution(
+   SCIP*                 scip,               /**< SCIP datastructure */
+   MIR_DATA*             data,               /**< the MIR data structure for this cut */
+   int                   varsign,            /**< stores the sign of the transformed variable in summation */
+   int                   boundtype,          /**< stores the bound used for transformed variable:
+                                              *   vlb/vub_idx, or -1 for global lb/ub, or -2 for local lb/ub */
+   SCIP_Real             boundval,           /**< array of best bound to be used for the substitution for each nonzero index */
+   int                   probindex,          /**< problem index of variable to perform the substitution step for */
+   SCIP_Bool*            localbdsused        /**< pointer to updated whether a local bound was used for substitution */
+   )
+{
+   SCIP_Real QUAD(coef);
+   SCIP_Real QUAD(tmp);
+
+   assert(!SCIPisInfinity(scip, -varsign * boundval));
+
+   QUAD_ARRAY_LOAD(coef, data->cutcoefs, probindex);
+
+   /* standard (bestlbtype < 0) or variable (bestlbtype >= 0) lower bound? */
+   if( boundtype < 0 )
+   {
+      SCIPquadprecProdQD(tmp, coef, boundval);
+      SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, -tmp);
+      *localbdsused = *localbdsused || ( boundtype == -2 );
+   }
+   else
+   {
+      SCIP_VAR** vbdvars;
+      SCIP_Real* vbdcoefs;
+      SCIP_Real* vbdconsts;
+      SCIP_Real QUAD(zcoef);
+      int zidx;
+      SCIP_VAR* var = SCIPgetVars(scip)[probindex];
+
+      if( varsign == +1 )
+      {
+         vbdvars = SCIPvarGetVlbVars(var);
+         vbdcoefs = SCIPvarGetVlbCoefs(var);
+         vbdconsts = SCIPvarGetVlbConstants(var);
+         assert(0 <= boundtype && boundtype < SCIPvarGetNVlbs(var));
+      }
+      else
+      {
+         vbdvars = SCIPvarGetVubVars(var);
+         vbdcoefs = SCIPvarGetVubCoefs(var);
+         vbdconsts = SCIPvarGetVubConstants(var);
+         assert(0 <= boundtype && boundtype < SCIPvarGetNVubs(var));
+      }
+
+      assert(vbdvars != NULL);
+      assert(vbdcoefs != NULL);
+      assert(vbdconsts != NULL);
+      assert(SCIPvarIsActive(vbdvars[boundtype]));
+
+      zidx = SCIPvarGetProbindex(vbdvars[boundtype]);
+
+      SCIPquadprecProdQD(tmp, coef, vbdconsts[boundtype]);
+      SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, -tmp);
+
+      /* check if integral variable already exists in the row */
+      QUAD_ARRAY_LOAD(zcoef, data->cutcoefs, zidx);
+
+      /* If it is new, add it to the indices */
+      if( QUAD_HI(zcoef) == 0.0 )
+      {
+         int section = varSection(data, zidx);
+         assert(section > varSection(data, probindex));
+
+         data->secindices[section][data->secnnz[section]] = zidx;
+         ++data->secnnz[section];
+         ++data->totalnnz;
+      }
+
+      SCIPquadprecProdQD(tmp, coef, vbdcoefs[boundtype]);
+      SCIPquadprecSumQQ(zcoef, zcoef, tmp);
+
+      QUAD_HI(zcoef) = NONZERO(QUAD_HI(zcoef));
+      assert(QUAD_HI(zcoef) != 0.0);
+
+      QUAD_ARRAY_STORE(data->cutcoefs, zidx, zcoef);
+   }
+}
+
+/** performs the bound substitution step with the given variable or simple bounds for the variable with the given problem index
+ *
+ *  @note this method is safe for usage in exact solving mode
+ *
+ *  @todo make behavior identical to the unsafe MIR cut computation
+ */
+static
+void performBoundSubstitutionSafely(
+   SCIP*                 scip,               /**< SCIP datastructure */
+   SCIP_Real*            cutcoefs,           /**< array of cut coefficients */
+   SCIP_Real*            cutrhs,             /**< pointer to right hand side of the cut */
+   int                   varsign,            /**< stores the sign of the transformed variable in summation */
+   int                   boundtype,          /**< stores the bound used for transformed variable:
+                                              *   vlb/vub_idx, or -1 for global lb/ub, or -2 for local lb/ub */
+   SCIP_Real             boundval,           /**< array of best bound to be used for the substitution for each nonzero index */
+   int                   probindex,          /**< problem index of variable to perform the substitution step for */
+   SCIP_Bool*            localbdsused        /**< pointer to updated whether a local bound was used for substitution */
+   )
+{
+   SCIP_Real coef;
+   SCIP_ROUNDMODE previousroundmode;
+
+   assert(!SCIPisInfinity(scip, -varsign * boundval));
+   assert(SCIPisExact(scip));
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetRoundingModeUpwards();
+
+   coef = cutcoefs[probindex];
+
+   /* standard (bestlbtype < 0) or variable (bestlbtype >= 0) lower bound? */
+   if( boundtype < 0 )
+   {
+      *cutrhs += coef * (-boundval);
+      *localbdsused = *localbdsused || (boundtype == -2);
+   }
+   else
+   {
+      /* we don't support vlbs in exact mode yet */
+      assert(!SCIPisExact(scip));
+      SCIPerrorMessage("variable lower bounds not implemented in exact solving mode yet \n");
+      SCIPABORT();
+   }
+
+   SCIPintervalSetRoundingMode(previousroundmode); /*lint !e644*/
+}
+
+/** performs the bound substitution step with the simple bound for the variable with the given problem index
+ *
+ *  @note this method is safe for usage in exact solving mode
+ *
+ *  @todo make behavior identical to the unsafe MIR cut computation
+ */
+static
+void performBoundSubstitutionSimpleSafely(
+   SCIP*                 scip,               /**< SCIP datastructure */
+   SCIP_Real*            cutcoefs,           /**< array of cut coefficients */
+   SCIP_Real*            cutrhs,             /**< pointer to right hand side of the cut */
+   int                   boundtype,          /**< stores the bound used for transformed variable:
+                                              *   vlb/vub_idx, or -1 for global lb/ub, or -2 for local lb/ub */
+   SCIP_Real             boundval,           /**< array of best bound to be used for the substitution for each nonzero index */
+   int                   probindex,          /**< problem index of variable to perform the substitution step for */
+   SCIP_Bool*            localbdsused        /**< pointer to updated whether a local bound was used for substitution */
+   )
+{
+   SCIP_Real coef;
+   SCIP_ROUNDMODE previousroundmode;
+
+   assert(!SCIPisInfinity(scip, ABS(boundval)));
+   assert(SCIPisExact(scip));
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetRoundingModeUpwards();
+
+   coef = cutcoefs[probindex];
+
+   /* must be a standard bound */
+   assert( boundtype < 0 );
+
+   *cutrhs += coef * (-boundval);
+
+   *localbdsused = *localbdsused || (boundtype == -2);
+
+   SCIPintervalSetRoundingMode(previousroundmode); /*lint !e644*/
+}
+
 /** performs the bound substitution step with the given variable or simple bounds for the variable with the given problem index */
 static
 void performBoundSubstitution(
@@ -2860,6 +5206,7 @@ void performBoundSubstitution(
    SCIP_Real QUAD(tmp);
 
    assert(!SCIPisInfinity(scip, -varsign * boundval));
+   assert(!SCIPisExact(scip));
 
    QUAD_ARRAY_LOAD(coef, cutcoefs, probindex);
 
@@ -2937,6 +5284,7 @@ void performBoundSubstitutionSimple(
    SCIP_Real QUAD(tmp);
 
    assert(!SCIPisInfinity(scip, ABS(boundval)));
+   assert(!SCIPisExact(scip));
 
    QUAD_ARRAY_LOAD(coef, cutcoefs, probindex);
 
@@ -2948,15 +5296,14 @@ void performBoundSubstitutionSimple(
    *localbdsused = *localbdsused || (boundtype == -2);
 }
 
-
 /** Transform equation \f$ a \cdot x = b; lb \leq x \leq ub \f$ into standard form
  *    \f$ a^\prime \cdot x^\prime = b,\; 0 \leq x^\prime \leq ub' \f$.
  *
  *  Transform variables (lb or ub):
  *  \f[
  *  \begin{array}{llll}
- *    x^\prime_j := x_j - lb_j,&   x_j = x^\prime_j + lb_j,&   a^\prime_j =  a_j,&   \mbox{if lb is used in transformation}\\
- *    x^\prime_j := ub_j - x_j,&   x_j = ub_j - x^\prime_j,&   a^\prime_j = -a_j,&   \mbox{if ub is used in transformation}
+ *    x^\prime_j := x_j - lb_j,&   x_j = x^\prime_j + lb_j,&   a^\prime_j =  a_j,&   \mbox{if lb is used in transformation},\\
+ *    x^\prime_j := ub_j - x_j,&   x_j = ub_j - x^\prime_j,&   a^\prime_j = -a_j,&   \mbox{if ub is used in transformation},
  *  \end{array}
  *  \f]
  *  and move the constant terms \f$ a_j\, lb_j \f$ or \f$ a_j\, ub_j \f$ to the rhs.
@@ -2975,9 +5322,13 @@ void performBoundSubstitutionSimple(
  *    a_{zu_j} := a_{zu_j} + a_j\, bu_j &
  *  \end{array}
  *  \f]
+ *
+ *  @note this method is safe for usage in exact solving mode
+ *
+ *  @todo make behavior identical to the unsafe MIR cut computation
  */
 static
-SCIP_RETCODE cutsTransformMIR(
+SCIP_RETCODE cutsTransformMIRSafely(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
    SCIP_Real             boundswitch,        /**< fraction of domain up to which lower bound is used in transformation */
@@ -2990,10 +5341,8 @@ SCIP_RETCODE cutsTransformMIR(
                                               *   NULL for using closest bound for all variables */
    SCIP_BOUNDTYPE*       boundtypesfortrans, /**< type of bounds that should be used for transformed variables;
                                               *   NULL for using closest bound for all variables */
-   SCIP_Real             minfrac,            /**< minimal fractionality of rhs to produce MIR cut for */
-   SCIP_Real             maxfrac,            /**< maximal fractionality of rhs to produce MIR cut for */
    SCIP_Real*            cutcoefs,           /**< array of coefficients of cut */
-   QUAD(SCIP_Real*       cutrhs),            /**< pointer to right hand side of cut */
+   SCIP_Real*            cutrhs,             /**< pointer to right hand side of cut */
    int*                  cutinds,            /**< array of variables problem indices for non-zero coefficients in cut */
    int*                  nnz,                /**< number of non-zeros in cut */
    int*                  varsign,            /**< stores the sign of the transformed variable in summation */
@@ -3002,8 +5351,7 @@ SCIP_RETCODE cutsTransformMIR(
    SCIP_Bool*            freevariable,       /**< stores whether a free variable was found in MIR row -> invalid summation */
    SCIP_Bool*            localbdsused        /**< pointer to store whether local bounds were used in transformation */
    )
-{
-   SCIP_Real QUAD(tmp);
+{ /*lint --e{644}*/
    SCIP_Real* bestlbs;
    SCIP_Real* bestubs;
    int* bestlbtypes;
@@ -3014,11 +5362,20 @@ SCIP_RETCODE cutsTransformMIR(
    int nvars;
    int firstcontvar;
    SCIP_VAR** vars;
+   SCIP_MIRINFO* mirinfo = NULL;
+
+   SCIP_ROUNDMODE previousroundmode;
 
    assert(varsign != NULL);
    assert(boundtype != NULL);
    assert(freevariable != NULL);
    assert(localbdsused != NULL);
+   assert(SCIPisExact(scip));
+
+   if( SCIPisCertified(scip)   )
+      mirinfo = SCIPgetCertificate(scip)->mirinfo[SCIPgetCertificate(scip)->nmirinfos - 1];
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetRoundingModeUpwards();
 
    *freevariable = FALSE;
    *localbdsused = FALSE;
@@ -3043,7 +5400,7 @@ SCIP_RETCODE cutsTransformMIR(
    /* determine the best bounds for the continuous variables */
    for( i = 0; i < *nnz && cutinds[i] >= firstcontvar; ++i )
    {
-      SCIP_CALL( determineBestBounds(scip, vars[cutinds[i]], sol, boundswitch, usevbds ? 2 : 0, allowlocal, fixintegralrhs,
+      SCIP_CALL( determineBestBoundsSafely(scip, vars[cutinds[i]], sol, boundswitch, usevbds ? 2 : 0, allowlocal, fixintegralrhs,
             ignoresol, boundsfortrans, boundtypesfortrans,
             bestlbs + i, bestubs + i, bestlbtypes + i, bestubtypes + i, selectedbounds + i, freevariable) );
 
@@ -3067,7 +5424,7 @@ SCIP_RETCODE cutsTransformMIR(
          boundtype[i] = bestlbtypes[i];
          varsign[i] = +1;
 
-         performBoundSubstitution(scip, cutinds, cutcoefs, QUAD(cutrhs), nnz, varsign[i], boundtype[i], bestlbs[i], v, localbdsused);
+         performBoundSubstitutionSafely(scip, cutcoefs, cutrhs, varsign[i], boundtype[i], bestlbs[i], v, localbdsused);
       }
       else
       {
@@ -3077,7 +5434,18 @@ SCIP_RETCODE cutsTransformMIR(
          boundtype[i] = bestubtypes[i];
          varsign[i] = -1;
 
-         performBoundSubstitution(scip, cutinds, cutcoefs, QUAD(cutrhs), nnz, varsign[i], boundtype[i], bestubs[i], v, localbdsused);
+         performBoundSubstitutionSafely(scip, cutcoefs, cutrhs, varsign[i], boundtype[i], bestubs[i], v, localbdsused);
+      }
+
+      if( SCIPisCertified(scip) )
+      {
+         assert(mirinfo != NULL);
+         if( boundtype[i] == -2 )
+         {
+            mirinfo->localbdused[v] = TRUE;
+            mirinfo->nlocalvars++;
+         }
+         mirinfo->upperused[v] = (varsign[i] == -1);
       }
    }
 
@@ -3086,25 +5454,11 @@ SCIP_RETCODE cutsTransformMIR(
     */
    while( i < *nnz )
    {
-      SCIP_Real QUAD(coef);
       int v = cutinds[i];
       assert(cutinds[i] < firstcontvar);
 
-      QUAD_ARRAY_LOAD(coef, cutcoefs, v);
-
-      /* due to variable bound usage for the continuous variables cancellation may have occurred */
-      if( EPSZ(QUAD_TO_DBL(coef), QUAD_EPSILON) )
-      {
-         QUAD_ASSIGN(coef, 0.0);
-         QUAD_ARRAY_STORE(cutcoefs, v, coef);
-         --(*nnz);
-         cutinds[i] = cutinds[*nnz];
-         /* do not increase i, since last element is copied to the i-th position */
-         continue;
-      }
-
       /* determine the best bounds for the integral variable, usevbd can be set to 0 here as vbds are only used for continuous variables */
-      SCIP_CALL( determineBestBounds(scip, vars[v], sol, boundswitch, 0, allowlocal, fixintegralrhs,
+      SCIP_CALL( determineBestBoundsSafely(scip, vars[v], sol, boundswitch, 0, allowlocal, fixintegralrhs,
             ignoresol, boundsfortrans, boundtypesfortrans,
             bestlbs + i, bestubs + i, bestlbtypes + i, bestubtypes + i, selectedbounds + i, freevariable) );
 
@@ -3130,7 +5484,7 @@ SCIP_RETCODE cutsTransformMIR(
          boundtype[i] = bestlbtypes[i];
          varsign[i] = +1;
 
-         performBoundSubstitutionSimple(scip, cutcoefs, QUAD(cutrhs), boundtype[i], bestlbs[i], v, localbdsused);
+         performBoundSubstitutionSimpleSafely(scip, cutcoefs, cutrhs, boundtype[i], bestlbs[i], v, localbdsused);
       }
       else
       {
@@ -3141,7 +5495,198 @@ SCIP_RETCODE cutsTransformMIR(
          boundtype[i] = bestubtypes[i];
          varsign[i] = -1;
 
-         performBoundSubstitutionSimple(scip, cutcoefs, QUAD(cutrhs), boundtype[i], bestubs[i], v, localbdsused);
+         performBoundSubstitutionSimpleSafely(scip, cutcoefs, cutrhs, boundtype[i], bestubs[i], v, localbdsused);
+      }
+
+      if( SCIPisCertified(scip) )
+      {
+         assert(mirinfo != NULL);
+         if( boundtype[i] == -2 )
+         {
+            mirinfo->localbdused[v] = TRUE;
+            mirinfo->nlocalvars++;
+         }
+         mirinfo->upperused[v] = (varsign[i] == -1);
+      }
+   }
+
+  TERMINATE:
+   SCIPintervalSetRoundingMode(previousroundmode); /*lint !e644*/
+
+   /*free temporary memory */
+   SCIPfreeBufferArray(scip, &selectedbounds);
+   SCIPfreeBufferArray(scip, &bestubtypes);
+   SCIPfreeBufferArray(scip, &bestlbtypes);
+   SCIPfreeBufferArray(scip, &bestubs);
+   SCIPfreeBufferArray(scip, &bestlbs);
+
+   return SCIP_OKAY;
+}
+
+/** Transform equation \f$ a \cdot x = b; lb \leq x \leq ub \f$ into standard form
+ *    \f$ a^\prime \cdot x^\prime = b,\; 0 \leq x^\prime \leq ub' \f$.
+ *
+ *  Transform variables (lb or ub):
+ *  \f[
+ *  \begin{array}{llll}
+ *    x^\prime_j := x_j - lb_j,&   x_j = x^\prime_j + lb_j,&   a^\prime_j =  a_j,&   \mbox{if lb is used in transformation},\\
+ *    x^\prime_j := ub_j - x_j,&   x_j = ub_j - x^\prime_j,&   a^\prime_j = -a_j,&   \mbox{if ub is used in transformation},
+ *  \end{array}
+ *  \f]
+ *  and move the constant terms \f$ a_j\, lb_j \f$ or \f$ a_j\, ub_j \f$ to the rhs.
+ *
+ *  Transform variables (vlb or vub):
+ *  \f[
+ *  \begin{array}{llll}
+ *    x^\prime_j := x_j - (bl_j\, zl_j + dl_j),&   x_j = x^\prime_j + (bl_j\, zl_j + dl_j),&   a^\prime_j =  a_j,&   \mbox{if vlb is used in transf.} \\
+ *    x^\prime_j := (bu_j\, zu_j + du_j) - x_j,&   x_j = (bu_j\, zu_j + du_j) - x^\prime_j,&   a^\prime_j = -a_j,&   \mbox{if vub is used in transf.}
+ *  \end{array}
+ *  \f]
+ *  move the constant terms \f$ a_j\, dl_j \f$ or \f$ a_j\, du_j \f$ to the rhs, and update the coefficient of the VLB variable:
+ *  \f[
+ *  \begin{array}{ll}
+ *    a_{zl_j} := a_{zl_j} + a_j\, bl_j,& \mbox{or} \\
+ *    a_{zu_j} := a_{zu_j} + a_j\, bu_j &
+ *  \end{array}
+ *  \f]
+ */
+static
+SCIP_RETCODE cutsTransformMIR(
+   SCIP*                 scip,               /**< SCIP datastructure */
+   MIR_DATA*             data,               /**< the MIR data structure for this cut */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   SCIP_Real             boundswitch,        /**< fraction of domain up to which lower bound is used in transformation */
+   SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
+   SCIP_Bool             fixintegralrhs,     /**< should complementation tried to be adjusted such that rhs gets fractional? */
+   SCIP_Bool             ignoresol,          /**< should the LP solution be ignored? (eg, apply MIR to dualray) */
+   int*                  boundsfortrans,     /**< bounds that should be used for transformed variables: vlb_idx/vub_idx,
+                                              *   -1 for global lb/ub, -2 for local lb/ub, or -3 for using closest bound;
+                                              *   NULL for using closest bound for all variables */
+   SCIP_BOUNDTYPE*       boundtypesfortrans, /**< type of bounds that should be used for transformed variables;
+                                              *   NULL for using closest bound for all variables */
+   SCIP_Real             minfrac,            /**< minimal fractionality of rhs to produce MIR cut for */
+   SCIP_Real             maxfrac,            /**< maximal fractionality of rhs to produce MIR cut for */
+   int*                  varsign,            /**< stores the sign of the transformed variable in summation */
+   int*                  boundtype,          /**< stores the bound used for transformed variable:
+                                              *   vlb/vub_idx, or -1 for global lb/ub, or -2 for local lb/ub */
+   SCIP_Bool*            freevariable,       /**< stores whether a free variable was found in MIR row -> invalid summation */
+   SCIP_Bool*            localbdsused        /**< pointer to store whether local bounds were used in transformation */
+   )
+{
+   SCIP_Real* bestlbs;
+   SCIP_Real* bestubs;
+   int* bestlbtypes;
+   int* bestubtypes;
+   SCIP_BOUNDTYPE* selectedbounds;
+   SCIP_Real QUAD(coef);
+   int totalnnz;
+   int s;
+   int i;
+
+   assert(data != NULL);
+   assert(varsign != NULL);
+   assert(boundtype != NULL);
+   assert(freevariable != NULL);
+   assert(localbdsused != NULL);
+
+   totalnnz = data->totalnnz;
+
+   *freevariable = FALSE;
+   *localbdsused = FALSE;
+
+   int allocsize = MIN(NSECTIONS * totalnnz, data->nvars);
+   /* allocate temporary memory to store best bounds and bound types */
+   SCIP_CALL( SCIPallocBufferArray(scip, &bestlbs, allocsize) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &bestubs, allocsize) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &bestlbtypes, allocsize) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &bestubtypes, allocsize) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &selectedbounds, allocsize) );
+
+   /* transform the cut, one variable section at a time */
+   for( s = 0; s < NSECTIONS; ++s )
+   {
+      int* indices = data->secindices[s];
+      int cutindsstart = data->ncutinds;
+      int usevbds = data->usevbds[s];
+
+      i = 0;
+      while( i < data->secnnz[s] )
+      {
+         int cutindex;
+         int v = indices[i];
+
+         /* due to variable bound usage, cancellation may have occurred */
+         QUAD_ARRAY_LOAD(coef, data->cutcoefs, v);
+         if( EPSZ(QUAD_TO_DBL(coef), QUAD_EPSILON) )
+         {
+            QUAD_ASSIGN(coef, 0.0);
+            QUAD_ARRAY_STORE(data->cutcoefs, v, coef);
+            --data->secnnz[s];
+            --data->totalnnz;
+            indices[i] = indices[data->secnnz[s]];
+            /* do not increase the index */
+            continue;
+         }
+
+         cutindex = data->ncutinds;
+         assert(cutindex < allocsize);
+         SCIP_CALL( determineBestBounds(scip, data->vars[v], sol, data, boundswitch, usevbds, allowlocal, fixintegralrhs,
+               ignoresol, boundsfortrans, boundtypesfortrans,
+               bestlbs + cutindex, bestubs + cutindex, bestlbtypes + cutindex, bestubtypes + cutindex,
+               selectedbounds + cutindex, freevariable) );
+
+         data->cutinds[cutindex] = v;
+         ++data->ncutinds;
+
+         ++i;
+
+         /* if there is a free variable, we terminate because we cannot derive a MIR cut */
+         if( *freevariable )
+         {
+            int j;
+            int k;
+
+            data->ncutinds = 0;
+
+            /* if we terminate early, we need to make sure all the zeros in the cut coefficient array are cancelled */
+            for( j = 0; j < NSECTIONS; ++j )
+            {
+               int* indexlist = data->secindices[j];
+               for( k = 0; k < data->secnnz[j]; ++k )
+               {
+                  data->cutinds[data->ncutinds] = indexlist[k];
+                  ++data->ncutinds;
+               }
+            }
+            goto TERMINATE;
+         }
+      }
+
+      /* perform bound substitution for added variables */
+      for( i = cutindsstart; i < data->ncutinds; ++i )
+      {
+         SCIP_Real bestbnd;
+         int v = data->cutinds[i];
+
+         if( selectedbounds[i] == SCIP_BOUNDTYPE_LOWER )
+         {
+            assert(!SCIPisInfinity(scip, -bestlbs[i]));
+
+            /* use lower bound as transformation bound: x'_j := x_j - lb_j */
+            boundtype[i] = bestlbtypes[i];
+            varsign[i] = +1;
+            bestbnd = bestlbs[i];
+         }
+         else
+         {
+            assert(!SCIPisInfinity(scip, bestubs[i]));
+
+            /* use upper bound as transformation bound: x'_j := ub_j - x_j */
+            boundtype[i] = bestubtypes[i];
+            varsign[i] = -1;
+            bestbnd = bestubs[i];
+         }
+         doMIRBoundSubstitution(scip, data, varsign[i], boundtype[i], bestbnd, v, localbdsused);
       }
    }
 
@@ -3150,7 +5695,7 @@ SCIP_RETCODE cutsTransformMIR(
       SCIP_Real f0;
 
       /* check if rhs is fractional */
-      f0 = EPSFRAC(QUAD_TO_DBL(*cutrhs), SCIPsumepsilon(scip));
+      f0 = EPSFRAC(QUAD_TO_DBL(data->cutrhs), SCIPsumepsilon(scip));
       if( f0 < minfrac || f0 > maxfrac )
       {
          SCIP_Real bestviolgain;
@@ -3161,15 +5706,14 @@ SCIP_RETCODE cutsTransformMIR(
          besti = -1;
          bestviolgain = -1e+100;
          bestnewf0 = 1.0;
-         for( i = 0; i < *nnz; i++ )
+         for( i = 0; i < data->ncutinds; i++ )
          {
             int v;
-            SCIP_Real QUAD(coef);
 
-            v = cutinds[i];
-            assert(0 <= v && v < nvars);
+            v = data->cutinds[i];
+            assert(0 <= v && v < data->nvars);
 
-            QUAD_ARRAY_LOAD(coef, cutcoefs, v);
+            QUAD_ARRAY_LOAD(coef, data->cutcoefs, v);
             assert(!EPSZ(QUAD_TO_DBL(coef), QUAD_EPSILON));
 
             if( boundtype[i] < 0
@@ -3193,12 +5737,12 @@ SCIP_RETCODE cutsTransformMIR(
                 *
                 * for continuous variables, we just set f'_j = f''_j = |a'_j|
                 */
-               newrhs = QUAD_TO_DBL(*cutrhs) + varsign[i] * QUAD_TO_DBL(coef) * (bestlbs[i] - bestubs[i]);
+               newrhs = QUAD_TO_DBL(data->cutrhs) + varsign[i] * QUAD_TO_DBL(coef) * (bestlbs[i] - bestubs[i]);
                newf0 = EPSFRAC(newrhs, SCIPsumepsilon(scip));
 
                if( newf0 < minfrac || newf0 > maxfrac )
                   continue;
-               if( v >= firstcontvar )
+               if( v >= data->nvars - data->ncontvars )
                {
                   fj = REALABS(QUAD_TO_DBL(coef));
                   newfj = fj;
@@ -3211,7 +5755,7 @@ SCIP_RETCODE cutsTransformMIR(
 
                if( !ignoresol )
                {
-                  solval = (sol == NULL ? SCIPvarGetLPSol(vars[v]) : SCIPgetSolVal(scip, sol, vars[v]));
+                  solval = SCIPgetSolVal(scip, sol, data->vars[v]);
                   viol = f0 - fj * (varsign[i] == +1 ? solval - bestlbs[i] : bestubs[i] - solval);
                   newviol = newf0 - newfj * (varsign[i] == -1 ? solval - bestlbs[i] : bestubs[i] - solval);
                   violgain = newviol - viol;
@@ -3237,19 +5781,20 @@ SCIP_RETCODE cutsTransformMIR(
 
          if( besti >= 0 )
          {
-            SCIP_Real QUAD(coef);
-            assert(besti < *nnz);
+            SCIP_Real QUAD(tmp);
+
+            assert(besti < data->ncutinds);
             assert(boundtype[besti] < 0);
             assert(!SCIPisInfinity(scip, -bestlbs[besti]));
             assert(!SCIPisInfinity(scip, bestubs[besti]));
 
-            QUAD_ARRAY_LOAD(coef, cutcoefs, cutinds[besti]);
+            QUAD_ARRAY_LOAD(coef, data->cutcoefs, data->cutinds[besti]);
             QUAD_SCALE(coef, varsign[besti]);
 
             /* switch the complementation of this variable */
             SCIPquadprecSumDD(tmp, bestlbs[besti], - bestubs[besti]);
             SCIPquadprecProdQQ(tmp, tmp, coef);
-            SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
+            SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
 
             if( varsign[besti] == +1 )
             {
@@ -3270,7 +5815,7 @@ SCIP_RETCODE cutsTransformMIR(
       }
    }
 
-  TERMINATE:
+   TERMINATE:
 
    /*free temporary memory */
    SCIPfreeBufferArray(scip, &selectedbounds);
@@ -3281,6 +5826,846 @@ SCIP_RETCODE cutsTransformMIR(
 
    return SCIP_OKAY;
 }
+
+/** Calculate fractionalities \f$ f_0 := b - down(b), f_j := a^\prime_j - down(a^\prime_j) \f$, and derive MIR cut \f$ \tilde{a} \cdot x' \leq down(b) \f$
+ * \f[
+ * \begin{array}{rll}
+ *  integers :&  \tilde{a}_j = down(a^\prime_j),                        & if \qquad f_j \leq f_0 \\
+ *            &  \tilde{a}_j = down(a^\prime_j) + (f_j - f_0)/(1 - f_0),& if \qquad f_j >  f_0 \\
+ *  continuous:& \tilde{a}_j = 0,                                       & if \qquad a^\prime_j \geq 0 \\
+ *             & \tilde{a}_j = a^\prime_j/(1 - f_0),                    & if \qquad a^\prime_j <  0
+ * \end{array}
+ * \f]
+ *
+ *  Transform inequality back to \f$ \hat{a} \cdot x \leq rhs \f$:
+ *
+ *  (lb or ub):
+ * \f[
+ * \begin{array}{lllll}
+ *    x^\prime_j := x_j - lb_j,&   x_j = x^\prime_j + lb_j,&   a^\prime_j =  a_j,&   \hat{a}_j :=  \tilde{a}_j,&   \mbox{if lb was used in transformation}, \\
+ *    x^\prime_j := ub_j - x_j,&   x_j = ub_j - x^\prime_j,&   a^\prime_j = -a_j,&   \hat{a}_j := -\tilde{a}_j,&   \mbox{if ub was used in transformation},
+ * \end{array}
+ * \f]
+ *  and move the constant terms
+ * \f[
+ * \begin{array}{cl}
+ *    -\tilde{a}_j \cdot lb_j = -\hat{a}_j \cdot lb_j,& \mbox{or} \\
+ *     \tilde{a}_j \cdot ub_j = -\hat{a}_j \cdot ub_j &
+ * \end{array}
+ * \f]
+ *  to the rhs.
+ *
+ *  (vlb or vub):
+ * \f[
+ * \begin{array}{lllll}
+ *    x^\prime_j := x_j - (bl_j \cdot zl_j + dl_j),&   x_j = x^\prime_j + (bl_j\, zl_j + dl_j),&   a^\prime_j =  a_j,&   \hat{a}_j :=  \tilde{a}_j,&   \mbox{(vlb)} \\
+ *    x^\prime_j := (bu_j\, zu_j + du_j) - x_j,&   x_j = (bu_j\, zu_j + du_j) - x^\prime_j,&   a^\prime_j = -a_j,&   \hat{a}_j := -\tilde{a}_j,&   \mbox{(vub)}
+ * \end{array}
+ * \f]
+ *  move the constant terms
+ * \f[
+ * \begin{array}{cl}
+ *    -\tilde{a}_j\, dl_j = -\hat{a}_j\, dl_j,& \mbox{or} \\
+ *     \tilde{a}_j\, du_j = -\hat{a}_j\, du_j &
+ * \end{array}
+ * \f]
+ *  to the rhs, and update the VB variable coefficients:
+ * \f[
+ * \begin{array}{ll}
+ *    \hat{a}_{zl_j} := \hat{a}_{zl_j} - \tilde{a}_j\, bl_j = \hat{a}_{zl_j} - \hat{a}_j\, bl_j,& \mbox{or} \\
+ *    \hat{a}_{zu_j} := \hat{a}_{zu_j} + \tilde{a}_j\, bu_j = \hat{a}_{zu_j} - \hat{a}_j\, bu_j &
+ * \end{array}
+ * \f]
+ *
+ *  @note this method is safe for usage in exact solving mode
+ */
+static
+SCIP_RETCODE cutsRoundMIRSafely(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real*RESTRICT    cutcoefs,           /**< array of coefficients of cut */
+   SCIP_Real*RESTRICT    cutrhs,             /**< pointer to right hand side of cut */
+   int*RESTRICT          cutinds,            /**< array of variables problem indices for non-zero coefficients in cut */
+   int*RESTRICT          nnz,                /**< number of non-zeros in cut */
+   int*RESTRICT          varsign,            /**< stores the sign of the transformed variable in summation */
+   int*RESTRICT          boundtype,          /**< stores the bound used for transformed variable (vlb/vub_idx or -1 for lb/ub) */
+   SCIP_INTERVAL         f0                  /**< fractional value of rhs */
+   )
+{
+   SCIP_INTERVAL onedivoneminusf0;
+   int i;
+   int firstcontvar;
+   SCIP_VAR** vars;
+   int ndelcontvars;
+   SCIP_ROUNDMODE previousroundmode;
+   SCIP_MIRINFO* mirinfo = NULL;
+   SCIP_INTERVAL tmpinterval;
+
+   assert(cutrhs != NULL);
+   assert(cutcoefs != NULL);
+   assert(cutinds != NULL);
+   assert(nnz != NULL);
+   assert(boundtype != NULL);
+   assert(varsign != NULL);
+   assert(0.0 < SCIPintervalGetInf(f0) && SCIPintervalGetSup(f0) < 1.0);
+   assert(SCIPisExact(scip));
+
+   /* round up at first, since we are dividing and divisor should be as large as possible,
+    * then switch to down since we are working on lhs */
+   /* we need to careate the split-data for certification here, since part of the f_j > f_0 variables goes into the continuous part of the split */
+   if( SCIPisCertified(scip) )
+      mirinfo = SCIPgetCertificate(scip)->mirinfo[SCIPgetCertificate(scip)->nmirinfos - 1];
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+   tmpinterval = f0;
+   SCIPintervalSetBounds(&tmpinterval, -SCIPintervalGetSup(f0), -SCIPintervalGetInf(f0));
+   SCIPintervalAddScalar(SCIPinfinity(scip), &tmpinterval, tmpinterval, 1.0);
+   SCIPintervalSet(&onedivoneminusf0, 1.0);
+   SCIPintervalDiv(SCIPinfinity(scip), &onedivoneminusf0, onedivoneminusf0, tmpinterval);
+   SCIPintervalSetRoundingModeDownwards();
+
+   /* Loop backwards to process integral variables first and be able to delete coefficients of integral variables
+    * without destroying the ordering of the aggrrow's non-zeros.
+    * (due to sorting in cutsTransformMIR the ordering is continuous before integral)
+    */
+
+   firstcontvar = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
+   vars = SCIPgetVars(scip);
+#ifndef NDEBUG
+   /*in debug mode check that all continuous variables of the aggrrow come before the integral variables */
+   i = 0;
+   while( i < *nnz && cutinds[i] >= firstcontvar )
+      ++i;
+
+   while( i < *nnz )
+   {
+      assert(cutinds[i] < firstcontvar);
+      ++i;
+   }
+#endif
+
+   /* round down everything on lhs (excepts for the denominator part above) */
+   SCIPintervalSetRoundingModeDownwards();
+
+   for( i = *nnz - 1; i >= 0 && cutinds[i] < firstcontvar; --i )
+   {
+      SCIP_VAR* var;
+      SCIP_INTERVAL cutaj;
+
+      int v;
+
+      v = cutinds[i];
+      assert(0 <= v && v < SCIPgetNVars(scip));
+
+      var = vars[v];
+      assert(var != NULL);
+      assert(SCIPvarGetProbindex(var) == v);
+      assert(varsign[i] == +1 || varsign[i] == -1);
+
+      /* work on lhs -> round down */
+      SCIPintervalSetRoundingModeDownwards();
+
+      /* calculate the coefficient in the retransformed cut */
+      {
+         SCIP_Real aj;
+         SCIP_Real downaj;
+         SCIP_Real fj;
+
+         aj = cutcoefs[v] * varsign[i];
+
+         downaj = floor(aj);
+         fj = aj - downaj;
+         assert(fj >= -SCIPepsilon(scip) && fj <= 1.0);
+
+         if( SCIPisLE(scip, fj, SCIPintervalGetInf(f0)) )
+         {
+            SCIPintervalSet(&cutaj, downaj);
+
+            if( SCIPisCertified(scip) && mirinfo != NULL )
+            {
+               SCIP_RATIONAL* boundval;
+
+               mirinfo->splitcoefficients[v] = SCIPintervalGetInf(cutaj); /*lint !e644*/
+               assert(!SCIPisInfinity(scip, fabs(cutaj.inf)));
+               if( mirinfo->upperused[v] )
+               {
+                  mirinfo->splitcoefficients[v] *= -1;
+                  boundval = mirinfo->localbdused[v] ? SCIPvarGetUbLocalExact(var) : SCIPvarGetUbGlobalExact(var);
+               }
+               else
+               {
+                  boundval = mirinfo->localbdused[v] ? SCIPvarGetLbLocalExact(var) : SCIPvarGetLbGlobalExact(var);
+               }
+               SCIPrationalAddProdReal(mirinfo->rhs, boundval, mirinfo->splitcoefficients[v]);
+            }
+         }
+         else
+         {
+            SCIPintervalSet(&tmpinterval, aj);
+            SCIPintervalSubScalar(SCIPinfinity(scip), &tmpinterval, tmpinterval, downaj);
+            SCIPintervalSub(SCIPinfinity(scip), &tmpinterval, tmpinterval, f0);
+            SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, onedivoneminusf0);
+            SCIPintervalAddScalar(SCIPinfinity(scip), &cutaj, tmpinterval, downaj);
+
+            if( SCIPisCertified(scip) && mirinfo != NULL )
+            {
+               SCIP_RATIONAL* boundval;
+               mirinfo->splitcoefficients[v] = downaj;
+               mirinfo->splitcoefficients[v] += 1.0;
+               if( mirinfo->upperused[v] )
+               {
+                  mirinfo->splitcoefficients[v] *= -1;
+                  boundval = mirinfo->localbdused[v] ? SCIPvarGetUbLocalExact(var) : SCIPvarGetUbGlobalExact(var);
+               }
+               else
+               {
+                  boundval = mirinfo->localbdused[v] ? SCIPvarGetLbLocalExact(var) : SCIPvarGetLbGlobalExact(var);
+               }
+               SCIPrationalAddProdReal(mirinfo->rhs, boundval, mirinfo->splitcoefficients[v]);
+            }
+         }
+
+         SCIPintervalMulScalar(SCIPinfinity(scip), &cutaj, cutaj, (double) varsign[i]);
+      }
+
+      /* integral var uses standard bound */
+      assert(boundtype[i] < 0);
+
+      if( cutaj.inf != 0.0 || cutaj.sup != 0 )
+      {
+         /* we have to use the inf of the cutaj-interval both times! */
+         SCIPintervalSetRoundingModeUpwards();
+
+         /* move the constant term  -a~_j * lb_j == -a^_j * lb_j , or  a~_j * ub_j == -a^_j * ub_j  to the rhs */
+         if( varsign[i] == +1 )
+         {
+            /* lower bound was used */
+            if( boundtype[i] == -1 )
+            {
+               assert(SCIPrationalIsEQReal(SCIPvarGetLbGlobalExact(var), SCIPvarGetLbGlobal(var)));
+               assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)));
+               SCIPintervalSetRational(&tmpinterval, SCIPvarGetLbGlobalExact(var));
+               SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, cutaj);
+               *cutrhs += SCIPintervalGetSup(tmpinterval);
+            }
+            else
+            {
+               assert(!SCIPisInfinity(scip, -SCIPvarGetLbLocal(var)));
+               SCIPintervalSetRational(&tmpinterval, SCIPvarGetLbLocalExact(var));
+               SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, cutaj);
+               *cutrhs += SCIPintervalGetSup(tmpinterval);
+            }
+         }
+         else
+         {
+            /* upper bound was used */
+            if( boundtype[i] == -1 )
+            {
+               assert(SCIPrationalIsEQReal(SCIPvarGetUbGlobalExact(var), SCIPvarGetUbGlobal(var)));
+               assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)));
+               SCIPintervalSetRational(&tmpinterval, SCIPvarGetUbGlobalExact(var));
+               SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, cutaj);
+               *cutrhs += SCIPintervalGetSup(tmpinterval);
+            }
+            else
+            {
+               assert(!SCIPisInfinity(scip, SCIPvarGetUbLocal(var)));
+               SCIPintervalSetRational(&tmpinterval, SCIPvarGetUbLocalExact(var));
+               SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, cutaj);
+               *cutrhs += SCIPintervalGetSup(tmpinterval);
+            }
+         }
+      }
+
+      /* remove zero cut coefficients from cut, only remove exactly 0 in exact solving mode
+       * we can only do this here, since the sup might be positive and impact the rhs of the cut */
+      if( cutaj.inf == 0.0 )
+      {
+         cutcoefs[v] = 0.0;
+         --*nnz;
+         cutinds[i] = cutinds[*nnz];
+         continue;
+      }
+
+      cutcoefs[v] = SCIPintervalGetInf(cutaj);
+   }
+
+   /* adapt lhs -> round down */
+   SCIPintervalSetRoundingModeDownwards();
+
+   /* now process the continuous variables; postpone deletetion of zeros till all continuous variables have been processed */
+   ndelcontvars = 0;
+   while( i >= ndelcontvars )
+   {
+      SCIP_VAR* var;
+      SCIP_INTERVAL cutaj;
+      SCIP_Real aj;
+      int v;
+
+      v = cutinds[i];
+      assert(0 <= v && v < SCIPgetNVars(scip));
+
+      var = vars[v];
+      assert(var != NULL);
+      assert(SCIPvarGetProbindex(var) == v);
+      assert(varsign[i] == +1 || varsign[i] == -1);
+      assert( v >= firstcontvar );
+
+      /* adapt lhs -> round down */
+      SCIPintervalSetRoundingModeDownwards();
+
+      /* calculate the coefficient in the retransformed cut */
+      aj = cutcoefs[v];
+
+      if( aj * varsign[i] >= 0.0 )
+         SCIPintervalSet(&cutaj, 0.0);
+      else
+      {
+         SCIPintervalMulScalar(SCIPinfinity(scip), &cutaj, onedivoneminusf0, aj); /* cutaj = varsign[i] * aj * onedivoneminusf0; // a^_j */
+      }
+
+      /* remove zero cut coefficients from cut; move a continuous var from the beginning
+       * to the current position, so that all integral variables stay behind the continuous
+       * variables
+       */
+      if( EPSZ(SCIPintervalGetInf(cutaj), QUAD_EPSILON) && (SCIPintervalGetInf(cutaj) >= 0.0) )
+      {
+         SCIPintervalSet(&cutaj, 0.0);
+         cutcoefs[v] = 0.0;
+         cutinds[i] = cutinds[ndelcontvars];
+         varsign[i] = varsign[ndelcontvars];
+         boundtype[i] = boundtype[ndelcontvars];
+         ++ndelcontvars;
+         continue;
+      }
+
+      cutcoefs[v] = SCIPintervalGetInf(cutaj);
+
+      SCIPintervalSetRoundingModeUpwards();
+
+      /* check for variable bound use */
+      if( boundtype[i] < 0 )
+      {
+         /* standard bound */
+
+         /* move the constant term  -a~_j * lb_j == -a^_j * lb_j , or  a~_j * ub_j == -a^_j * ub_j  to the rhs */
+         if( varsign[i] == +1 )
+         {
+            /* lower bound was used */
+            if( boundtype[i] == -1 )
+            {
+               assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)));
+               SCIPintervalSetRational(&tmpinterval, SCIPvarGetLbGlobalExact(var));
+               SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, cutaj);
+               *cutrhs += SCIPintervalGetSup(tmpinterval);
+            }
+            else
+            {
+               assert(!SCIPisInfinity(scip, -SCIPvarGetLbLocal(var)));
+               SCIPintervalSetRational(&tmpinterval, SCIPvarGetLbLocalExact(var));
+               SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, cutaj);
+               *cutrhs += SCIPintervalGetSup(tmpinterval);
+            }
+         }
+         else
+         {
+            /* upper bound was used */
+            if( boundtype[i] == -1 )
+            {
+               assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)));
+               SCIPintervalSetRational(&tmpinterval, SCIPvarGetUbGlobalExact(var));
+               SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, cutaj);
+               *cutrhs += SCIPintervalGetSup(tmpinterval);
+            }
+            else
+            {
+               assert(!SCIPisInfinity(scip, SCIPvarGetUbLocal(var)));
+               SCIPintervalSetRational(&tmpinterval, SCIPvarGetUbLocalExact(var));
+               SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, tmpinterval, cutaj);
+               *cutrhs += SCIPintervalGetSup(tmpinterval);
+            }
+         }
+      }
+      else
+      {
+         SCIPerrorMessage("varbounds not yet implemented in exact SCIP \n");
+         return SCIP_ERROR;
+      }
+
+      /* advance to next variable */
+      --i;
+   }
+
+   /* fill the empty position due to deleted continuous variables */
+   if( ndelcontvars > 0 )
+   {
+      assert(ndelcontvars <= *nnz);
+      *nnz -= ndelcontvars;
+      if( *nnz < ndelcontvars )
+      {
+         BMScopyMemoryArray(cutinds, cutinds + ndelcontvars, *nnz);
+      }
+      else
+      {
+         BMScopyMemoryArray(cutinds, cutinds + *nnz, ndelcontvars);
+      }
+   }
+
+   /* reset rounding mode, also set the rhs->data in the mirinfo */
+   SCIPintervalSetRoundingMode(previousroundmode);
+
+   return SCIP_OKAY;
+}
+
+#ifdef SCIP_DISABLED_CODE
+/** Calculate fractionalities \f$ f_0 := b - down(b), f_j := a^\prime_j - down(a^\prime_j) \f$, and derive MIR cut \f$ \tilde{a} \cdot x' \leq down(b) \f$
+ * \f[
+ * \begin{array}{rll}
+ *  integers :&  \tilde{a}_j = down(a^\prime_j),                        & if \qquad f_j \leq f_0 \\
+ *            &  \tilde{a}_j = down(a^\prime_j) + (f_j - f_0)/(1 - f_0),& if \qquad f_j >  f_0 \\
+ *  continuous:& \tilde{a}_j = 0,                                       & if \qquad a^\prime_j \geq 0 \\
+ *             & \tilde{a}_j = a^\prime_j/(1 - f_0),                    & if \qquad a^\prime_j <  0
+ * \end{array}
+ * \f]
+ *
+ *  Transform inequality back to \f$ \hat{a} \cdot x \leq rhs \f$:
+ *
+ *  (lb or ub):
+ * \f[
+ * \begin{array}{lllll}
+ *    x^\prime_j := x_j - lb_j,&   x_j = x^\prime_j + lb_j,&   a^\prime_j =  a_j,&   \hat{a}_j :=  \tilde{a}_j,&   \mbox{if lb was used in transformation} \\
+ *    x^\prime_j := ub_j - x_j,&   x_j = ub_j - x^\prime_j,&   a^\prime_j = -a_j,&   \hat{a}_j := -\tilde{a}_j,&   \mbox{if ub was used in transformation}
+ * \end{array}
+ * \f]
+ *  and move the constant terms
+ * \f[
+ * \begin{array}{cl}
+ *    -\tilde{a}_j \cdot lb_j = -\hat{a}_j \cdot lb_j,& \mbox{or} \\
+ *     \tilde{a}_j \cdot ub_j = -\hat{a}_j \cdot ub_j &
+ * \end{array}
+ * \f]
+ *  to the rhs.
+ *
+ *  (vlb or vub):
+ * \f[
+ * \begin{array}{lllll}
+ *    x^\prime_j := x_j - (bl_j \cdot zl_j + dl_j),&   x_j = x^\prime_j + (bl_j\, zl_j + dl_j),&   a^\prime_j =  a_j,&   \hat{a}_j :=  \tilde{a}_j,&   \mbox{(vlb)} \\
+ *    x^\prime_j := (bu_j\, zu_j + du_j) - x_j,&   x_j = (bu_j\, zu_j + du_j) - x^\prime_j,&   a^\prime_j = -a_j,&   \hat{a}_j := -\tilde{a}_j,&   \mbox{(vub)}
+ * \end{array}
+ * \f]
+ *  move the constant terms
+ * \f[
+ * \begin{array}{cl}
+ *    -\tilde{a}_j\, dl_j = -\hat{a}_j\, dl_j,& \mbox{or} \\
+ *     \tilde{a}_j\, du_j = -\hat{a}_j\, du_j &
+ * \end{array}
+ * \f]
+ *  to the rhs, and update the VB variable coefficients:
+ * \f[
+ * \begin{array}{ll}
+ *    \hat{a}_{zl_j} := \hat{a}_{zl_j} - \tilde{a}_j\, bl_j = \hat{a}_{zl_j} - \hat{a}_j\, bl_j,& \mbox{or} \\
+ *    \hat{a}_{zu_j} := \hat{a}_{zu_j} + \tilde{a}_j\, bu_j = \hat{a}_{zu_j} - \hat{a}_j\, bu_j &
+ * \end{array}
+ * \f]
+ *
+ *  @note this method is safe for usage in exact solving mode
+ */
+static
+SCIP_RETCODE cutsRoundMIRRational(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real*RESTRICT    cutcoefs,           /**< array of coefficients of cut */
+   QUAD(SCIP_Real*RESTRICT cutrhs),          /**< pointer to right hand side of cut */
+   int*RESTRICT          cutinds,            /**< array of variables problem indices for non-zero coefficients in cut */
+   int*RESTRICT          nnz,                /**< number of non-zeros in cut */
+   int*RESTRICT          varsign,            /**< stores the sign of the transformed variable in summation */
+   int*RESTRICT          boundtype,          /**< stores the bound used for transformed variable (vlb/vub_idx or -1 for lb/ub) */
+   SCIP_RATIONAL*        f0                  /**< fractional value of rhs */
+   )
+{
+   SCIP_RATIONAL* tmp;
+   SCIP_RATIONAL* onedivoneminusf0;
+   int i;
+   int firstcontvar;
+   SCIP_VAR** vars;
+   int ndelcontvars;
+   SCIP_ROUNDMODE previousroundmode;
+   SCIP_MIRINFO* mirinfo;
+
+   assert(QUAD_HI(cutrhs) != NULL);
+   assert(cutcoefs != NULL);
+   assert(cutinds != NULL);
+   assert(nnz != NULL);
+   assert(boundtype != NULL);
+   assert(varsign != NULL);
+   assert(SCIPrationalIsPositive(f0) && SCIPrationalIsLTReal(f0, 1.0));
+   assert(SCIPisExact(scip));
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &onedivoneminusf0) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &tmp) );
+
+   /* round up at first, since we are dividing and divisor should be as large as possible,
+    * then switch to down since we are working on lhs */
+   /* we need to careate the split-data for certification here, since part of the f_j > f_0 variables goes into the continuous part of the split */
+   if( SCIPisCertified(scip) )
+      mirinfo = SCIPgetCertificate(scip)->mirinfo[SCIPgetCertificate(scip)->nmirinfos - 1];
+
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPrationalSetReal(tmp, 1.0);
+   SCIPrationalDiff(tmp, tmp, f0);
+   SCIPrationalSetReal(onedivoneminusf0, 1.0);
+   SCIPrationalDiv(onedivoneminusf0, onedivoneminusf0, tmp);
+
+   /* Loop backwards to process integral variables first and be able to delete coefficients of integral variables
+    * without destroying the ordering of the aggrrow's non-zeros.
+    * (due to sorting in cutsTransformMIR the ordering is continuous before integral)
+    */
+
+   firstcontvar = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
+   vars = SCIPgetVars(scip);
+#ifndef NDEBUG
+   /*in debug mode check that all continuous variables of the aggrrow come before the integral variables */
+   i = 0;
+   while( i < *nnz && cutinds[i] >= firstcontvar )
+      ++i;
+
+   while( i < *nnz )
+   {
+      assert(cutinds[i] < firstcontvar);
+      ++i;
+   }
+#endif
+
+   for( i = *nnz - 1; i >= 0 && cutinds[i] < firstcontvar; --i )
+   {
+      SCIP_VAR* var;
+      SCIP_RATIONAL* cutaj;
+      SCIP_Real QUAD(cutajquad);
+      int v;
+
+      v = cutinds[i];
+      assert(0 <= v && v < SCIPgetNVars(scip));
+
+      SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &cutaj) );
+
+      var = vars[v];
+      assert(var != NULL);
+      assert(SCIPvarGetProbindex(var) == v);
+      assert(varsign[i] == +1 || varsign[i] == -1);
+
+      /* calculate the coefficient in the retransformed cut */
+      {
+         SCIP_Real QUAD(aj);
+         SCIP_Real downaj;
+         SCIP_RATIONAL* fj;
+
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &fj) );
+
+         QUAD_ARRAY_LOAD(aj, cutcoefs, v);
+         QUAD_SCALE(aj, varsign[i]);
+         SCIPrationalSetReal(tmp, aj);
+
+         downaj = floor(QUAD_TO_DBL(aj));
+         SCIPrationalDiffReal(fj, tmp, downaj);
+
+         if( SCIPrationalIsLE(fj, f0) )
+         {
+            SCIPrationalSetReal(cutaj, downaj);
+
+            if( SCIPisCertified(scip) )
+            {
+               SCIP_RATIONAL* boundval;
+
+               mirinfo->splitcoefficients[v] = downaj;
+               if( mirinfo->upperused[v] )
+               {
+                  mirinfo->splitcoefficients[v] *= -1;
+                  boundval = mirinfo->localbdused[v] ? SCIPvarGetUbLocalExact(var) : SCIPvarGetUbGlobalExact(var);
+               }
+               else
+               {
+                  boundval = mirinfo->localbdused[v] ? SCIPvarGetLbLocalExact(var) : SCIPvarGetLbGlobalExact(var);
+               }
+               SCIPrationalAddProdReal(mirinfo->rhs, boundval, mirinfo->splitcoefficients[v]);
+            }
+         }
+         else
+         {
+            SCIPrationalSetReal(tmp, QUAD_TO_DBL(aj));
+            SCIPrationalDiffReal(tmp, tmp, downaj);
+            SCIPrationalDiff(tmp, tmp, f0);
+            SCIPrationalMult(tmp, tmp, onedivoneminusf0);
+            SCIPrationalAddReal(cutaj, tmp, downaj);
+
+            if( SCIPisCertified(scip) )
+            {
+               SCIP_RATIONAL* boundval;
+
+               mirinfo->splitcoefficients[v] = QUAD_TO_DBL(downaj);
+               mirinfo->splitcoefficients[v] += 1.0;
+               if( mirinfo->upperused[v] )
+               {
+                  mirinfo->splitcoefficients[v] *= -1;
+                  boundval = mirinfo->localbdused[v] ? SCIPvarGetUbLocalExact(var) : SCIPvarGetUbGlobalExact(var);
+               }
+               else
+               {
+                  boundval = mirinfo->localbdused[v] ? SCIPvarGetLbLocalExact(var) : SCIPvarGetLbGlobalExact(var);
+               }
+               SCIPrationalAddProdReal(mirinfo->rhs, boundval, mirinfo->splitcoefficients[v]);
+            }
+         }
+
+         SCIPrationalMultReal(cutaj, cutaj, varsign[i]);
+
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &fj);
+      }
+
+      /* remove zero cut coefficients from cut, only remove positive coefficients in exact solving mode */
+      if( SCIPrationalIsZero(cutaj) )
+      {
+         QUAD_ASSIGN(cutajquad, 0.0);
+         QUAD_ARRAY_STORE(cutcoefs, v, cutajquad);
+         --*nnz;
+         cutinds[i] = cutinds[*nnz];
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &cutaj);
+         continue;
+      }
+
+      QUAD_ASSIGN(cutajquad, SCIPrationalRoundReal(cutaj, SCIP_R_ROUND_DOWNWARDS));
+
+      QUAD_ARRAY_STORE(cutcoefs, v, cutajquad);
+
+      /* integral var uses standard bound */
+      assert(boundtype[i] < 0);
+
+      SCIPintervalSetRoundingModeUpwards();
+
+      /* move the constant term  -a~_j * lb_j == -a^_j * lb_j , or  a~_j * ub_j == -a^_j * ub_j  to the rhs */
+      if( varsign[i] == +1 )
+      {
+         /* lower bound was used */
+         if( boundtype[i] == -1 )
+         {
+            assert(SCIPrationalRoundReal(SCIPvarGetLbGlobalExact(var), SCIP_R_ROUND_DOWNWARDS) ==  SCIPvarGetLbGlobal(var));
+            assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)));
+            SCIPrationalMult(tmp, cutaj, SCIPvarGetLbGlobalExact(var));
+            SCIPquadprecSumQD(*cutrhs, *cutrhs, SCIPrationalRoundReal(tmp, SCIP_R_ROUND_UPWARDS)); /* rhs += cutaj * SCIPvarGetLbGlobal(var) */
+         }
+         else
+         {
+            assert(!SCIPisInfinity(scip, -SCIPvarGetLbLocal(var)));
+            SCIPrationalMult(tmp, cutaj, SCIPvarGetLbLocalExact(var));
+            SCIPquadprecSumQD(*cutrhs, *cutrhs, SCIPrationalRoundReal(tmp, SCIP_R_ROUND_UPWARDS)); /* rhs += cutaj * SCIPvarGetLbLocal(var) */
+         }
+      }
+      else
+      {
+         /* upper bound was used */
+         if( boundtype[i] == -1 )
+         {
+            assert(SCIPrationalRoundReal(SCIPvarGetUbGlobalExact(var), SCIP_R_ROUND_UPWARDS) ==  SCIPvarGetUbGlobal(var));
+            assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)));
+            SCIPrationalMult(tmp, cutaj, SCIPvarGetUbGlobalExact(var));
+            SCIPquadprecSumQD(*cutrhs, *cutrhs, SCIPrationalRoundReal(tmp, SCIP_R_ROUND_UPWARDS)); /* rhs += cutaj * SCIPvarGetUbGlobal(var) */
+         }
+         else
+         {
+            assert(!SCIPisInfinity(scip, SCIPvarGetUbLocal(var)));
+            SCIPrationalMult(tmp, cutaj, SCIPvarGetUbLocalExact(var));
+            SCIPquadprecSumQD(*cutrhs, *cutrhs, SCIPrationalRoundReal(tmp, SCIP_R_ROUND_UPWARDS)); /* rhs += cutaj * SCIPvarGetUbLocal(var) */
+         }
+      }
+      SCIPrationalFreeBuffer(SCIPbuffer(scip), &cutaj);
+   }
+
+   /* now process the continuous variables; postpone deletetion of zeros till all continuous variables have been processed */
+   ndelcontvars = 0;
+   while( i >= ndelcontvars )
+   {
+      SCIP_VAR* var;
+      SCIP_RATIONAL* cutaj;
+      SCIP_RATIONAL* tmprational;
+      SCIP_Real QUAD(cutajquad);
+      SCIP_Real QUAD(aj);
+      int v;
+
+      /* adapt lhs -> round down */
+      SCIPintervalSetRoundingModeDownwards();
+
+      SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &cutaj) );
+      SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &tmprational) );
+
+      v = cutinds[i];
+      assert(0 <= v && v < SCIPgetNVars(scip));
+
+      var = vars[v];
+      assert(var != NULL);
+      assert(SCIPvarGetProbindex(var) == v);
+      assert(varsign[i] == +1 || varsign[i] == -1);
+      assert( v >= firstcontvar );
+
+      /* calculate the coefficient in the retransformed cut */
+      QUAD_ARRAY_LOAD(aj, cutcoefs, v);
+
+      if( QUAD_TO_DBL(aj) * varsign[i] >= 0.0 )
+         SCIPrationalSetReal(cutaj, 0.0);
+      else
+      {
+         SCIPrationalSetRational(cutaj, onedivoneminusf0);
+         SCIPrationalMultReal(cutaj, cutaj, QUAD_TO_DBL(aj)); /* cutaj = varsign[i] * aj * onedivoneminusf0; // a^_j */
+      }
+
+      /* remove zero cut coefficients from cut; move a continuous var from the beginning
+       * to the current position, so that all integral variables stay behind the continuous
+       * variables
+       */
+      if( EPSZ(SCIPrationalGetReal(cutaj), QUAD_EPSILON) && SCIPrationalIsGEReal(cutaj, 0.0) )
+      {
+         assert(SCIPrationalIsZero(cutaj));
+         SCIPrationalSetReal(cutaj, 0.0);
+         QUAD_ASSIGN_Q(cutajquad, 0.0);
+         QUAD_ARRAY_STORE(cutcoefs, v, cutajquad);
+         cutinds[i] = cutinds[ndelcontvars];
+         varsign[i] = varsign[ndelcontvars];
+         boundtype[i] = boundtype[ndelcontvars];
+         ++ndelcontvars;
+
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &tmprational);
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &cutaj);
+
+         continue;
+      }
+
+      QUAD_ASSIGN(cutajquad, SCIPrationalRoundReal(cutaj, SCIP_R_ROUND_DOWNWARDS));
+      QUAD_ARRAY_STORE(cutcoefs, v, cutajquad);
+
+      SCIPintervalSetRoundingModeUpwards();
+
+      /* check for variable bound use */
+      if( boundtype[i] < 0 )
+      {
+         /* standard bound */
+
+         /* move the constant term  -a~_j * lb_j == -a^_j * lb_j , or  a~_j * ub_j == -a^_j * ub_j  to the rhs */
+         if( varsign[i] == +1 )
+         {
+            /* lower bound was used */
+            if( boundtype[i] == -1 )
+            {
+               assert(SCIPrationalRoundReal(SCIPvarGetLbGlobalExact(var), SCIP_R_ROUND_DOWNWARDS) ==  SCIPvarGetLbGlobal(var));
+               assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)));
+               SCIPrationalMult(tmprational, cutaj, SCIPvarGetLbGlobalExact(var));
+               SCIPquadprecSumQD(*cutrhs, *cutrhs, SCIPrationalRoundReal(tmprational, SCIP_R_ROUND_UPWARDS));
+            }
+            else
+            {
+               assert(!SCIPisInfinity(scip, -SCIPvarGetLbLocal(var)));
+               SCIPrationalMult(tmprational, cutaj, SCIPvarGetLbLocalExact(var));
+               SCIPquadprecSumQD(*cutrhs, *cutrhs, SCIPrationalRoundReal(tmprational, SCIP_R_ROUND_UPWARDS));
+            }
+         }
+         else
+         {
+            /* upper bound was used */
+            if( boundtype[i] == -1 )
+            {
+               assert(SCIPrationalRoundReal(SCIPvarGetUbGlobalExact(var), SCIP_R_ROUND_UPWARDS) ==  SCIPvarGetUbGlobal(var));
+               assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)));
+               SCIPrationalMult(tmprational, cutaj, SCIPvarGetUbGlobalExact(var));
+               SCIPquadprecSumQD(*cutrhs, *cutrhs, SCIPrationalRoundReal(tmprational, SCIP_R_ROUND_UPWARDS));
+            }
+            else
+            {
+               assert(!SCIPisInfinity(scip, SCIPvarGetUbLocal(var)));
+               SCIPrationalMult(tmprational, cutaj, SCIPvarGetUbLocalExact(var));
+               SCIPquadprecSumQD(*cutrhs, *cutrhs, SCIPrationalRoundReal(tmprational, SCIP_R_ROUND_UPWARDS));
+            }
+         }
+
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &tmprational);
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &cutaj);
+      }
+      else
+      {
+#ifdef SCIP_DISABLED_CODE
+         SCIP_VAR** vbz;
+         SCIP_Real* vbb;
+         SCIP_Real* vbd;
+         SCIP_Real QUAD(zcoef);
+         int vbidx;
+         int zidx;
+
+         assert(!SCIPisExact(scip));
+
+         /* variable bound */
+         vbidx = boundtype[i];
+
+         /* change mirrhs and cutaj of integer variable z_j of variable bound */
+         if( varsign[i] == +1 )
+         {
+            /* variable lower bound was used */
+            assert(0 <= vbidx && vbidx < SCIPvarGetNVlbs(var));
+            vbz = SCIPvarGetVlbVars(var);
+            vbb = SCIPvarGetVlbCoefs(var);
+            vbd = SCIPvarGetVlbConstants(var);
+         }
+         else
+         {
+            /* variable upper bound was used */
+            assert(0 <= vbidx && vbidx < SCIPvarGetNVubs(var));
+            vbz = SCIPvarGetVubVars(var);
+            vbb = SCIPvarGetVubCoefs(var);
+            vbd = SCIPvarGetVubConstants(var);
+         }
+         assert(SCIPvarIsActive(vbz[vbidx]));
+         zidx = SCIPvarGetProbindex(vbz[vbidx]);
+         assert(0 <= zidx && zidx < firstcontvar);
+
+         SCIPquadprecProdQD(tmp, cutaj, vbd[vbidx]);
+         SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
+
+         SCIPquadprecProdQD(tmp, cutaj, vbb[vbidx]);
+         QUAD_ARRAY_LOAD(zcoef, cutcoefs, zidx);
+
+         /* update sparsity pattern */
+         if( QUAD_HI(zcoef) == 0.0 )
+            cutinds[(*nnz)++] = zidx;
+
+         SCIPquadprecSumQQ(zcoef, zcoef, -tmp);
+         QUAD_HI(zcoef) = NONZERO(QUAD_HI(zcoef));
+         QUAD_ARRAY_STORE(cutcoefs, zidx, zcoef);
+         assert(QUAD_HI(zcoef) != 0.0);
+#endif
+      }
+
+      /* advance to next variable */
+      --i;
+   }
+
+   /* fill the empty position due to deleted continuous variables */
+   if( ndelcontvars > 0 )
+   {
+      assert(ndelcontvars <= *nnz);
+      *nnz -= ndelcontvars;
+      if( *nnz < ndelcontvars )
+      {
+         BMScopyMemoryArray(cutinds, cutinds + ndelcontvars, *nnz);
+      }
+      else
+      {
+         BMScopyMemoryArray(cutinds, cutinds + *nnz, ndelcontvars);
+      }
+   }
+
+   /* reset rounding mode, also set the rhs->data in the mirinfo */
+   SCIPintervalSetRoundingMode(previousroundmode);
+
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &tmp);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &onedivoneminusf0);
+
+   return SCIP_OKAY;
+}
+#endif
+
 
 /** Calculate fractionalities \f$ f_0 := b - down(b), f_j := a^\prime_j - down(a^\prime_j) \f$, and derive MIR cut \f$ \tilde{a} \cdot x' \leq down(b) \f$
  * \f[
@@ -3335,10 +6720,7 @@ SCIP_RETCODE cutsTransformMIR(
 static
 SCIP_RETCODE cutsRoundMIR(
    SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_Real*RESTRICT    cutcoefs,           /**< array of coefficients of cut */
-   QUAD(SCIP_Real*RESTRICT cutrhs),          /**< pointer to right hand side of cut */
-   int*RESTRICT          cutinds,            /**< array of variables problem indices for non-zero coefficients in cut */
-   int*RESTRICT          nnz,                /**< number of non-zeros in cut */
+   MIR_DATA*             data,               /**< the MIR data structure for this cut */
    int*RESTRICT          varsign,            /**< stores the sign of the transformed variable in summation */
    int*RESTRICT          boundtype,          /**< stores the bound used for transformed variable (vlb/vub_idx or -1 for lb/ub) */
    QUAD(SCIP_Real        f0)                 /**< fractional value of rhs */
@@ -3346,15 +6728,11 @@ SCIP_RETCODE cutsRoundMIR(
 {
    SCIP_Real QUAD(tmp);
    SCIP_Real QUAD(onedivoneminusf0);
+   int s;
+   int cutindex;
    int i;
-   int firstcontvar;
-   SCIP_VAR** vars;
-   int ndelcontvars;
 
-   assert(QUAD_HI(cutrhs) != NULL);
-   assert(cutcoefs != NULL);
-   assert(cutinds != NULL);
-   assert(nnz != NULL);
+   assert(data != NULL);
    assert(boundtype != NULL);
    assert(varsign != NULL);
    assert(0.0 < QUAD_TO_DBL(f0) && QUAD_TO_DBL(f0) < 1.0);
@@ -3362,269 +6740,732 @@ SCIP_RETCODE cutsRoundMIR(
    SCIPquadprecSumQD(onedivoneminusf0, -f0, 1.0);
    SCIPquadprecDivDQ(onedivoneminusf0, 1.0, onedivoneminusf0);
 
-   /* Loop backwards to process integral variables first and be able to delete coefficients of integral variables
-    * without destroying the ordering of the aggrrow's non-zeros.
-    * (due to sorting in cutsTransformMIR the ordering is continuous before integral)
-    */
-
-   firstcontvar = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
-   vars = SCIPgetVars(scip);
-#ifndef NDEBUG
-   /*in debug mode check that all continuous variables of the aggrrow come before the integral variables */
-   i = 0;
-   while( i < *nnz && cutinds[i] >= firstcontvar )
-      ++i;
-
-   while( i < *nnz )
+   /* Loop backwards through the sections, so that the reversing of varbound substitutions does not prematurely effect
+    * the coefficients of variables in other sections, because the section index of a variable bound must always be
+    * higher than that of the bounded variable. */
+   cutindex = data->ncutinds - 1;
+   for( s = NSECTIONS - 1; s >= 0; --s )
    {
-      assert(cutinds[i] < firstcontvar);
-      ++i;
-   }
-#endif
+      int* indices = data->secindices[s];
+      int nnz = data->secnnz[s];
 
-   for( i = *nnz - 1; i >= 0 && cutinds[i] < firstcontvar; --i )
-   {
-      SCIP_VAR* var;
-      SCIP_Real QUAD(cutaj);
-      int v;
+      SCIP_Bool enfintegral = data->isenfint[s];
+      SCIP_Bool implintegral = data->isimplint[s];
 
-      v = cutinds[i];
-      assert(0 <= v && v < SCIPgetNVars(scip));
-
-      var = vars[v];
-      assert(var != NULL);
-      assert(SCIPvarGetProbindex(var) == v);
-      assert(varsign[i] == +1 || varsign[i] == -1);
-
-      /* calculate the coefficient in the retransformed cut */
+      /* iterate backwards over indices in section, so we can easily shrink the section if we find zeros */
+      for( i = nnz - 1; i >= 0 ; --i )
       {
+         int v;
+         int sign;
+         int type;
+         SCIP_Real QUAD(cutaj);
          SCIP_Real QUAD(aj);
-         SCIP_Real QUAD(downaj);
-         SCIP_Real QUAD(fj);
+         SCIP_VAR* var;
 
-         QUAD_ARRAY_LOAD(aj, cutcoefs, v);
-         QUAD_SCALE(aj, varsign[i]);
+         v = indices[i];
+         assert(0 <= v && v < data->nvars);
+         assert(data->cutinds[cutindex] == v);
 
-         SCIPquadprecEpsFloorQ(downaj, aj, SCIPepsilon(scip)); /*lint !e666*/
-         SCIPquadprecSumQQ(fj, aj, -downaj);
-         assert(QUAD_TO_DBL(fj) >= -SCIPepsilon(scip) && QUAD_TO_DBL(fj) < 1.0);
+         sign = varsign[cutindex];
+         assert(sign == +1 || sign == -1);
+         type = boundtype[cutindex];
 
-         if( SCIPisLE(scip, QUAD_TO_DBL(fj), QUAD_TO_DBL(f0)) )
+         --cutindex;
+
+         var = data->vars[v];
+         assert(var != NULL);
+         assert(SCIPvarGetProbindex(var) == v );
+
+         QUAD_ARRAY_LOAD(aj, data->cutcoefs, v);
+
+         if( enfintegral || implintegral )
          {
-            QUAD_ASSIGN_Q(cutaj, downaj);
+            /* variable is integral */
+            SCIP_Real QUAD(downaj);
+            SCIP_Real QUAD(fj);
+
+            QUAD_SCALE(aj, sign);
+
+            SCIPquadprecEpsFloorQ(downaj, aj, SCIPepsilon(scip)); /*lint !e666*/
+            SCIPquadprecSumQQ(fj, aj, -downaj);
+            assert(QUAD_TO_DBL(fj) >= -SCIPepsilon(scip) && QUAD_TO_DBL(fj) < 1.0);
+
+            if( SCIPisLE(scip, QUAD_TO_DBL(fj), QUAD_TO_DBL(f0)) )
+            {
+               QUAD_ASSIGN_Q(cutaj, downaj); /* a^_j */
+            }
+            else
+            {
+               SCIPquadprecSumQQ(tmp, fj, -f0);
+               SCIPquadprecProdQQ(tmp, tmp, onedivoneminusf0);
+               SCIPquadprecSumQQ(cutaj, tmp, downaj);
+            }
+            QUAD_SCALE(cutaj, sign);
          }
          else
          {
-            SCIPquadprecSumQQ(tmp, fj, -f0);
-            SCIPquadprecProdQQ(tmp, tmp, onedivoneminusf0);
-            SCIPquadprecSumQQ(cutaj, tmp, downaj);
+            /* variable is continuous */
+            assert(SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS);
+
+            if( QUAD_TO_DBL(aj) * sign >= 0.0 )
+               QUAD_ASSIGN(cutaj, 0.0);
+            else
+               SCIPquadprecProdQQ(cutaj, onedivoneminusf0, aj); /* cutaj = aj * onedivoneminusf0 */
          }
 
-         QUAD_SCALE(cutaj, varsign[i]);
-      }
-
-      /* remove zero cut coefficients from cut */
-      if( EPSZ(QUAD_TO_DBL(cutaj), QUAD_EPSILON) )
-      {
-         QUAD_ASSIGN(cutaj, 0.0);
-         QUAD_ARRAY_STORE(cutcoefs, v, cutaj);
-         --*nnz;
-         cutinds[i] = cutinds[*nnz];
-         continue;
-      }
-
-      QUAD_ARRAY_STORE(cutcoefs, v, cutaj);
-
-      /* integral var uses standard bound */
-      assert(boundtype[i] < 0);
-
-      /* move the constant term  -a~_j * lb_j == -a^_j * lb_j , or  a~_j * ub_j == -a^_j * ub_j  to the rhs */
-      if( varsign[i] == +1 )
-      {
-         /* lower bound was used */
-         if( boundtype[i] == -1 )
+         /* remove coefficient from cut if it becomes zero */
+         if( EPSZ(QUAD_TO_DBL(cutaj), QUAD_EPSILON) )
          {
-            assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)));
-            SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetLbGlobal(var));
-            SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp); /* rhs += cutaj * SCIPvarGetLbGlobal(var) */
+            QUAD_ASSIGN(cutaj, 0.0);
+            QUAD_ARRAY_STORE(data->cutcoefs, v, cutaj);
+            --data->totalnnz;
+            --data->secnnz[s];
+            indices[i] = indices[data->secnnz[s]];
+            continue;
+         }
+
+         /* store the updated coefficient */
+         QUAD_ARRAY_STORE(data->cutcoefs, v, cutaj);
+
+         /* undo bound transformations */
+         if( type < 0 )
+         {
+            /* standard bound */
+            /* move the constant term  -a~_j * lb_j == -a^_j * lb_j , or  a~_j * ub_j == -a^_j * ub_j  to the rhs */
+            if( sign == +1 )
+            {
+               /* lower bound was used */
+               if( type == -1 )
+               {
+                  assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)));
+                  SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetLbGlobal(var));
+                  SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+               }
+               else
+               {
+                  assert(!SCIPisInfinity(scip, -SCIPvarGetLbLocal(var)));
+                  SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetLbLocal(var));
+                  SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+               }
+            }
+            else
+            {
+               /* upper bound was used */
+               if( type == -1 )
+               {
+                  assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)));
+                  SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetUbGlobal(var));
+                  SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+               }
+               else
+               {
+                  assert(!SCIPisInfinity(scip, SCIPvarGetUbLocal(var)));
+                  SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetUbLocal(var));
+                  SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+               }
+            }
          }
          else
          {
-            assert(!SCIPisInfinity(scip, -SCIPvarGetLbLocal(var)));
-            SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetLbLocal(var));
-            SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp); /* rhs += cutaj * SCIPvarGetLbLocal(var) */
-         }
-      }
-      else
-      {
-         /* upper bound was used */
-         if( boundtype[i] == -1 )
-         {
-            assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)));
-            SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetUbGlobal(var));
-            SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp); /* rhs += cutaj * SCIPvarGetUbGlobal(var) */
-         }
-         else
-         {
-            assert(!SCIPisInfinity(scip, SCIPvarGetUbLocal(var)));
-            SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetUbLocal(var));
-            SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp); /* rhs += cutaj * SCIPvarGetUbLocal(var) */
+            /* variable bound */
+            SCIP_VAR** vbz;
+            SCIP_Real* vbb;
+            SCIP_Real* vbd;
+            SCIP_Real QUAD(zcoef);
+            int vbidx;
+            int zidx;
+
+            /* variable bound */
+            vbidx = type;
+
+            /* change mirrhs and cutaj of integer variable z_j of variable bound */
+            if( sign == +1 )
+            {
+               /* variable lower bound was used */
+               assert(0 <= vbidx && vbidx < SCIPvarGetNVlbs(var));
+               vbz = SCIPvarGetVlbVars(var);
+               vbb = SCIPvarGetVlbCoefs(var);
+               vbd = SCIPvarGetVlbConstants(var);
+            }
+            else
+            {
+               /* variable upper bound was used */
+               assert(0 <= vbidx && vbidx < SCIPvarGetNVubs(var));
+               vbz = SCIPvarGetVubVars(var);
+               vbb = SCIPvarGetVubCoefs(var);
+               vbd = SCIPvarGetVubConstants(var);
+            }
+            assert(SCIPvarIsActive(vbz[vbidx]));
+            zidx = SCIPvarGetProbindex(vbz[vbidx]);
+            assert(varSection(data, zidx) > s);
+
+            SCIPquadprecProdQD(tmp, cutaj, vbd[vbidx]);
+            SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+
+            SCIPquadprecProdQD(tmp, cutaj, vbb[vbidx]);
+            QUAD_ARRAY_LOAD(zcoef, data->cutcoefs, zidx);
+
+            /* update sparsity pattern */
+            if( QUAD_HI(zcoef) == 0.0 )
+            {
+               int zsection = varSection(data, zidx);
+               data->secindices[zsection][data->secnnz[zsection]] = zidx;
+               ++data->secnnz[zsection];
+               ++data->totalnnz;
+            }
+
+            SCIPquadprecSumQQ(zcoef, zcoef, -tmp);
+            QUAD_HI(zcoef) = NONZERO(QUAD_HI(zcoef));
+            QUAD_ARRAY_STORE(data->cutcoefs, zidx, zcoef);
+            assert(QUAD_HI(zcoef) != 0.0);
          }
       }
    }
 
-   /* now process the continuous variables; postpone deletetion of zeros till all continuous variables have been processed */
-   ndelcontvars = 0;
-   while( i >= ndelcontvars )
+   /* Finally, store the relevant data in cutinds which is the array used by the other functions */
+   data->ncutinds = 0;
+   for( s = 0; s < NSECTIONS; ++s )
    {
-      SCIP_VAR* var;
-      SCIP_Real QUAD(cutaj);
-      SCIP_Real QUAD(aj);
-      int v;
+      int* indices = data->secindices[s];
+      int nnz = data->secnnz[s];
+      for( i = 0; i < nnz; ++i )
+      {
+         data->cutinds[data->ncutinds] = indices[i];
+         ++data->ncutinds;
+      }
+   }
+   return SCIP_OKAY;
+}
 
-      v = cutinds[i];
-      assert(0 <= v && v < SCIPgetNVars(scip));
+/** substitute aggregated slack variables:
+ *
+ *  The coefficient of the slack variable s_r is equal to the row's weight times the slack's sign, because the slack
+ *  variable only appears in its own row: \f$ a^\prime_r = scale \cdot weight[r] \cdot slacksign[r]. \f$
+ *
+ *  Depending on the slacks type (integral or continuous), its coefficient in the cut calculates as follows:
+ *  \f[
+ *  \begin{array}{rll}
+ *    integers : & \hat{a}_r = \tilde{a}_r = down(a^\prime_r),                        & \mbox{if}\qquad f_r \leq f_0 \\
+ *               & \hat{a}_r = \tilde{a}_r = down(a^\prime_r) + (f_r - f_0)/(1 - f_0),& \mbox{if}\qquad f_r >  f_0 \\
+ *    continuous:& \hat{a}_r = \tilde{a}_r = 0,                                       & \mbox{if}\qquad a^\prime_r \geq 0 \\
+ *               & \hat{a}_r = \tilde{a}_r = a^\prime_r/(1 - f_0),                    & \mbox{if}\qquad a^\prime_r <  0
+ *  \end{array}
+ *  \f]
+ *
+ *  Substitute \f$ \hat{a}_r \cdot s_r \f$ by adding \f$ \hat{a}_r \f$ times the slack's definition to the cut.
+ *
+ *  @note this method is safe for usage in exact solving mode
+ *
+ *  @todo certify and use integrality of row in exact solving mode
+ *
+ *  @todo make behavior identical to the unsafe MIR cut computation
+ */
+static
+SCIP_RETCODE cutsSubstituteMIRSafely(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real*            weights,            /**< row weights in row summation */
+   int*                  slacksign,          /**< stores the sign of the row's slack variable in summation */
+   int*                  rowinds,            /**< sparsity pattern of used rows */
+   int                   nrowinds,           /**< number of used rows */
+   SCIP_Real             scale,              /**< additional scaling factor multiplied to all rows */
+   SCIP_Real*            cutcoefs,           /**< array of coefficients of cut */
+   SCIP_Real*            cutrhs,             /**< pointer to right hand side of cut */
+   int*                  cutinds,            /**< array of variables problem indices for non-zero coefficients in cut */
+   int*                  nnz,                /**< number of non-zeros in cut */
+   SCIP_INTERVAL         f0                  /**< fractional value of rhs */
+   )
+{  /*lint --e{715}*/
+   SCIP_ROW** rows;
+   SCIP_ROW* userow;
+   SCIP_ROWEXACT* rowexact;
+   SCIP_INTERVAL onedivoneminusf0, tmpinterval;
+   SCIP_ROUNDMODE previousroundmode;
+   SCIP_AGGREGATIONINFO* aggrinfo = NULL;
+   SCIP_MIRINFO* mirinfo = NULL;
+   SCIP_Real mult;
+   SCIP_Real splitcoef;
+   SCIP_Real slackweight;
+   SCIP_Bool slackroundeddown;
+   int i;
+   int currentnegslackrow;
 
-      var = vars[v];
-      assert(var != NULL);
-      assert(SCIPvarGetProbindex(var) == v);
-      assert(varsign[i] == +1 || varsign[i] == -1);
-      assert( v >= firstcontvar );
+   assert(scip != NULL);
+   assert(weights != NULL || nrowinds == 0);
+   assert(slacksign != NULL || nrowinds == 0);
+   assert(rowinds != NULL || nrowinds == 0);
+   assert(scale > 0.0);
+   assert(cutcoefs != NULL);
+   assert(cutrhs != NULL);
+   assert(cutinds != NULL);
+   assert(nnz != NULL);
+   assert(0.0 < SCIPintervalGetInf(f0) && SCIPintervalGetSup(f0) < 1.0);
 
-      /* calculate the coefficient in the retransformed cut */
-      QUAD_ARRAY_LOAD(aj, cutcoefs, v);
+   assert(SCIPisExact(scip));
 
-      if( QUAD_TO_DBL(aj) * varsign[i] >= 0.0 )
-         QUAD_ASSIGN(cutaj, 0.0);
+   /* compute 1/(1-f0) in interval arithmetic */
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetBounds(&tmpinterval, -SCIPintervalGetSup(f0), -SCIPintervalGetInf(f0));
+   SCIPintervalAddScalar(SCIPinfinity(scip), &tmpinterval, tmpinterval, 1.0);
+   SCIPintervalSet(&onedivoneminusf0, 1.0);
+   SCIPintervalDiv(SCIPinfinity(scip), &onedivoneminusf0, onedivoneminusf0, tmpinterval);
+
+   if( SCIPisCertified(scip)   )
+   {
+      aggrinfo = SCIPgetCertificate(scip)->aggrinfo[SCIPgetCertificate(scip)->naggrinfos -1];
+      mirinfo = SCIPgetCertificate(scip)->mirinfo[SCIPgetCertificate(scip)->nmirinfos - 1];
+   }
+
+   rows = SCIPgetLPRows(scip);
+   currentnegslackrow = 0;
+   for( i = 0; i < nrowinds; i++ )
+   {
+      SCIP_ROW* row;
+      SCIP_INTERVAL ar;
+      SCIP_INTERVAL cutar;
+      int r;
+      SCIP_Bool integralslack = FALSE;
+
+      r = rowinds[i]; /*lint !e613*/
+      assert(0 <= r && r < SCIPgetNLPRows(scip));
+      assert(slacksign[i] == -1 || slacksign[i] == +1); /*lint !e613*/
+      assert(!SCIPisZero(scip, weights[i])); /*lint !e613*/
+
+      row = rows[r];
+      assert(row != NULL);
+      assert(row->len == 0 || row->cols != NULL);
+      assert(row->len == 0 || row->cols_index != NULL);
+      assert(row->len == 0 || row->vals != NULL);
+
+      if( slacksign[i] == 1 )
+         SCIPintervalSetRoundingModeDownwards();
       else
-         SCIPquadprecProdQQ(cutaj, onedivoneminusf0, aj); /* cutaj = varsign[i] * aj * onedivoneminusf0; // a^_j */
+         SCIPintervalSetRoundingModeUpwards();
 
-      /* remove zero cut coefficients from cut; move a continuous var from the beginning
-       * to the current position, so that all integral variables stay behind the continuous
-       * variables
+      /* get the slack's coefficient a'_r = weights[i] * scale in the aggregated row */
+      SCIPintervalSet(&ar, weights[i]);
+      SCIPintervalMulScalar(SCIPinfinity(scip), &ar, ar, scale);
+      SCIPintervalMulScalar(SCIPinfinity(scip), &ar, ar, (double) slacksign[i]);
+
+      /* calculate slack variable's coefficient a^_r in the cut */
+      if( row->integral &&
+            ((slacksign[i] == +1 && SCIPrealIsExactlyIntegral(row->rhs) &&  SCIPrealIsExactlyIntegral(row->constant))
+            || (slacksign[i] == -1 && SCIPrealIsExactlyIntegral(row->lhs) &&  SCIPrealIsExactlyIntegral(row->constant))) ) /*lint !e613*/
+      {
+         /* slack variable is always integral:
+          *    a^_r = a~_r = down(a'_r)                      , if f_r <= f0
+          *    a^_r = a~_r = down(a'_r) + (f_r - f0)/(1 - f0), if f_r >  f0
+          */
+         SCIP_Real downar;
+         SCIP_INTERVAL fr;
+
+         SCIPdebugMessage("resubstituting integer slack for row %s\n", row->name);
+         downar = floor(ar.inf);
+         SCIPintervalSubScalar(SCIPinfinity(scip), &fr, ar, downar);
+
+         integralslack = TRUE;
+
+         if( SCIPisLE(scip, fr.inf, f0.inf) )
+         {
+            SCIPintervalSet(&cutar, downar);
+            splitcoef = downar;
+            slackweight = weights[i];
+            slackroundeddown = TRUE;
+            SCIPintervalMul(SCIPinfinity(scip), &fr, fr, onedivoneminusf0);
+            SCIPdebugMessage("fractionality %g, f0 %g -> round down to %g\n", fr.inf, f0.inf, splitcoef);
+         }
+         else
+         {
+            SCIPintervalSetBounds(&cutar, ar.inf, ar.sup);
+            SCIPintervalSubScalar(SCIPinfinity(scip), &cutar, cutar, downar);
+            SCIPintervalSub(SCIPinfinity(scip), &cutar, cutar, f0);
+            SCIPintervalMul(SCIPinfinity(scip), &cutar, cutar, onedivoneminusf0);
+            SCIPintervalAddScalar(SCIPinfinity(scip), &cutar, cutar, downar);
+            splitcoef = downar + 1;
+            slackweight = weights[i];
+            slackroundeddown = FALSE;
+            SCIPdebugMessage("fractionality %g, f0 %g -> round up! splitcoef %g sub-coefficient %g", fr.inf, f0.inf, splitcoef, cutar.inf);
+         }
+      }
+      else
+      {
+         /* slack variable is continuous:
+          *    a^_r = a~_r = 0                               , if a'_r >= 0
+          *    a^_r = a~_r = a'_r/(1 - f0)                   , if a'_r <  0
+          */
+         if( SCIPintervalGetInf(ar) >= 0.0 )
+            continue; /* slack can be ignored, because its coefficient is reduced to 0.0 */
+         else
+         {
+            SCIPintervalMul(SCIPinfinity(scip), &cutar, onedivoneminusf0, ar); /* cutaj = varsign[i] * aj * onedivoneminusf0; // a^_j */
+            SCIPdebugMessage("resubstituting negative continuous slack for row %s with coef %g\n", row->name, cutar.inf);
+         }
+      }
+
+      rowexact = SCIProwGetRowExact(row);
+      assert(SCIProwExactHasFpRelax(rowexact));
+      if( SCIProwExactGetRowRhs(rowexact) != NULL && slacksign[i] == 1.0 )
+         userow = SCIProwExactGetRowRhs(rowexact);
+      else
+         userow = row;
+
+      SCIPintervalMulScalar(SCIPinfinity(scip), &cutar, cutar, (double) -slacksign[i]);
+
+      if( slacksign[i] == -1 )
+         mult = cutar.inf;
+      else
+         mult = cutar.sup;
+
+      if( SCIPisCertified(scip) && integralslack) /*lint --e{644}*/
+      {
+         assert(mirinfo != NULL);
+         /* save the value for the split disjunction for the integer slack and the continous part (for rounded up we
+          * subtract 1-f); multiply by -slacksign (same as above) since slack = side - row
+          */
+         mirinfo->slackrows[mirinfo->nslacks] = userow;
+         SCIP_CALL( SCIPcaptureRow(scip, userow) );
+         mirinfo->slackcoefficients[mirinfo->nslacks] = splitcoef * (-slacksign[i]);
+         mirinfo->slacksign[mirinfo->nslacks] = slacksign[i];
+         assert(SCIPrealIsExactlyIntegral(splitcoef));
+         mirinfo->slackweight[mirinfo->nslacks] = slackweight;
+         mirinfo->slackscale[mirinfo->nslacks] = scale;
+         mirinfo->slackusedcoef[mirinfo->nslacks] = mult;
+
+         /* save the value that goes into the certificate aggregation row (either downar or ar) */
+         mirinfo->slackroundeddown[mirinfo->nslacks] = slackroundeddown;
+         if( slackroundeddown )
+            mirinfo->nrounddownslacks++;
+         mirinfo->nslacks++;
+      }
+
+      /* if the coefficient was reduced to zero, ignore the slack variable */
+      if( EPSZ(SCIPintervalGetInf(cutar), QUAD_EPSILON) && (SCIPintervalGetInf(cutar) >= 0.0) )
+         continue;
+
+      /* depending on the slack's sign, we have
+       * - sign = 1: s = rhs - a^Tx >= 0
+       * - sign = -1: s = lhs - a^Tx <= 0
        */
-      if( EPSZ(QUAD_TO_DBL(cutaj), QUAD_EPSILON) )
       {
-         QUAD_ASSIGN(cutaj, 0.0);
-         QUAD_ARRAY_STORE(cutcoefs, v, cutaj);
-         cutinds[i] = cutinds[ndelcontvars];
-         varsign[i] = varsign[ndelcontvars];
-         boundtype[i] = boundtype[ndelcontvars];
-         ++ndelcontvars;
-         continue;
+         SCIP_Bool success = TRUE;
+         SCIP_Real sidevalchg;
+
+         if( SCIPisCertified(scip) && !integralslack )
+         {
+            assert(aggrinfo != NULL);
+            assert(aggrinfo->negslackweights[currentnegslackrow] == -weights[i]); /*lint !e777*/
+            aggrinfo->substfactor[currentnegslackrow] = mult;
+            currentnegslackrow++;
+         }
+
+         SCIP_CALL( varVecAddScaledRowCoefsSafely(scip, cutinds, cutcoefs, nnz, userow, mult, &sidevalchg, &success) );
+         assert(success);
+
+         /* move to rhs -> need to round up */
+         SCIPintervalSetRoundingModeUpwards();
+         *cutrhs += sidevalchg;
       }
 
-      QUAD_ARRAY_STORE(cutcoefs, v, cutaj);
-
-      /* check for variable bound use */
-      if( boundtype[i] < 0 )
+      /* move slack's constant to the right hand side */
+      if( slacksign[i] == +1 ) /*lint !e613*/
       {
-         /* standard bound */
+         SCIP_INTERVAL rowrhs;
 
-         /* move the constant term  -a~_j * lb_j == -a^_j * lb_j , or  a~_j * ub_j == -a^_j * ub_j  to the rhs */
-         if( varsign[i] == +1 )
+         SCIPintervalSetRoundingModeUpwards();
+         /* a*x + c + s == rhs  =>  s == - a*x - c + rhs: move a^_r * (rhs - c) to the right hand side */
+         assert(!SCIPisInfinity(scip, userow->rhs));
+         SCIPintervalSet(&rowrhs, userow->rhs);
+         SCIPintervalSubScalar(SCIPinfinity(scip), &rowrhs, rowrhs, userow->constant);
+#ifdef SCIP_DISABLED_CODE
+         /* this is disabled because we can't certify it yet in exact solving mode; if enabled change also in addOneRowSafely() */
+         if( row->integral )
          {
-            /* lower bound was used */
-            if( boundtype[i] == -1 )
-            {
-               assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)));
-               SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetLbGlobal(var));
-               SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
-            }
-            else
-            {
-               assert(!SCIPisInfinity(scip, -SCIPvarGetLbLocal(var)));
-               SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetLbLocal(var));
-               SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
-            }
+            /* the right hand side was implicitly rounded down in row aggregation */
+            QUAD_ASSIGN(rowrhs, floor(QUAD_TO_DBL(rowrhs)));
          }
-         else
-         {
-            /* upper bound was used */
-            if( boundtype[i] == -1 )
-            {
-               assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)));
-               SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetUbGlobal(var));
-               SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
-            }
-            else
-            {
-               assert(!SCIPisInfinity(scip, SCIPvarGetUbLocal(var)));
-               SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetUbLocal(var));
-               SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
-            }
-         }
+#endif
+         SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, cutar, rowrhs);
+         *cutrhs += SCIPintervalGetSup(tmpinterval);
       }
       else
       {
-         SCIP_VAR** vbz;
-         SCIP_Real* vbb;
-         SCIP_Real* vbd;
-         SCIP_Real QUAD(zcoef);
-         int vbidx;
-         int zidx;
+         SCIP_INTERVAL rowlhs;
 
-         /* variable bound */
-         vbidx = boundtype[i];
-
-         /* change mirrhs and cutaj of integer variable z_j of variable bound */
-         if( varsign[i] == +1 )
+         SCIPintervalSetRoundingModeUpwards();
+         /* a*x + c - s == lhs  =>  s == a*x + c - lhs: move a^_r * (c - lhs) to the right hand side */
+         assert(!SCIPisInfinity(scip, -userow->lhs));
+         SCIPintervalSet(&rowlhs, userow->lhs);
+         SCIPintervalSubScalar(SCIPinfinity(scip), &rowlhs, rowlhs, userow->constant);
+#ifdef SCIP_DISABLED_CODE
+         /* this is disabled because we can't certify it yet in exact solving mode; if enabled change also in addOneRowSafely() */
+         if( row->integral )
          {
-            /* variable lower bound was used */
-            assert(0 <= vbidx && vbidx < SCIPvarGetNVlbs(var));
-            vbz = SCIPvarGetVlbVars(var);
-            vbb = SCIPvarGetVlbCoefs(var);
-            vbd = SCIPvarGetVlbConstants(var);
+            /* the left hand side was implicitly rounded up in row aggregation */
+            QUAD_ASSIGN(rowlhs, floor(QUAD_TO_DBL(rowlhs)));
          }
-         else
-         {
-            /* variable upper bound was used */
-            assert(0 <= vbidx && vbidx < SCIPvarGetNVubs(var));
-            vbz = SCIPvarGetVubVars(var);
-            vbb = SCIPvarGetVubCoefs(var);
-            vbd = SCIPvarGetVubConstants(var);
-         }
-         assert(SCIPvarIsActive(vbz[vbidx]));
-         zidx = SCIPvarGetProbindex(vbz[vbidx]);
-         assert(0 <= zidx && zidx < firstcontvar);
-
-         SCIPquadprecProdQD(tmp, cutaj, vbd[vbidx]);
-         SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
-
-         SCIPquadprecProdQD(tmp, cutaj, vbb[vbidx]);
-         QUAD_ARRAY_LOAD(zcoef, cutcoefs, zidx);
-
-         /* update sparsity pattern */
-         if( QUAD_HI(zcoef) == 0.0 )
-            cutinds[(*nnz)++] = zidx;
-
-         SCIPquadprecSumQQ(zcoef, zcoef, -tmp);
-         QUAD_HI(zcoef) = NONZERO(QUAD_HI(zcoef));
-         QUAD_ARRAY_STORE(cutcoefs, zidx, zcoef);
-         assert(QUAD_HI(zcoef) != 0.0);
+#endif
+         SCIPintervalMul(SCIPinfinity(scip), &tmpinterval, cutar, rowlhs);
+         *cutrhs += SCIPintervalGetSup(tmpinterval);
       }
-
-      /* advance to next variable */
-      --i;
    }
 
-   /* fill the empty position due to deleted continuous variables */
-   if( ndelcontvars > 0 )
-   {
-      assert(ndelcontvars <= *nnz);
-      *nnz -= ndelcontvars;
-      if( *nnz < ndelcontvars )
-      {
-         BMScopyMemoryArray(cutinds, cutinds + ndelcontvars, *nnz);
-      }
-      else
-      {
-         BMScopyMemoryArray(cutinds, cutinds + *nnz, ndelcontvars);
-      }
-   }
+   /* relax rhs to zero, if it's very close to 0 */
+   if( *cutrhs < 0.0 && *cutrhs >= SCIPepsilon(scip) )
+      *cutrhs = 0.0;
+
+   SCIPintervalSetRoundingMode(previousroundmode);
 
    return SCIP_OKAY;
 }
+
+#ifdef SCIP_DISABLED_CODE
+/** substitute aggregated slack variables:
+ *
+ *  The coefficient of the slack variable s_r is equal to the row's weight times the slack's sign, because the slack
+ *  variable only appears in its own row: \f$ a^\prime_r = scale * weight[r] * slacksign[r]. \f$
+ *
+ *  Depending on the slacks type (integral or continuous), its coefficient in the cut calculates as follows:
+ *  \f[
+ *  \begin{array}{rll}
+ *    integers : & \hat{a}_r = \tilde{a}_r = down(a^\prime_r),                      & \mbox{if}\qquad f_r <= f0 \\
+ *               & \hat{a}_r = \tilde{a}_r = down(a^\prime_r) + (f_r - f0)/(1 - f0),& \mbox{if}\qquad f_r >  f0 \\
+ *    continuous:& \hat{a}_r = \tilde{a}_r = 0,                                     & \mbox{if}\qquad a^\prime_r >= 0 \\
+ *               & \hat{a}_r = \tilde{a}_r = a^\prime_r/(1 - f0),                   & \mbox{if}\qquad a^\prime_r <  0
+ *  \end{array}
+ *  \f]
+ *
+ *  Substitute \f$ \hat{a}_r \cdot s_r \f$ by adding \f$ \hat{a}_r \f$ times the slack's definition to the cut.
+ *
+ * @note this method is safe for usage in exact solving mode
+ */
+static
+SCIP_RETCODE cutsSubstituteMIRRational(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real*            weights,            /**< row weights in row summation */
+   int*                  slacksign,          /**< stores the sign of the row's slack variable in summation */
+   int*                  rowinds,            /**< sparsity pattern of used rows */
+   int                   nrowinds,           /**< number of used rows */
+   SCIP_Real             scale,              /**< additional scaling factor multiplied to all rows */
+   SCIP_Real*            cutcoefs,           /**< array of coefficients of cut */
+   QUAD(SCIP_Real*       cutrhs),            /**< pointer to right hand side of cut */
+   int*                  cutinds,            /**< array of variables problem indices for non-zero coefficients in cut */
+   int*                  nnz,                /**< number of non-zeros in cut */
+   SCIP_RATIONAL*        f0                  /**< fractional value of rhs */
+   )
+{  /*lint --e{715}*/
+   SCIP_ROW** rows;
+   SCIP_ROW* userow;
+   SCIP_ROWEXACT* rowexact;
+   SCIP_RATIONAL* onedivoneminusf0;
+   SCIP_RATIONAL* tmprational;
+   SCIP_ROUNDMODE previousroundmode;
+   SCIP_AGGREGATIONINFO* aggrinfo;
+   SCIP_Real mult;
+   int i;
+   int currentnegslackrow;
+   SCIP_RATIONAL* ar;
+   SCIP_RATIONAL* cutar;
+   int r;
+
+   assert(scip != NULL);
+   assert(weights != NULL || nrowinds == 0);
+   assert(slacksign != NULL || nrowinds == 0);
+   assert(rowinds != NULL || nrowinds == 0);
+   assert(scale > 0.0);
+   assert(cutcoefs != NULL);
+   assert(QUAD_HI(cutrhs) != NULL);
+   assert(cutinds != NULL);
+   assert(nnz != NULL);
+   assert(SCIPisExact(scip));
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &tmprational) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &onedivoneminusf0) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &ar) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &cutar) );
+
+   /* compute 1/(1-f0) in interval arithmetic */
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPrationalMultReal(onedivoneminusf0, f0, -1);
+   SCIPrationalAddReal(onedivoneminusf0, onedivoneminusf0, 1.0);
+   SCIPrationalInvert(onedivoneminusf0, onedivoneminusf0);
+
+   if( SCIPisCertified(scip)   )
+   {
+      aggrinfo = SCIPgetCertificate(scip)->aggrinfo[SCIPgetCertificate(scip)->naggrinfos -1];
+   }
+
+   rows = SCIPgetLPRows(scip);
+   currentnegslackrow = 0;
+   for( i = 0; i < nrowinds; i++ )
+   {
+      SCIP_ROW* row;
+
+      r = rowinds[i]; /*lint !e613*/
+      assert(0 <= r && r < SCIPgetNLPRows(scip));
+      assert(slacksign[i] == -1 || slacksign[i] == +1); /*lint !e613*/
+      assert(!SCIPisZero(scip, weights[i])); /*lint !e613*/
+
+      row = rows[r];
+      assert(row != NULL);
+      assert(row->len == 0 || row->cols != NULL);
+      assert(row->len == 0 || row->cols_index != NULL);
+      assert(row->len == 0 || row->vals != NULL);
+
+      if( slacksign[i] == 1 )
+         SCIPintervalSetRoundingModeDownwards();
+      else
+         SCIPintervalSetRoundingModeUpwards();
+
+      /* get the slack's coefficient a'_r = weights[i] * scale in the aggregated row */
+      SCIPrationalSetReal(ar, weights[i]);
+      SCIPrationalMultReal(ar, ar, scale);
+      SCIPrationalMultReal(ar, ar, slacksign[i]);
+
+      /* calculate slack variable's coefficient a^_r in the cut */
+#ifdef SCIP_DISABLED_CODE
+      if( row->integral && !SCIPisExact(scip)
+         && ((slacksign[i] == +1 && SCIPisFeasIntegral(scip, row->rhs - row->constant))
+            || (slacksign[i] == -1 && SCIPisFeasIntegral(scip, row->lhs - row->constant))) ) /*lint !e613*/
+      {
+         /* slack variable is always integral:
+          *    a^_r = a~_r = down(a'_r)                      , if f_r <= f0
+          *    a^_r = a~_r = down(a'_r) + (f_r - f0)/(1 - f0), if f_r >  f0
+          */
+         if( !SCIPisExact(scip) )
+            downar = EPSFLOOR(ar, QUAD_EPSILON);
+         else
+            downar = floor(ar);
+
+         SCIPquadprecSumDD(fr, ar, -downar);
+         if( SCIPisLE(scip, QUAD_TO_DBL(fr), QUAD_TO_DBL(f0)) && (!SCIPisExact(scip) || QUAD_TO_DBL(fr) <= QUAD_TO_DBL(f0)) )
+         {
+            QUAD_ASSIGN(cutar, downar);
+         }
+         else
+         {
+            SCIPquadprecSumQQ(cutar, fr, -f0);
+            SCIPquadprecProdQQ(cutar, cutar, onedivoneminusf0);
+            SCIPquadprecSumQD(cutar, cutar, downar);
+         }
+      }
+      else
+#endif
+      {
+         /* slack variable is continuous:
+          *    a^_r = a~_r = 0                               , if a'_r >= 0
+          *    a^_r = a~_r = a'_r/(1 - f0)                   , if a'_r <  0
+          */
+         if( !SCIPrationalIsNegative(ar) )
+            continue; /* slack can be ignored, because its coefficient is reduced to 0.0 */
+         else
+         {
+            SCIPrationalMult(cutar, ar, onedivoneminusf0); /* cutaj = varsign[i] * aj * onedivoneminusf0; // a^_j */
+         }
+      }
+
+      /* if the coefficient was reduced to zero, ignore the slack variable */
+      if( SCIPrationalIsZero(cutar) )
+         continue;
+
+      /* depending on the slack's sign, we have
+       *   sign = 1: s = rhs - a^Tx >= 0
+           sign = -1: s = lhs - a^Tx <= 0
+       */
+
+      rowexact = SCIProwGetRowExact(row);
+      assert(SCIProwExactHasFpRelax(rowexact));
+      if( SCIProwExactGetRowRhs(rowexact) != NULL && slacksign[i] == 1.0 )
+         userow = SCIProwExactGetRowRhs(rowexact);
+      else
+         userow = row;
+
+      {
+         SCIP_Bool success = TRUE;
+         SCIP_Real sidevalchg;
+
+         SCIPrationalMultReal(cutar, cutar, -slacksign[i]);
+         if( slacksign[i] == -1 )
+            mult = SCIPrationalRoundReal(cutar, SCIP_R_ROUND_DOWNWARDS);
+         else
+            mult = SCIPrationalRoundReal(cutar, SCIP_R_ROUND_UPWARDS);
+
+         if( SCIPisCertified(scip) )
+         {
+            assert(aggrinfo->negslackweights[currentnegslackrow] == -weights[i]);
+            aggrinfo->substfactor[currentnegslackrow] = mult;
+            currentnegslackrow++;
+         }
+
+         SCIP_CALL( varVecAddScaledRowCoefsSafely(scip, cutinds, cutcoefs, nnz, userow, mult, &sidevalchg, &success) );
+         assert(success);
+
+         /* move to rhs -> need to round up */
+         SCIPintervalSetRoundingModeUpwards();
+         *cutrhs += sidevalchg;
+      }
+
+      /* move slack's constant to the right hand side */
+      if( slacksign[i] == +1 ) /*lint !e613*/
+      {
+         SCIP_INTERVAL valinterval;
+         SCIP_INTERVAL cutarinterval;
+
+         SCIPintervalSetRoundingModeUpwards();
+         /* a*x + c + s == rhs  =>  s == - a*x - c + rhs: move a^_r * (rhs - c) to the right hand side */
+         assert(!SCIPisInfinity(scip, userow->rhs));
+#ifdef SCIP_DISABLED_CODE
+         /* this is disabled because we can't certify it yet in exact solving mode; if enabled change also in addOneRowSafely() */
+         if( row->integral )
+         {
+            /* the right hand side was implicitly rounded down in row aggregation */
+            QUAD_ASSIGN(rowrhs, floor(QUAD_TO_DBL(rowrhs)));
+         }
+#endif
+         SCIPintervalSet(&valinterval, userow->rhs);
+         SCIPintervalSubScalar(SCIPinfinity(scip), &valinterval, valinterval, userow->constant);
+         SCIPintervalSetRational(&cutarinterval, cutar);
+         SCIPintervalMul(SCIPinfinity(scip), &valinterval, valinterval, cutarinterval);
+         SCIPquadprecSumQQ(*cutrhs, *cutrhs, SCIPintervalGetSup(valinterval));
+      }
+      else
+      {
+         SCIP_INTERVAL valinterval;
+         SCIP_INTERVAL cutarinterval;
+
+         SCIPintervalSetRoundingModeUpwards();
+         /* a*x + c - s == lhs  =>  s == a*x + c - lhs: move a^_r * (c - lhs) to the right hand side */
+         assert(!SCIPisInfinity(scip, -userow->lhs));
+#ifdef SCIP_DISABLED_CODE
+          /* this is disabled because we can't certify it yet in exact solving mode; if enabled change also in addOneRowSafely() */
+         if( row->integral )
+         {
+            /* the left hand side was implicitly rounded up in row aggregation */
+            QUAD_ASSIGN(rowlhs, floor(QUAD_TO_DBL(rowlhs)));
+         }
+#endif
+         SCIPintervalSet(&valinterval, userow->lhs);
+         SCIPintervalSubScalar(SCIPinfinity(scip), &valinterval, valinterval, userow->constant);
+         SCIPintervalSetRational(&cutarinterval, cutar);
+         SCIPintervalMul(SCIPinfinity(scip), &valinterval, valinterval, cutarinterval);
+         SCIPquadprecSumQQ(*cutrhs, *cutrhs, SCIPintervalGetSup(valinterval));
+      }
+   }
+
+   /* relax rhs to zero, if it's very close to 0 */
+   if( QUAD_TO_DBL(*cutrhs) < 0.0 && QUAD_TO_DBL(*cutrhs) >= -SCIPepsilon(scip) )
+      QUAD_ASSIGN(*cutrhs, 0.0);
+
+   if( SCIPisExact(scip) )
+      SCIPintervalSetRoundingMode(previousroundmode);
+
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &cutar);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &ar);
+
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &onedivoneminusf0);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &tmprational);
+
+   return SCIP_OKAY;
+}
+#endif
 
 /** substitute aggregated slack variables:
  *
@@ -3672,6 +7513,7 @@ SCIP_RETCODE cutsSubstituteMIR(
    assert(cutinds != NULL);
    assert(nnz != NULL);
    assert(0.0 < QUAD_TO_DBL(f0) && QUAD_TO_DBL(f0) < 1.0);
+   assert(!SCIPisExact(scip));
 
    SCIPquadprecSumQD(onedivoneminusf0, -f0, 1.0);
    SCIPquadprecDivDQ(onedivoneminusf0, 1.0, onedivoneminusf0);
@@ -3680,12 +7522,12 @@ SCIP_RETCODE cutsSubstituteMIR(
    for( i = 0; i < nrowinds; i++ )
    {
       SCIP_ROW* row;
-      SCIP_Real ar;
-      SCIP_Real downar;
+      SCIP_Real QUAD(ar);
+      SCIP_Real QUAD(downar);
       SCIP_Real QUAD(cutar);
       SCIP_Real QUAD(fr);
       SCIP_Real QUAD(tmp);
-      SCIP_Real mul;
+      SCIP_Real QUAD(myprod);
       int r;
 
       r = rowinds[i]; /*lint !e613*/
@@ -3700,26 +7542,26 @@ SCIP_RETCODE cutsSubstituteMIR(
       assert(row->len == 0 || row->vals != NULL);
 
       /* get the slack's coefficient a'_r in the aggregated row */
-      ar = slacksign[i] * scale * weights[i]; /*lint !e613*/
+      SCIPquadprecProdDD(ar, slacksign[i] * scale, weights[i]);
 
       /* calculate slack variable's coefficient a^_r in the cut */
-      if( row->integral
-         && ((slacksign[i] == +1 && SCIPisFeasIntegral(scip, row->rhs - row->constant))
-            || (slacksign[i] == -1 && SCIPisFeasIntegral(scip, row->lhs - row->constant))) ) /*lint !e613*/
+      if( row->integral )
       {
          /* slack variable is always integral:
           *    a^_r = a~_r = down(a'_r)                      , if f_r <= f0
           *    a^_r = a~_r = down(a'_r) + (f_r - f0)/(1 - f0), if f_r >  f0
           */
-         downar = EPSFLOOR(ar, QUAD_EPSILON);
-         SCIPquadprecSumDD(fr, ar, -downar);
+         SCIPquadprecEpsFloorQ(downar, ar, SCIPepsilon(scip)); /*lint !e666*/
+         SCIPquadprecSumQQ(fr, ar, -downar);
+         assert(QUAD_TO_DBL(fr) >= -SCIPepsilon(scip) && QUAD_TO_DBL(fr) < 1.0);
+
          if( SCIPisLE(scip, QUAD_TO_DBL(fr), QUAD_TO_DBL(f0)) )
-            QUAD_ASSIGN(cutar, downar);
+            QUAD_ASSIGN_Q(cutar, downar); /* a^_r */
          else
          {
             SCIPquadprecSumQQ(cutar, fr, -f0);
             SCIPquadprecProdQQ(cutar, cutar, onedivoneminusf0);
-            SCIPquadprecSumQD(cutar, cutar, downar);
+            SCIPquadprecSumQQ(cutar, cutar, downar);
          }
       }
       else
@@ -3728,10 +7570,10 @@ SCIP_RETCODE cutsSubstituteMIR(
           *    a^_r = a~_r = 0                               , if a'_r >= 0
           *    a^_r = a~_r = a'_r/(1 - f0)                   , if a'_r <  0
           */
-         if( ar >= 0.0 )
+         if( QUAD_TO_DBL(ar) >= 0.0 )
             continue; /* slack can be ignored, because its coefficient is reduced to 0.0 */
          else
-            SCIPquadprecProdQD(cutar, onedivoneminusf0, ar);
+            SCIPquadprecProdQQ(cutar, onedivoneminusf0, ar);
       }
 
       /* if the coefficient was reduced to zero, ignore the slack variable */
@@ -3742,10 +7584,10 @@ SCIP_RETCODE cutsSubstituteMIR(
        *   a*x + c + s == rhs  =>  s == - a*x - c + rhs,  or  a*x + c - s == lhs  =>  s == a*x + c - lhs
        * substitute a^_r * s_r by adding a^_r times the slack's definition to the cut.
        */
-      mul = -slacksign[i] * QUAD_TO_DBL(cutar); /*lint !e613*/
+      SCIPquadprecProdQD(myprod, cutar, -slacksign[i]);
 
       /* add the slack's definition multiplied with a^_j to the cut */
-      SCIP_CALL( varVecAddScaledRowCoefsQuad(cutinds, cutcoefs, nnz, row, mul) );
+      SCIP_CALL( varVecAddScaledRowCoefsQuadScale(cutinds, cutcoefs, nnz, row, QUAD(myprod)) );
 
       /* move slack's constant to the right hand side */
       if( slacksign[i] == +1 ) /*lint !e613*/
@@ -3754,14 +7596,14 @@ SCIP_RETCODE cutsSubstituteMIR(
 
          /* a*x + c + s == rhs  =>  s == - a*x - c + rhs: move a^_r * (rhs - c) to the right hand side */
          assert(!SCIPisInfinity(scip, row->rhs));
-         SCIPquadprecSumDD(rowrhs, row->rhs, -row->constant);
+         QUAD_ASSIGN(rowrhs, row->rhs - row->constant);
          if( row->integral )
          {
             /* the right hand side was implicitly rounded down in row aggregation */
-            QUAD_ASSIGN(rowrhs, SCIPfloor(scip, QUAD_TO_DBL(rowrhs)));
+            SCIPquadprecEpsFloorQ(rowrhs, rowrhs, SCIPepsilon(scip)); /*lint !e666*/
          }
-         SCIPquadprecProdQQ(tmp, cutar, rowrhs);
-         SCIPquadprecSumQQ(*cutrhs, *cutrhs, -tmp);
+         SCIPquadprecProdQQ(tmp, myprod, rowrhs);
+         SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
       }
       else
       {
@@ -3769,19 +7611,19 @@ SCIP_RETCODE cutsSubstituteMIR(
 
          /* a*x + c - s == lhs  =>  s == a*x + c - lhs: move a^_r * (c - lhs) to the right hand side */
          assert(!SCIPisInfinity(scip, -row->lhs));
-         SCIPquadprecSumDD(rowlhs, row->lhs, -row->constant);
+         QUAD_ASSIGN(rowlhs, row->lhs - row->constant);
          if( row->integral )
          {
             /* the left hand side was implicitly rounded up in row aggregation */
-            QUAD_ASSIGN(rowlhs, SCIPceil(scip, QUAD_TO_DBL(rowlhs)));
+            SCIPquadprecEpsCeilQ(rowlhs, rowlhs, SCIPepsilon(scip)); /*lint !e666*/
          }
-         SCIPquadprecProdQQ(tmp, cutar, rowlhs);
+         SCIPquadprecProdQQ(tmp, myprod, rowlhs);
          SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
       }
    }
 
    /* relax rhs to zero, if it's very close to 0 */
-   if( QUAD_TO_DBL(*cutrhs) < 0.0 && QUAD_TO_DBL(*cutrhs) >= SCIPepsilon(scip) )
+   if( QUAD_TO_DBL(*cutrhs) < 0.0 && QUAD_TO_DBL(*cutrhs) >= -SCIPepsilon(scip) )
       QUAD_ASSIGN(*cutrhs, 0.0);
 
    return SCIP_OKAY;
@@ -3797,8 +7639,13 @@ SCIP_RETCODE cutsSubstituteMIR(
  *       - \ref SCIP_STAGE_SOLVING
  *
  *  See \ref SCIP_Stage "SCIP_STAGE" for a complete list of all possible solving stages.
+ *
+ *  @note this method is safe for usage in exact solving mode
+ *
+ *  @todo make behavior identical to the unsafe MIR cut computation
  */
-SCIP_RETCODE SCIPcalcMIR(
+static
+SCIP_RETCODE calcMIRSafely(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
    SCIP_Bool             postprocess,        /**< apply a post-processing step to the resulting cut? */
@@ -3833,33 +7680,45 @@ SCIP_RETCODE SCIPcalcMIR(
    int* tmpinds;
    SCIP_Real* tmpcoefs;
 
-   SCIP_Real QUAD(rhs);
-   SCIP_Real QUAD(downrhs);
-   SCIP_Real QUAD(f0);
+   SCIP_Real rhs;
+   SCIP_Real downrhs;
    SCIP_Bool freevariable;
    SCIP_Bool localbdsused;
    SCIP_Bool tmpislocal;
 
+   SCIP_ROUNDMODE previousroundmode;
+   SCIP_INTERVAL f0interval;
+
    assert(aggrrow != NULL);
    assert(SCIPisPositive(scip, scale));
+   assert(SCIPisExact(scip));
    assert(success != NULL);
 
-   SCIPdebugMessage("calculating MIR cut (scale: %g)\n", scale);
+   SCIPdebugMsg(scip, "calculating MIR cut (scale: %g)\n", scale);
 
    *success = FALSE;
+   *cutislocal = FALSE;
 
    /* allocate temporary memory */
    nvars = SCIPgetNVars(scip);
    SCIP_CALL( SCIPallocBufferArray(scip, &varsign, nvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &boundtype, nvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &tmpinds, nvars) );
-   SCIP_CALL( SCIPallocCleanBufferArray(scip, &tmpcoefs, QUAD_ARRAY_SIZE(nvars)) );
+   SCIP_CALL( SCIPallocCleanBufferArray(scip, &tmpcoefs, nvars) );
 
    /* initialize cut with aggregation */
    tmpnnz = aggrrow->nnz;
    tmpislocal = aggrrow->local;
 
-   SCIPquadprecProdQD(rhs, aggrrow->rhs, scale);
+   previousroundmode = SCIPintervalGetRoundingMode();
+   SCIPintervalSetRoundingModeUpwards();
+
+   if( SCIPisCertified(scip) )
+   {
+      SCIP_CALL( SCIPaddCertificateMirInfo(scip) );
+   }
+
+   rhs = QUAD_TO_DBL(aggrrow->rhs) * scale;
 
    if( tmpnnz > 0 )
    {
@@ -3867,17 +7726,18 @@ SCIP_RETCODE SCIPcalcMIR(
 
       for( i = 0; i < tmpnnz; ++i )
       {
-         SCIP_Real QUAD(coef);
+         SCIP_Real coef;
          int k = aggrrow->inds[i];
 
-         QUAD_ARRAY_LOAD(coef, aggrrow->vals, k);
+         coef = aggrrow->vals[k];
+         coef *= scale;
+         tmpcoefs[k] = coef;
 
-         SCIPquadprecProdQD(coef, coef, scale);
-
-         QUAD_ARRAY_STORE(tmpcoefs, k, coef);
-
-         assert(QUAD_HI(coef) != 0.0);
+         assert(coef != 0.0);
       }
+
+      SCIPdebugMsg(scip, "Initial row:\n");
+      SCIPdebug(printCut(scip, sol, tmpcoefs, rhs, tmpinds, tmpnnz, FALSE, FALSE));
 
       /* Transform equation  a*x == b, lb <= x <= ub  into standard form
        *   a'*x' == b, 0 <= x' <= ub'.
@@ -3894,14 +7754,16 @@ SCIP_RETCODE SCIPcalcMIR(
        *   a_{zl_j} := a_{zl_j} + a_j * bl_j, or
        *   a_{zu_j} := a_{zu_j} + a_j * bu_j
        */
-      SCIP_CALL( cutsTransformMIR(scip, sol, boundswitch, usevbds, allowlocal, fixintegralrhs, FALSE,
-            boundsfortrans, boundtypesfortrans, minfrac, maxfrac, tmpcoefs, QUAD(&rhs), tmpinds, &tmpnnz, varsign, boundtype, &freevariable, &localbdsused) );
+      SCIP_CALL( cutsTransformMIRSafely(scip, sol, boundswitch, usevbds, allowlocal, fixintegralrhs, FALSE,
+            boundsfortrans, boundtypesfortrans, tmpcoefs, &rhs, tmpinds, &tmpnnz, varsign, boundtype, &freevariable, &localbdsused) );
       assert(allowlocal || !localbdsused);
       tmpislocal = tmpislocal || localbdsused;
 
       if( freevariable )
          goto TERMINATE;
-      SCIPdebug(printCutQuad(scip, sol, tmpcoefs, QUAD(rhs), tmpinds, tmpnnz, FALSE, FALSE));
+
+      SCIPdebugMsg(scip, "Aggregated and transformed:\n");
+      SCIPdebug(printCut(scip, sol, tmpcoefs, rhs, tmpinds, tmpnnz, FALSE, FALSE));
    }
 
    /* Calculate fractionalities  f_0 := b - down(b), f_j := a'_j - down(a'_j) , and derive MIR cut
@@ -3931,9 +7793,337 @@ SCIP_RETCODE SCIPcalcMIR(
     *   a^_{zl_j} := a^_{zl_j} - a~_j * bl_j == a^_{zl_j} - a^_j * bl_j, or
     *   a^_{zu_j} := a^_{zu_j} + a~_j * bu_j == a^_{zu_j} - a^_j * bu_j
     */
-   SCIPquadprecEpsFloorQ(downrhs, rhs, SCIPepsilon(scip)); /*lint !e666*/
 
-   SCIPquadprecSumQQ(f0, rhs, -downrhs);
+   downrhs = floor(rhs);
+
+   if( SCIPisCertified(scip)   )
+   {
+      SCIP_MIRINFO* mirinfo = SCIPgetCertificate(scip)->mirinfo[SCIPgetCertificate(scip)->nmirinfos - 1];
+      SCIPrationalSetReal(mirinfo->rhs, downrhs);
+      SCIPrationalSetReal(mirinfo->frac, rhs);
+      SCIPrationalDiffReal(mirinfo->frac, mirinfo->frac, downrhs);
+   }
+
+   SCIPintervalSet(&f0interval, rhs);
+   SCIPintervalSubScalar(SCIPinfinity(scip), &f0interval, f0interval, downrhs);
+
+   if( f0interval.inf < minfrac || f0interval.sup > maxfrac )
+      goto TERMINATE;
+
+   /* We multiply the coefficients of the base inequality roughly by scale/(1-f0).
+    * If this gives a scalar that is very big, we better do not generate this cut.
+    */
+   if( REALABS(scale)/(1.0 - f0interval.inf) > MAXCMIRSCALE )
+      goto TERMINATE;
+
+   /* renormalize f0 value */
+   rhs = downrhs;
+
+   if( tmpnnz > 0 )
+   {
+      SCIP_CALL( cutsRoundMIRSafely(scip, tmpcoefs, &rhs, tmpinds, &tmpnnz, varsign, boundtype, f0interval) ); /*lint !e644*/
+
+      SCIPdebugMsg(scip, "After MIR rounding:\n");
+      SCIPdebug(printCut(scip, sol, tmpcoefs, rhs, tmpinds, tmpnnz, FALSE, FALSE));
+   }
+
+   /* substitute aggregated slack variables:
+    *
+    * The coefficient of the slack variable s_r is equal to the row's weight times the slack's sign, because the slack
+    * variable only appears in its own row:
+    *    a'_r = scale * weight[r] * slacksign[r].
+    *
+    * Depending on the slacks type (integral or continuous), its coefficient in the cut calculates as follows:
+    *   integers :  a^_r = a~_r = down(a'_r)                      , if f_r <= f0
+    *               a^_r = a~_r = down(a'_r) + (f_r - f0)/(1 - f0), if f_r >  f0
+    *   continuous: a^_r = a~_r = 0                               , if a'_r >= 0
+    *               a^_r = a~_r = a'_r/(1 - f0)                   , if a'_r <  0
+    *
+    * Substitute a^_r * s_r by adding a^_r times the slack's definition to the cut.
+    */
+
+   SCIP_CALL( cutsSubstituteMIRSafely(scip, aggrrow->rowweights, aggrrow->slacksign, aggrrow->rowsinds,
+      aggrrow->nrows, scale, tmpcoefs, &rhs, tmpinds, &tmpnnz, f0interval) );
+
+   SCIPdebugMsg(scip, "After slack substitution:\n");
+   SCIPdebug( printCut(scip, sol, tmpcoefs, rhs, tmpinds, tmpnnz, FALSE, FALSE) );
+
+   /* we work on rhs -> round up */
+   SCIPintervalSetRoundingModeUpwards();
+
+   if( postprocess )
+   {
+      SCIP_CALL( postprocessCutSafely(scip, tmpislocal, tmpinds, tmpcoefs, &tmpnnz, &rhs, success) );
+   }
+   else
+   {
+      *success = !removeZerosSafely(scip, SCIPsumepsilon(scip), tmpcoefs, &rhs, tmpinds, &tmpnnz);
+   }
+
+   SCIPdebugMsg(scip, "After post processing:\n");
+   SCIPdebug( printCut(scip, sol, tmpcoefs, rhs, tmpinds, tmpnnz, FALSE, FALSE) );
+
+   if( *success )
+   {
+      SCIP_Real mirefficacy = calcEfficacyDenseStorage(scip, sol, tmpcoefs, rhs, tmpinds, tmpnnz);
+
+      if( SCIPisEfficacious(scip, mirefficacy) && (cutefficacy == NULL || mirefficacy > *cutefficacy) )
+      {
+         BMScopyMemoryArray(cutinds, tmpinds, tmpnnz);
+         *cutnnz = tmpnnz;
+         *cutrhs = rhs;
+         *cutislocal = tmpislocal;
+
+         /* clean tmpcoefs and go back to double precision */
+         for( i = 0; i < *cutnnz; ++i )
+         {
+            int j = cutinds[i];
+
+            cutcoefs[i] = tmpcoefs[j];
+            tmpcoefs[j] = 0.0;
+         }
+
+         if( cutefficacy != NULL )
+            *cutefficacy = mirefficacy;
+
+         if( cutrank != NULL )
+            *cutrank = aggrrow->rank + 1;
+      }
+      else
+      {
+         *success = FALSE;
+      }
+   }
+
+  TERMINATE:
+
+   /* reset the rounding mode in exact mode */
+   SCIPintervalSetRoundingMode(previousroundmode); /*lint !e644*/
+
+   if( !(*success) )
+   {
+      for( i = 0; i < tmpnnz; ++i )
+      {
+         tmpcoefs[tmpinds[i]] = 0.0;
+      }
+   }
+
+   /* free temporary memory */
+   SCIPfreeCleanBufferArray(scip, &tmpcoefs);
+   SCIPfreeBufferArray(scip, &tmpinds);
+   SCIPfreeBufferArray(scip, &boundtype);
+   SCIPfreeBufferArray(scip, &varsign);
+
+   return SCIP_OKAY;
+}
+
+
+/** calculates an MIR cut out of the weighted sum of LP rows; The weights of modifiable rows are set to 0.0, because
+ *  these rows cannot participate in an MIR cut.
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_SOLVING
+ *
+ *  See \ref SCIP_Stage "SCIP_STAGE" for a complete list of all possible solving stages.
+ *
+ *  @note this method is safe for usage in exact solving mode
+ */
+SCIP_RETCODE SCIPcalcMIR(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   SCIP_Bool             postprocess,        /**< apply a post-processing step to the resulting cut? */
+   SCIP_Real             boundswitch,        /**< fraction of domain up to which lower bound is used in transformation */
+   int                   vartypeusevbds,     /**< for all variable types with index smaller than this number, variable
+                                              *   type substitution is allowed. The indices are: 0: continuous,
+                                              *   1: continuous implint., 2: integer implint, 3: binary implint,
+                                              *   4: integer, 5: binary */
+   SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
+   SCIP_Bool             fixintegralrhs,     /**< should complementation tried to be adjusted such that rhs gets fractional? */
+   int*                  boundsfortrans,     /**< bounds that should be used for transformed variables: vlb_idx/vub_idx,
+                                              *   -1 for global lb/ub, -2 for local lb/ub, or -3 for using closest bound;
+                                              *   NULL for using closest bound for all variables */
+   SCIP_BOUNDTYPE*       boundtypesfortrans, /**< type of bounds that should be used for transformed variables;
+                                              *   NULL for using closest bound for all variables */
+   SCIP_Real             minfrac,            /**< minimal fractionality of rhs to produce MIR cut for */
+   SCIP_Real             maxfrac,            /**< maximal fractionality of rhs to produce MIR cut for */
+   SCIP_Real             scale,              /**< additional scaling factor multiplied to the aggrrow; must be positive */
+   SCIP_AGGRROW*         aggrrow,            /**< aggrrow to compute MIR cut for */
+   SCIP_Real*            cutcoefs,           /**< array to store the non-zero coefficients in the cut if its efficacy improves cutefficacy */
+   SCIP_Real*            cutrhs,             /**< pointer to store the right hand side of the cut if its efficacy improves cutefficacy */
+   int*                  cutinds,            /**< array to store the indices of non-zero coefficients in the cut if its efficacy improves cutefficacy */
+   int*                  cutnnz,             /**< pointer to store the number of non-zeros in the cut if its efficacy improves cutefficacy */
+   SCIP_Real*            cutefficacy,        /**< pointer to store efficacy of cut, or NULL */
+   int*                  cutrank,            /**< pointer to return rank of generated cut or NULL if it improves cutefficacy */
+   SCIP_Bool*            cutislocal,         /**< pointer to store whether the generated cut is only valid locally if it improves cutefficacy */
+   SCIP_Bool*            success             /**< pointer to store whether the returned coefficients are a valid MIR cut and it improves cutefficacy */
+   )
+{
+   MIR_DATA* data;
+   int* varsign;
+   int* boundtype;
+   SCIP_Real QUAD(downrhs);
+   SCIP_Real QUAD(f0);
+   SCIP_Bool freevariable;
+   SCIP_Bool localbdsused;
+   SCIP_Bool tmpislocal;
+
+   assert(aggrrow != NULL);
+   assert(SCIPisPositive(scip, scale));
+   assert(success != NULL);
+
+   if( SCIPisExact(scip) )
+   {
+      /* TODO: update exactSCIP cuts to behave identically with respect to implied integrality */
+      return calcMIRSafely(scip, sol, postprocess, boundswitch, vartypeusevbds > 0 ? TRUE : FALSE, allowlocal, fixintegralrhs,
+         boundsfortrans, boundtypesfortrans, minfrac, maxfrac, scale, aggrrow, cutcoefs, cutrhs,
+         cutinds, cutnnz, cutefficacy, cutrank, cutislocal, success);
+   }
+   SCIPdebugMsg(scip, "calculating MIR cut (scale: %g)\n", scale);
+
+   *success = FALSE;
+
+   /* Setup data to track cut and initialize the cut with aggregation */
+   int l;
+   int nnz;
+
+   assert(vartypeusevbds >= 0 && vartypeusevbds < NSECTIONS);
+
+   SCIP_CALL( SCIPallocBuffer(scip, &data) );
+
+   nnz = aggrrow->nnz;
+   data->totalnnz = nnz;
+
+   /* initialize sections */
+   for( l = 0; l < NSECTIONS; ++l )
+   {
+      SCIP_CALL( SCIPallocBufferArray(scip, &data->secindices[l], nnz) );
+      data->secnnz[l] = 0;
+      /* Cont. | cont impl. | int impl. | bin impl. | int | bin */
+      assert(NSECTIONS == 6); /*lint !e506*/ /* If the section definition is changed, the below lines should also be adjusted to match */
+      data->isenfint[l] = l >= 2 ? TRUE : FALSE;
+      data->isimplint[l] = l >= 1 && l <= 3 ? TRUE : FALSE;
+      /* Use variable bounds for the sections specified by the user */
+      data->usevbds[l] = l < vartypeusevbds ? 2 : 0;
+   }
+
+   /* Problem data needs to be initialized before cut data as it is used to partition the variables into the sections */
+   data->vars = SCIPgetVars(scip);
+   data->nvars = SCIPgetNVars(scip);
+   data->nbinvars = SCIPgetNBinVars(scip);
+   data->nintvars = SCIPgetNIntVars(scip);
+   data->nbinimplvars = SCIPgetNBinImplVars(scip);
+   data->nintimplvars = SCIPgetNIntImplVars(scip);
+   data->ncontimplvars = SCIPgetNContImplVars(scip);
+   data->ncontvars = SCIPgetNContVars(scip);
+
+   SCIP_CALL( SCIPallocCleanBufferArray(scip, &( data->cutcoefs ), QUAD_ARRAY_SIZE(data->nvars)) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &data->cutinds, data->nvars) );
+
+   SCIPquadprecProdQD(data->cutrhs, aggrrow->rhs, scale);
+
+   if( nnz > 0 )
+   {
+      /* Initalize cut with the aggregation */
+      BMScopyMemoryArray(data->cutinds, aggrrow->inds, nnz);
+
+      for( l = 0; l < nnz; ++l )
+      {
+         SCIP_Real QUAD(coef);
+         int m = aggrrow->inds[l];
+
+         QUAD_ARRAY_LOAD(coef, aggrrow->vals, m);
+
+         SCIPquadprecProdQD(coef, coef, scale);
+
+         QUAD_ARRAY_STORE(data->cutcoefs, m, coef);
+
+         assert(QUAD_HI(coef) != 0.0);
+      }
+
+      /* Sort the array by problem index and add the variables to their sections */
+      SCIPsortDownInt(data->cutinds, nnz);
+      for( l = 0; l < nnz; ++l )
+      {
+         int section = varSection(data, data->cutinds[l]);
+         data->secindices[section][data->secnnz[section]] = data->cutinds[l];
+         ++data->secnnz[section];
+      }
+   }
+
+   SCIPdebugMsg(scip, "Initial row:\n");
+   SCIPdebug( printCutQuad(scip, sol, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, nnz, FALSE, FALSE) );
+
+   data->ncutinds = 0;
+   tmpislocal = aggrrow->local;
+
+   /* allocate temporary memory */
+   SCIP_CALL( SCIPallocBufferArray(scip, &varsign, data->nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &boundtype, data->nvars) );
+
+   /* Transform equation  a*x == b, lb <= x <= ub  into standard form
+    *   a'*x' == b, 0 <= x' <= ub'.
+    *
+    * Transform variables (lb or ub):
+    *   x'_j := x_j - lb_j,   x_j == x'_j + lb_j,   a'_j ==  a_j,   if lb is used in transformation
+    *   x'_j := ub_j - x_j,   x_j == ub_j - x'_j,   a'_j == -a_j,   if ub is used in transformation
+    * and move the constant terms "a_j * lb_j" or "a_j * ub_j" to the rhs.
+    *
+    * Transform variables (vlb or vub):
+    *   x'_j := x_j - (bl_j * zl_j + dl_j),   x_j == x'_j + (bl_j * zl_j + dl_j),   a'_j ==  a_j,   if vlb is used in transf.
+    *   x'_j := (bu_j * zu_j + du_j) - x_j,   x_j == (bu_j * zu_j + du_j) - x'_j,   a'_j == -a_j,   if vub is used in transf.
+    * move the constant terms "a_j * dl_j" or "a_j * du_j" to the rhs, and update the coefficient of the VLB variable:
+    *   a_{zl_j} := a_{zl_j} + a_j * bl_j, or
+    *   a_{zu_j} := a_{zu_j} + a_j * bu_j
+    */
+   if( data->totalnnz > 0 )
+   {
+      SCIP_CALL( cutsTransformMIR(scip, data, sol, boundswitch, allowlocal, fixintegralrhs, FALSE,
+            boundsfortrans, boundtypesfortrans, minfrac, maxfrac,
+            varsign, boundtype, &freevariable, &localbdsused) );
+      assert(allowlocal || !localbdsused);
+      tmpislocal = tmpislocal || localbdsused;
+
+      if( freevariable )
+         goto TERMINATE;
+
+      SCIPdebugMsg(scip, "Aggregated and transformed:\n");
+      SCIPdebug(printCutQuad(scip, sol, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, data->ncutinds, FALSE, FALSE));
+   }
+
+   /* Calculate fractionalities  f_0 := b - down(b), f_j := a'_j - down(a'_j) , and derive MIR cut
+    *   a~*x' <= down(b)
+    * integers :  a~_j = down(a'_j)                      , if f_j <= f_0
+    *             a~_j = down(a'_j) + (f_j - f0)/(1 - f0), if f_j >  f_0
+    * continuous: a~_j = 0                               , if a'_j >= 0
+    *             a~_j = a'_j/(1 - f0)                   , if a'_j <  0
+    *
+    * Transform inequality back to a^*x <= rhs:
+    *
+    * (lb or ub):
+    *   x'_j := x_j - lb_j,   x_j == x'_j + lb_j,   a'_j ==  a_j,   a^_j :=  a~_j,   if lb was used in transformation
+    *   x'_j := ub_j - x_j,   x_j == ub_j - x'_j,   a'_j == -a_j,   a^_j := -a~_j,   if ub was used in transformation
+    * and move the constant terms
+    *   -a~_j * lb_j == -a^_j * lb_j, or
+    *    a~_j * ub_j == -a^_j * ub_j
+    * to the rhs.
+    *
+    * (vlb or vub):
+    *   x'_j := x_j - (bl_j * zl_j + dl_j),   x_j == x'_j + (bl_j * zl_j + dl_j),   a'_j ==  a_j,   a^_j :=  a~_j,   (vlb)
+    *   x'_j := (bu_j * zu_j + du_j) - x_j,   x_j == (bu_j * zu_j + du_j) - x'_j,   a'_j == -a_j,   a^_j := -a~_j,   (vub)
+    * move the constant terms
+    *   -a~_j * dl_j == -a^_j * dl_j, or
+    *    a~_j * du_j == -a^_j * du_j
+    * to the rhs, and update the VB variable coefficients:
+    *   a^_{zl_j} := a^_{zl_j} - a~_j * bl_j == a^_{zl_j} - a^_j * bl_j, or
+    *   a^_{zu_j} := a^_{zu_j} + a~_j * bu_j == a^_{zu_j} - a^_j * bu_j
+    */
+
+   SCIPquadprecEpsFloorQ(downrhs, data->cutrhs, SCIPepsilon(scip)); /*lint !e666*/
+   SCIPquadprecSumQQ(f0, data->cutrhs, -downrhs);
+   assert(QUAD_TO_DBL(f0) >= -SCIPepsilon(scip) && QUAD_TO_DBL(f0) < 1.0);
 
    if( QUAD_TO_DBL(f0) < minfrac || QUAD_TO_DBL(f0) > maxfrac )
       goto TERMINATE;
@@ -3947,12 +8137,14 @@ SCIP_RETCODE SCIPcalcMIR(
    /* renormalize f0 value */
    SCIPquadprecSumDD(f0, QUAD_HI(f0), QUAD_LO(f0));
 
-   QUAD_ASSIGN_Q(rhs, downrhs);
+   QUAD_ASSIGN_Q(data->cutrhs, downrhs);
 
-   if( tmpnnz > 0 )
+   if( data->totalnnz > 0 )
    {
-      SCIP_CALL( cutsRoundMIR(scip, tmpcoefs, QUAD(&rhs), tmpinds, &tmpnnz, varsign, boundtype, QUAD(f0)) );
-      SCIPdebug(printCutQuad(scip, sol, tmpcoefs, QUAD(rhs), tmpinds, tmpnnz, FALSE, FALSE));
+      SCIP_CALL( cutsRoundMIR(scip, data, varsign, boundtype, QUAD(f0)) );
+
+      SCIPdebugMsg(scip, "After MIR rounding:\n");
+      SCIPdebug(printCutQuad(scip, sol, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, data->ncutinds, FALSE, FALSE));
    }
 
    /* substitute aggregated slack variables:
@@ -3970,45 +8162,49 @@ SCIP_RETCODE SCIPcalcMIR(
     * Substitute a^_r * s_r by adding a^_r times the slack's definition to the cut.
     */
    SCIP_CALL( cutsSubstituteMIR(scip, aggrrow->rowweights, aggrrow->slacksign, aggrrow->rowsinds,
-         aggrrow->nrows, scale, tmpcoefs, QUAD(&rhs), tmpinds, &tmpnnz, QUAD(f0)) );
-   SCIPdebug( printCutQuad(scip, sol, tmpcoefs, QUAD(rhs), tmpinds, tmpnnz, FALSE, FALSE) );
+         aggrrow->nrows, scale,
+         data->cutcoefs, QUAD(&data->cutrhs), data->cutinds, &data->ncutinds, QUAD(f0)) );
+
+   SCIPdebugMsg(scip, "After slack substitution:\n");
+   SCIPdebug(printCutQuad(scip, sol, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, data->ncutinds, FALSE, FALSE));
 
    if( postprocess )
    {
       /* remove all nearly-zero coefficients from MIR row and relax the right hand side correspondingly in order to
        * prevent numerical rounding errors
        */
-      SCIP_CALL( postprocessCutQuad(scip, tmpislocal, tmpinds, tmpcoefs, &tmpnnz, QUAD(&rhs), success) );
+      SCIP_CALL( postprocessCutQuad(scip, tmpislocal, data->cutinds, data->cutcoefs, &data->ncutinds, QUAD(&data->cutrhs), success) );
    }
    else
    {
-      *success = ! removeZerosQuad(scip, SCIPsumepsilon(scip), tmpislocal, tmpcoefs, QUAD(&rhs), tmpinds, &tmpnnz);
+      *success = ! removeZerosQuad(scip, SCIPsumepsilon(scip), tmpislocal, data->cutcoefs, QUAD(&data->cutrhs), data->cutinds, &data->ncutinds);
    }
 
-   SCIPdebug( printCutQuad(scip, sol, tmpcoefs, QUAD(rhs), tmpinds, tmpnnz, FALSE, FALSE) );
+   SCIPdebugMsg(scip, "After post processing:\n");
+   SCIPdebug( printCutQuad(scip, sol, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, data->ncutinds, FALSE, FALSE) );
 
    if( *success )
    {
-      SCIP_Real mirefficacy = calcEfficacyDenseStorageQuad(scip, sol, tmpcoefs, QUAD_TO_DBL(rhs), tmpinds, tmpnnz);
+      SCIP_Real mirefficacy = calcEfficacyDenseStorageQuad(scip, sol, data->cutcoefs, QUAD_TO_DBL(data->cutrhs), data->cutinds, data->ncutinds);
 
       if( SCIPisEfficacious(scip, mirefficacy) && (cutefficacy == NULL || mirefficacy > *cutefficacy) )
       {
-         BMScopyMemoryArray(cutinds, tmpinds, tmpnnz);
-         *cutnnz = tmpnnz;
-         *cutrhs = QUAD_TO_DBL(rhs);
+         BMScopyMemoryArray(cutinds, data->cutinds, data->ncutinds);
+         *cutnnz = data->ncutinds;
+         *cutrhs = QUAD_TO_DBL(data->cutrhs);
          *cutislocal = tmpislocal;
 
          /* clean tmpcoefs and go back to double precision */
-         for( i = 0; i < *cutnnz; ++i )
+         for(int i = 0; i < *cutnnz; ++i )
          {
             SCIP_Real QUAD(coef);
             int j = cutinds[i];
 
-            QUAD_ARRAY_LOAD(coef, tmpcoefs, j);
+            QUAD_ARRAY_LOAD(coef, data->cutcoefs, j);
 
             cutcoefs[i] = QUAD_TO_DBL(coef);
             QUAD_ASSIGN(coef, 0.0);
-            QUAD_ARRAY_STORE(tmpcoefs, j, coef);
+            QUAD_ARRAY_STORE(data->cutcoefs, j, coef);
          }
 
          if( cutefficacy != NULL )
@@ -4029,17 +8225,38 @@ SCIP_RETCODE SCIPcalcMIR(
       SCIP_Real QUAD(tmp);
 
       QUAD_ASSIGN(tmp, 0.0);
-      for( i = 0; i < tmpnnz; ++i )
+      for(int i = 0; i < data->ncutinds; ++i )
       {
-         QUAD_ARRAY_STORE(tmpcoefs, tmpinds[i], tmp);
+         QUAD_ARRAY_STORE(data->cutcoefs, data->cutinds[i], tmp);
       }
    }
 
-   /* free temporary memory */
-   SCIPfreeCleanBufferArray(scip, &tmpcoefs);
-   SCIPfreeBufferArray(scip, &tmpinds);
+#ifndef NDEBUG
+   for( int i = 0; i < QUAD_ARRAY_SIZE(data->nvars); ++i )
+   {
+      if(data->cutcoefs[i] != 0.0)
+      {
+         SCIPdebugMsg(scip, "coefs have not been reset\n");
+         SCIPABORT();
+      }
+   }
+#endif
+
    SCIPfreeBufferArray(scip, &boundtype);
    SCIPfreeBufferArray(scip, &varsign);
+
+   if( data->cutinds != NULL )
+      SCIPfreeBufferArray(scip, &data->cutinds);
+
+   if( data->cutcoefs != NULL )
+      SCIPfreeCleanBufferArray(scip, &data->cutcoefs);
+
+   for( int s = NSECTIONS - 1; s >= 0; --s )
+   {
+      SCIPfreeBufferArray(scip, &data->secindices[s]);
+   }
+
+   SCIPfreeBuffer(scip, &data);
 
    return SCIP_OKAY;
 }
@@ -4099,7 +8316,7 @@ SCIP_Real computeMIREfficacy(
 
    for( i = 0; i < nvars; ++i )
    {
-      SCIP_Real floorai = floor(scale * coefs[i]);
+      SCIP_Real floorai = SCIPfloor(scip, scale * coefs[i]);
       SCIP_Real fi = (scale * coefs[i]) - floorai;
 
       if( fi > f0pluseps )
@@ -4109,7 +8326,7 @@ SCIP_Real computeMIREfficacy(
       norm += SQR(floorai);
    }
 
-   norm = SQRT(norm);
+   norm = sqrt(norm);
 
    return - rhs / MAX(norm, 1e-6);
 }
@@ -4135,7 +8352,10 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
    SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
    SCIP_Bool             postprocess,        /**< apply a post-processing step to the resulting cut? */
    SCIP_Real             boundswitch,        /**< fraction of domain up to which lower bound is used in transformation */
-   SCIP_Bool             usevbds,            /**< should variable bounds be used in bound transformation? */
+   int                   vartypeusevbds,     /**< for all variable types with index smaller than this number, variable
+                                              *   type substitution is allowed. The indices are: 0: continuous,
+                                              *   1: continuous implint., 2: integer implint, 3: binary implint,
+                                              *   4: integer, 5: binary */
    SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
    int                   maxtestdelta,       /**< maximum number of deltas to test */
    int*                  boundsfortrans,     /**< bounds that should be used for transformed variables: vlb_idx/vub_idx,
@@ -4183,6 +8403,7 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
    SCIP_Bool localbdsused;
    SCIP_Real contactivity;
    SCIP_Real contsqrnorm;
+   MIR_DATA* data;
 
    assert(aggrrow != NULL);
    assert(aggrrow->nrows + aggrrow->nnz >= 1);
@@ -4190,41 +8411,94 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
 
    *success = FALSE;
    nvars = SCIPgetNVars(scip);
-   firstcontvar = nvars - SCIPgetNContVars(scip);
+   firstcontvar = nvars - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
    vars = SCIPgetVars(scip);
 
    /* allocate temporary memory */
    SCIP_CALL( SCIPallocBufferArray(scip, &varsign, nvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &boundtype, nvars) );
-   SCIP_CALL( SCIPallocCleanBufferArray(scip, &mksetcoefs, QUAD_ARRAY_SIZE(nvars)) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &mksetinds, nvars) );
+
    SCIP_CALL( SCIPallocBufferArray(scip, &tmpcoefs, nvars + aggrrow->nrows) );
    SCIP_CALL( SCIPallocBufferArray(scip, &tmpvalues, nvars + aggrrow->nrows) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &deltacands, aggrrow->nnz + 6) );
+   /* The +4 comes from a few rules that create extra delta candidates, see usages of ndeltacands. */
+   SCIP_CALL( SCIPallocBufferArray(scip, &deltacands, nvars + 4) );
 
-   /* we only compute bound distance for integer variables; we allocate an array of length aggrrow->nnz to store this, since
-    * this is the largest number of integer variables. (in contrast to the number of total variables which can be 2 *
-    * aggrrow->nnz variables: if all are continuous and we use variable bounds to completement, we introduce aggrrow->nnz
-    * extra vars)
-    */
-   SCIP_CALL( SCIPallocBufferArray(scip, &bounddist, aggrrow->nnz) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &bounddistpos, aggrrow->nnz) );
+   /* we only compute bound distance for integer variables; by variable bound substitution, the number of integer variables
+    * can grow significantly. Hence, these allocations are length nvars */
+   SCIP_CALL( SCIPallocBufferArray(scip, &bounddist, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &bounddistpos, nvars) );
 
-   /* initialize mkset with aggregation */
-   mksetnnz = aggrrow->nnz;
-   QUAD_ASSIGN_Q(mksetrhs, aggrrow->rhs);
-
-   BMScopyMemoryArray(mksetinds, aggrrow->inds, mksetnnz);
-
-   for( i = 0; i < mksetnnz; ++i )
+   /* initialize mkset with the unscaled aggregation */
    {
-      int j = mksetinds[i];
-      SCIP_Real QUAD(coef);
-      QUAD_ARRAY_LOAD(coef, aggrrow->vals, j);
-      QUAD_ARRAY_STORE(mksetcoefs, j, coef);
-      assert(QUAD_HI(coef) != 0.0);
-   }
+      int l;
+      int nnz;
 
+      assert(vartypeusevbds >= 0 && vartypeusevbds < NSECTIONS);
+
+      SCIP_CALL( SCIPallocBuffer(scip, &data) );
+
+      nnz = aggrrow->nnz;
+      data->totalnnz = nnz;
+
+      /* initialize sections */
+      for( l = 0; l < NSECTIONS; ++l )
+      {
+         SCIP_CALL( SCIPallocBufferArray(scip, &data->secindices[l], nnz) );
+         data->secnnz[l] = 0;
+         /* Cont. | cont impl. | int impl. | bin impl. | int | bin */
+         assert(NSECTIONS == 6); /*lint !e506*/ /* If the section definition is changed, the below lines should also be adjusted to match */
+         data->isenfint[l] = l >= 2 ? TRUE : FALSE;
+         data->isimplint[l] = l >= 1 && l <= 3 ? TRUE : FALSE;
+         /* Use variable bounds for the sections specified by the user */
+         data->usevbds[l] = l < vartypeusevbds ? 2 : 0;
+      }
+
+      /* Problem data needs to be initialized before cut data as it is used to partition the variables into the sections */
+      data->vars = SCIPgetVars(scip);
+      data->nvars = SCIPgetNVars(scip);
+      data->nbinvars = SCIPgetNBinVars(scip);
+      data->nintvars = SCIPgetNIntVars(scip);
+      data->nbinimplvars = SCIPgetNBinImplVars(scip);
+      data->nintimplvars = SCIPgetNIntImplVars(scip);
+      data->ncontimplvars = SCIPgetNContImplVars(scip);
+      data->ncontvars = SCIPgetNContVars(scip);
+
+      SCIP_CALL( SCIPallocCleanBufferArray(scip, &(data->cutcoefs), QUAD_ARRAY_SIZE(data->nvars)) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &data->cutinds, data->nvars) );
+
+      SCIPquadprecProdQD(data->cutrhs, aggrrow->rhs, 1.0);
+
+      if( nnz > 0 )
+      {
+         /* Initalize cut with the aggregation */
+         BMScopyMemoryArray(data->cutinds, aggrrow->inds, nnz);
+
+         for( l = 0; l < nnz; ++l )
+         {
+            SCIP_Real QUAD(coef);
+            int m = aggrrow->inds[l];
+
+            QUAD_ARRAY_LOAD(coef, aggrrow->vals, m);
+
+            SCIPquadprecProdQD(coef, coef, 1.0);
+
+            QUAD_ARRAY_STORE(data->cutcoefs, m, coef);
+
+            assert(QUAD_HI(coef) != 0.0);
+         }
+
+         /* Sort the array by problem index and add the variables to their sections */
+         SCIPsortDownInt(data->cutinds, nnz);
+         for( l = 0; l < nnz; ++l )
+         {
+            int section = varSection(data, data->cutinds[l]);
+            data->secindices[section][data->secnnz[section]] = data->cutinds[l];
+            ++data->secnnz[section];
+         }
+      }
+
+      data->ncutinds = 0;
+   }
    *cutislocal = aggrrow->local;
 
    /* Transform equation  a*x == b, lb <= x <= ub  into standard form
@@ -4242,21 +8516,28 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
     *   a_{zl_j} := a_{zl_j} + a_j * bl_j, or
     *   a_{zu_j} := a_{zu_j} + a_j * bu_j
     */
-   SCIP_CALL( cutsTransformMIR(scip, sol, boundswitch, usevbds, allowlocal, FALSE, FALSE,
-         boundsfortrans, boundtypesfortrans, minfrac, maxfrac, mksetcoefs, QUAD(&mksetrhs), mksetinds, &mksetnnz, varsign, boundtype, &freevariable, &localbdsused) );
-
+   SCIP_CALL( cutsTransformMIR(scip, data, sol, boundswitch, allowlocal, FALSE, FALSE,
+         boundsfortrans, boundtypesfortrans, minfrac, maxfrac, varsign, boundtype, &freevariable, &localbdsused) );
    assert(allowlocal || !localbdsused);
+
+   /* Use aliases to stay more consistent with the old code. mksetrhs needs to synchronize its values data->cutrhs
+    * again before calling SCIProundMIR()! */
+   mksetinds = data->cutinds;
+   mksetcoefs = data->cutcoefs;
+   mksetnnz = data->ncutinds;
+   QUAD_ASSIGN_Q(mksetrhs, data->cutrhs);
 
    if( freevariable )
       goto TERMINATE;
 
-   SCIPdebugMessage("transformed aggrrow row:\n");
+   SCIPdebugMsg(scip, "transformed aggrrow row:\n");
    SCIPdebug( printCutQuad(scip, sol, mksetcoefs, QUAD(mksetrhs), mksetinds, mksetnnz, FALSE, FALSE) );
 
    /* found positions of integral variables that are strictly between their bounds */
    maxabsmksetcoef = -1.0;
    nbounddist = 0;
 
+   assert(mksetnnz <= nvars);
    for( i = mksetnnz - 1; i >= 0 && mksetinds[i] < firstcontvar; --i )
    {
       SCIP_VAR* var = vars[mksetinds[i]];
@@ -4275,21 +8556,35 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
       deltacands[nbounddist] = QUAD_TO_DBL(coef);
       ++nbounddist;
    }
+   assert(nbounddist <= nvars);
 
    /* no fractional variable; so abort here */
    if( nbounddist == 0 )
       goto TERMINATE;
 
    intstart = i + 1;
-   ndeltacands = nbounddist;
 
+   /* Check that the continuous and implied integer variables and integer variables are partitioned */
+#ifndef NDEBUG
+   for( int j = 0; j < intstart; ++j )
+   {
+      assert(SCIPvarGetType(vars[mksetinds[j]]) == SCIP_VARTYPE_CONTINUOUS);
+   }
+   for( int j = intstart; j < data->ncutinds; ++j )
+   {
+      assert(SCIPvarIsIntegral(vars[mksetinds[j]]));
+   }
+#endif
+
+   ndeltacands = nbounddist;
+   assert(ndeltacands <= nvars);
    SCIPsortDownRealRealInt(bounddist, deltacands, bounddistpos, nbounddist);
 
    {
       SCIP_Real intscale;
       SCIP_Bool intscalesuccess;
 
-      SCIP_CALL( SCIPcalcIntegralScalar(deltacands, nbounddist, -QUAD_EPSILON, SCIPsumepsilon(scip), (SCIP_Longint)10000, 10000.0, &intscale, &intscalesuccess) );
+      SCIP_CALL( SCIPcalcIntegralScalar(deltacands, nbounddist, -SCIPepsilon(scip), SCIPsumepsilon(scip), (SCIP_Longint)10000, 10000.0, &intscale, &intscalesuccess) );
 
       if( intscalesuccess )
       {
@@ -4297,7 +8592,7 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
          SCIP_Real intscalerhs;
          SCIP_Real delta;
 
-         intscalerhs = QUAD_TO_DBL(mksetrhs) * intscale;
+         intscalerhs = QUAD_TO_DBL(data->cutrhs) * intscale;
          delta = 1.0 / intscale;
          intf0 = intscalerhs - floor(intscalerhs);
 
@@ -4305,8 +8600,8 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
          {
             if( intf0 < minfrac || intf0 > maxfrac )
             {
-               intscale *= ceil(MAX(minfrac, (1.0 - maxfrac)) / MIN(intf0, (1.0 - intf0)));
-               intscalerhs = QUAD_TO_DBL(mksetrhs) * intscale;
+               intscale *= SCIPceil(scip, MAX(minfrac, (1.0 - maxfrac)) / MIN(intf0, (1.0 - intf0)));
+               intscalerhs = QUAD_TO_DBL(data->cutrhs) * intscale;
                delta = 1.0 / intscale;
                intf0 = intscalerhs - floor(intscalerhs);
             }
@@ -4320,7 +8615,7 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
                {
                   SCIP_Real delta2;
 
-                  delta2 = 1.0 / (intscale * floor(maxfrac / intf0));
+                  delta2 = 1.0 / (intscale * SCIPfloor(scip, maxfrac / intf0));
 
                   if( ! SCIPisEQ(scip, delta, delta2) && ! SCIPisEQ(scip, delta2, 1.0) )
                      deltacands[ndeltacands++] = delta2;
@@ -4378,6 +8673,7 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
     */
 
    ntmpcoefs = 0;
+   assert(mksetnnz <= nvars);
    for( i = intstart; i < mksetnnz; ++i )
    {
       SCIP_VAR* var;
@@ -4485,7 +8781,7 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
       SCIP_ROW** rows;
 
       rows = SCIPgetLPRows(scip);
-
+      assert(ntmpcoefs <= nvars);
       for( i = 0; i < aggrrow->nrows; ++i )
       {
          SCIP_ROW* row;
@@ -4601,21 +8897,21 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
       int k;
       SCIP_Real newefficacy;
       SCIP_Real QUAD(newrhs);
+      SCIP_Real QUAD(quadprod);
       SCIP_Real bestlb;
       SCIP_Real bestub;
       SCIP_Real oldsolval;
-      SCIP_Real simplebnd;
       int bestlbtype;
       int bestubtype;
 
       k = bounddistpos[i];
 
-      SCIP_CALL( findBestLb(scip, vars[mksetinds[k]], sol, 0, allowlocal, &bestlb, &simplebnd, &bestlbtype) );
+      SCIP_CALL( findBestLb(scip, vars[mksetinds[k]], sol, 0, allowlocal, &bestlb, &bestlbtype) );
 
       if( SCIPisInfinity(scip, -bestlb) )
          continue;
 
-      SCIP_CALL( findBestUb(scip, vars[mksetinds[k]], sol, 0, allowlocal, &bestub, &simplebnd, &bestubtype) );
+      SCIP_CALL( findBestUb(scip, vars[mksetinds[k]], sol, 0, allowlocal, &bestub, &bestubtype) );
 
       if( SCIPisInfinity(scip, bestub) )
          continue;
@@ -4630,7 +8926,8 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
 #endif
 
       /* compute this: newrhs = mksetrhs + tmpcoefs[k - intstart] * (bestlb - bestub); */
-      SCIPquadprecSumQD(newrhs, mksetrhs, tmpcoefs[k - intstart] * (bestlb - bestub));
+      SCIPquadprecProdDD(quadprod, tmpcoefs[k - intstart], bestlb - bestub);
+      SCIPquadprecSumQQ(newrhs, mksetrhs, quadprod);
       tmpcoefs[k - intstart] = -tmpcoefs[k - intstart];
 
       oldsolval = tmpvalues[k - intstart];
@@ -4639,7 +8936,7 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
       /* compute new violation */
       newefficacy = computeMIREfficacy(scip, tmpcoefs, tmpvalues, QUAD_TO_DBL(newrhs), contactivity, contsqrnorm, bestdelta, ntmpcoefs, minfrac, maxfrac);
 
-      /* check if violaton was increased */
+      /* check if violation was increased */
       if( newefficacy > bestefficacy )
       {
          /* keep change of complementation */
@@ -4680,13 +8977,14 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
 
       scale = 1.0 / bestdelta;
       SCIPquadprecProdQD(mksetrhs, mksetrhs, scale);
-
       SCIPquadprecEpsFloorQ(downrhs, mksetrhs, SCIPepsilon(scip)); /*lint !e666*/
       SCIPquadprecSumQQ(f0, mksetrhs, -downrhs);
+      assert(QUAD_TO_DBL(f0) >= -SCIPepsilon(scip) && QUAD_TO_DBL(f0) < 1.0);
 
-      /* renormaliize f0 value */
+      /* renormalize f0 value */
       SCIPquadprecSumDD(f0, QUAD_HI(f0), QUAD_LO(f0));
 
+      /* scale entries by the chosen scale factor */
       for( i = 0; i < mksetnnz; ++i )
       {
          SCIP_Real QUAD(coef);
@@ -4695,15 +8993,17 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
          SCIPquadprecProdQD(coef, coef, scale);
          QUAD_ARRAY_STORE(mksetcoefs, mksetinds[i], coef);
       }
-      SCIPdebugMessage("applied best scale (=%.13g):\n", scale);
+      SCIPdebugMsg(scip, "applied best scale (=%.13g):\n", scale);
       SCIPdebug(printCutQuad(scip, sol, mksetcoefs, QUAD(mksetrhs), mksetinds, mksetnnz, FALSE, FALSE));
 
       QUAD_ASSIGN_Q(mksetrhs, downrhs);
 
-      SCIP_CALL( cutsRoundMIR(scip, mksetcoefs, QUAD(&mksetrhs), mksetinds, &mksetnnz, varsign, boundtype, QUAD(f0)) );
+      QUAD_ASSIGN_Q(data->cutrhs, mksetrhs);
 
-      SCIPdebugMessage("rounded MIR cut:\n");
-      SCIPdebug(printCutQuad(scip, sol, mksetcoefs, QUAD(mksetrhs), mksetinds, mksetnnz, FALSE, FALSE));
+      SCIP_CALL( cutsRoundMIR(scip, data, varsign, boundtype, QUAD(f0)) );
+
+      SCIPdebugMsg(scip, "rounded MIR cut:\n");
+      SCIPdebug(printCutQuad(scip, sol, mksetcoefs, QUAD(data->cutrhs), mksetinds, data->ncutinds, FALSE, FALSE));
 
       /* substitute aggregated slack variables:
        *
@@ -4720,15 +9020,15 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
        * Substitute a^_r * s_r by adding a^_r times the slack's definition to the cut.
        */
       SCIP_CALL( cutsSubstituteMIR(scip, aggrrow->rowweights, aggrrow->slacksign, aggrrow->rowsinds,
-            aggrrow->nrows, scale, mksetcoefs, QUAD(&mksetrhs), mksetinds, &mksetnnz, QUAD(f0)) );
+            aggrrow->nrows, scale, mksetcoefs, QUAD(&data->cutrhs), mksetinds, &data->ncutinds, QUAD(f0)) );
 
-      SCIPdebugMessage("substituted slacks in MIR cut:\n");
-      SCIPdebug(printCutQuad(scip, sol, mksetcoefs, QUAD(mksetrhs), mksetinds, mksetnnz, FALSE, FALSE));
+      SCIPdebugMsg(scip, "substituted slacks in MIR cut:\n");
+      SCIPdebug(printCutQuad(scip, sol, mksetcoefs, QUAD(data->cutrhs), mksetinds, data->ncutinds, FALSE, FALSE));
 
 #ifndef NDEBUG
       {
-         SCIP_Real efficacy = -QUAD_TO_DBL(mksetrhs);
-         for( i = 0; i < mksetnnz; ++i )
+         SCIP_Real efficacy = -QUAD_TO_DBL(data->cutrhs);
+         for( i = 0; i < data->ncutinds; ++i )
          {
             SCIP_Real QUAD(coef);
             QUAD_ARRAY_LOAD(coef, mksetcoefs, mksetinds[i]);
@@ -4737,7 +9037,7 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
 
          if( !EPSZ(SCIPrelDiff(efficacy, bestefficacy), 1e-4) )
          {
-            SCIPdebugMessage("efficacy of cmir cut is different than expected efficacy: %f != %f\n", efficacy, bestefficacy);
+            SCIPdebugMsg(scip, "efficacy of cmir cut is different than expected efficacy: %f != %f\n", efficacy, bestefficacy);
          }
       }
 #endif
@@ -4749,24 +9049,24 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
        */
       if( postprocess )
       {
-         SCIP_CALL( postprocessCutQuad(scip, *cutislocal, mksetinds, mksetcoefs, &mksetnnz, QUAD(&mksetrhs), success) );
+         SCIP_CALL( postprocessCutQuad(scip, *cutislocal, mksetinds, mksetcoefs, &data->ncutinds, QUAD(&data->cutrhs), success) );
       }
       else
       {
-         *success = ! removeZerosQuad(scip, SCIPsumepsilon(scip), *cutislocal, mksetcoefs, QUAD(&mksetrhs), mksetinds, &mksetnnz);
+         *success = ! removeZerosQuad(scip, SCIPsumepsilon(scip), *cutislocal, mksetcoefs, QUAD(&data->cutrhs), mksetinds, &data->ncutinds);
       }
 
-      SCIPdebugMessage("post-processed cut (success = %s):\n", *success ? "TRUE" : "FALSE");
-      SCIPdebug(printCutQuad(scip, sol, mksetcoefs, QUAD(mksetrhs), mksetinds, mksetnnz, FALSE, FALSE));
+      SCIPdebugMsg(scip, "post-processed cut (success = %s):\n", *success ? "TRUE" : "FALSE");
+      SCIPdebug(printCutQuad(scip, sol, mksetcoefs, QUAD(data->cutrhs), mksetinds, data->ncutinds, FALSE, FALSE));
 
       if( *success )
       {
-         mirefficacy = calcEfficacyDenseStorageQuad(scip, sol, mksetcoefs, QUAD_TO_DBL(mksetrhs), mksetinds, mksetnnz);
+         mirefficacy = calcEfficacyDenseStorageQuad(scip, sol, mksetcoefs, QUAD_TO_DBL(data->cutrhs), mksetinds, data->ncutinds);
 
-         if( SCIPisEfficacious(scip, mirefficacy) && mirefficacy > *cutefficacy )
+         if( SCIPisEfficacious(scip, mirefficacy) && SCIPisGT(scip, mirefficacy, *cutefficacy) )
          {
-            BMScopyMemoryArray(cutinds, mksetinds, mksetnnz);
-            for( i = 0; i < mksetnnz; ++i )
+            BMScopyMemoryArray(cutinds, mksetinds, data->ncutinds);
+            for( i = 0; i < data->ncutinds; ++i )
             {
                SCIP_Real QUAD(coef);
                int j = cutinds[i];
@@ -4777,8 +9077,8 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
                QUAD_ASSIGN(coef, 0.0);
                QUAD_ARRAY_STORE(mksetcoefs, j, coef);
             }
-            *cutnnz = mksetnnz;
-            *cutrhs = QUAD_TO_DBL(mksetrhs);
+            *cutnnz = data->ncutinds;
+            *cutrhs = QUAD_TO_DBL(data->cutrhs);
             *cutefficacy = mirefficacy;
             if( cutrank != NULL )
                *cutrank = aggrrow->rank + 1;
@@ -4796,20 +9096,41 @@ SCIP_RETCODE SCIPcutGenerationHeuristicCMIR(
       SCIP_Real QUAD(tmp);
       QUAD_ASSIGN(tmp, 0.0);
 
-      for( i = 0; i < mksetnnz; ++i )
+      for( i = 0; i < data->ncutinds; ++i )
       {
          QUAD_ARRAY_STORE(mksetcoefs, mksetinds[i], tmp);
       }
    }
 
+#ifndef NDEBUG
+   for( i = 0; i < QUAD_ARRAY_SIZE(nvars); ++i )
+   {
+      if(mksetcoefs[i] != 0.0)
+      {
+         SCIPdebugMsg(scip, "mksetcoefs have not been reset\n");
+         SCIPABORT();
+      }
+   }
+#endif
+
+   if( data->cutinds != NULL )
+      SCIPfreeBufferArray(scip, &data->cutinds);
+
+   if( data->cutcoefs != NULL )
+      SCIPfreeCleanBufferArray(scip, &data->cutcoefs);
+
+   for( int s = NSECTIONS - 1; s >= 0; --s )
+   {
+      SCIPfreeBufferArray(scip, &data->secindices[s]);
+   }
+
+   SCIPfreeBuffer(scip, &data);
    /* free temporary memory */
    SCIPfreeBufferArray(scip, &bounddistpos);
    SCIPfreeBufferArray(scip, &bounddist);
    SCIPfreeBufferArray(scip, &deltacands);
    SCIPfreeBufferArray(scip, &tmpvalues);
    SCIPfreeBufferArray(scip, &tmpcoefs);
-   SCIPfreeBufferArray(scip, &mksetinds);
-   SCIPfreeCleanBufferArray(scip, &mksetcoefs);
    SCIPfreeBufferArray(scip, &boundtype);
    SCIPfreeBufferArray(scip, &varsign);
 
@@ -4883,8 +9204,7 @@ SCIP_RETCODE getClosestVlb(
    SCIP_SOL*             sol,                /**< solution to use for variable bound; NULL for LP solution */
    SCIP_Real*            rowcoefs,           /**< (dense) array of coefficients of row */
    int8_t*               binvarused,         /**< array that stores if a binary variable was already used (+1)
-                                              *   was not used (0) or was not used but is contained in the row (-1)
-                                              */
+                                              *   was not used (0) or was not used but is contained in the row (-1) */
    SCIP_Real             bestsub,            /**< closest simple upper bound of given variable */
    SCIP_Real             rowcoef,            /**< coefficient of given variable in current row */
    SCIP_Real*            closestvlb,         /**< pointer to store the LP sol value of the closest variable lower bound */
@@ -5151,8 +9471,8 @@ SCIP_RETCODE determineBoundForSNF(
    SCIP_Real*            bestub,             /**< pointer to store best upper bound for transformation */
    SCIP_Real*            bestslb,            /**< pointer to store best simple lower bound for transformation */
    SCIP_Real*            bestsub,            /**< pointer to store best simple upper bound for transformation */
-   int*                  bestlbtype,         /**< pointer to store type of best lower bound */
-   int*                  bestubtype,         /**< pointer to store type of best upper bound */
+   int*                  bestlbtype,         /**< pointer to store type of best lower bound (-2: local bound, -1: global bound, >= 0 variable bound index) */
+   int*                  bestubtype,         /**< pointer to store type of best upper bound (-2: local bound, -1: global bound, >= 0 variable bound index) */
    int*                  bestslbtype,        /**< pointer to store type of best simple lower bound */
    int*                  bestsubtype,        /**< pointer to store type of best simple upper bound */
    SCIP_BOUNDTYPE*       selectedbounds,     /**< pointer to store the preferred bound for the transformation */
@@ -5163,7 +9483,6 @@ SCIP_RETCODE determineBoundForSNF(
 
    SCIP_Real rowcoef;
    SCIP_Real solval;
-   SCIP_Real simplebound;
 
    int probidx;
 
@@ -5183,8 +9502,8 @@ SCIP_RETCODE determineBoundForSNF(
    assert(!EPSZ(rowcoef, QUAD_EPSILON));
 
    /* get closest simple lower bound and closest simple upper bound */
-   SCIP_CALL( findBestLb(scip, var, sol, 0, allowlocal, &bestslb[varposinrow], &simplebound, &bestslbtype[varposinrow]) );
-   SCIP_CALL( findBestUb(scip, var, sol, 0, allowlocal, &bestsub[varposinrow], &simplebound, &bestsubtype[varposinrow]) );
+   SCIP_CALL( findBestLb(scip, var, sol, 0, allowlocal, &bestslb[varposinrow], &bestslbtype[varposinrow]) );
+   SCIP_CALL( findBestUb(scip, var, sol, 0, allowlocal, &bestsub[varposinrow], &bestsubtype[varposinrow]) );
 
    /* do not use too large bounds */
    if( bestslb[varposinrow] <= -MAXBOUND )
@@ -5438,6 +9757,7 @@ SCIP_RETCODE constructSNFRelaxation(
       probidx = rowinds[i];
       var = vars[probidx];
       QUAD_ARRAY_LOAD(rowcoef, rowcoefs, probidx);
+      assert(!EPSZ(QUAD_TO_DBL(rowcoef), QUAD_EPSILON));
       solval = SCIPgetSolVal(scip, sol, var);
 
       assert(probidx >= nbinvars);
@@ -5485,7 +9805,7 @@ SCIP_RETCODE constructSNFRelaxation(
             snf->origbinvars[snf->ntransvars] = -1;
             snf->aggrcoefsbin[snf->ntransvars] = 0.0;
 
-            if( QUAD_TO_DBL(rowcoef) > QUAD_EPSILON )
+            if( QUAD_TO_DBL(rowcoef) >= 0.0 )
             {
                snf->transvarcoefs[snf->ntransvars] = - 1;
                snf->transvarvubcoefs[snf->ntransvars] = QUAD_TO_DBL(val);
@@ -5498,7 +9818,6 @@ SCIP_RETCODE constructSNFRelaxation(
             }
             else
             {
-               assert(QUAD_TO_DBL(rowcoef) < QUAD_EPSILON);
                snf->transvarcoefs[snf->ntransvars] = 1;
                snf->transvarvubcoefs[snf->ntransvars] = - QUAD_TO_DBL(val);
                snf->transbinvarsolvals[snf->ntransvars] = 1.0;
@@ -5563,7 +9882,7 @@ SCIP_RETCODE constructSNFRelaxation(
             /* store aggregation information for y'_j for transforming cuts for the SNF relaxation back to the problem variables later */
             snf->origbinvars[snf->ntransvars] = vlbvarprobidx;
 
-            if( QUAD_TO_DBL(rowcoef) > QUAD_EPSILON )
+            if( QUAD_TO_DBL(rowcoef) >= 0.0 )
             {
                snf->transvarcoefs[snf->ntransvars] = - 1;
                snf->transvarvubcoefs[snf->ntransvars] = - QUAD_TO_DBL(val);
@@ -5577,7 +9896,6 @@ SCIP_RETCODE constructSNFRelaxation(
             }
             else
             {
-               assert(QUAD_TO_DBL(rowcoef) < QUAD_EPSILON);
                snf->transvarcoefs[snf->ntransvars] = 1;
                snf->transvarvubcoefs[snf->ntransvars] = QUAD_TO_DBL(val);
                snf->transbinvarsolvals[snf->ntransvars] = varsolvalbinary;
@@ -5593,7 +9911,7 @@ SCIP_RETCODE constructSNFRelaxation(
             SCIPdebugMsg(scip, "    --> bestlb used for trans: ... %s y'_%d + ..., y'_%d <= %g x_%d (=%s), rhs=%g-(%g*%g)=%g\n",
                snf->transvarcoefs[snf->ntransvars] == 1 ? "+" : "-", snf->ntransvars, snf->ntransvars, snf->transvarvubcoefs[snf->ntransvars],
                snf->ntransvars, SCIPvarGetName(vlbvars[bestlbtype[i]]), QUAD_TO_DBL(transrhs) + QUAD_TO_DBL(rowcoeftimesvlbconst), QUAD_TO_DBL(rowcoef),
-               vlbconsts[bestlbtype[i]], snf->transrhs );
+               vlbconsts[bestlbtype[i]], QUAD_TO_DBL(transrhs) );
          }
       }
       else
@@ -5639,7 +9957,7 @@ SCIP_RETCODE constructSNFRelaxation(
             snf->origbinvars[snf->ntransvars] = -1;
             snf->aggrcoefsbin[snf->ntransvars] = 0.0;
 
-            if( QUAD_TO_DBL(rowcoef) > QUAD_EPSILON )
+            if( QUAD_TO_DBL(rowcoef) >= 0.0 )
             {
                snf->transvarcoefs[snf->ntransvars] = 1;
                snf->transvarvubcoefs[snf->ntransvars] = QUAD_TO_DBL(val);
@@ -5652,7 +9970,6 @@ SCIP_RETCODE constructSNFRelaxation(
             }
             else
             {
-               assert(QUAD_TO_DBL(rowcoef) < QUAD_EPSILON);
                snf->transvarcoefs[snf->ntransvars] = - 1;
                snf->transvarvubcoefs[snf->ntransvars] = - QUAD_TO_DBL(val);
                snf->transbinvarsolvals[snf->ntransvars] = 1.0;
@@ -5715,7 +10032,7 @@ SCIP_RETCODE constructSNFRelaxation(
             /* store aggregation information for y'_j for transforming cuts for the SNF relaxation back to the problem variables later */
             snf->origbinvars[snf->ntransvars] = vubvarprobidx;
 
-            if( QUAD_TO_DBL(rowcoef) > QUAD_EPSILON )
+            if( QUAD_TO_DBL(rowcoef) >= 0.0 )
             {
                snf->transvarcoefs[snf->ntransvars] = 1;
                snf->transvarvubcoefs[snf->ntransvars] = QUAD_TO_DBL(val);
@@ -5729,7 +10046,6 @@ SCIP_RETCODE constructSNFRelaxation(
             }
             else
             {
-               assert(QUAD_TO_DBL(rowcoef) < QUAD_EPSILON);
                snf->transvarcoefs[snf->ntransvars] = - 1;
                snf->transvarvubcoefs[snf->ntransvars] = - QUAD_TO_DBL(val);
                snf->transbinvarsolvals[snf->ntransvars] = varsolvalbinary;
@@ -5772,6 +10088,7 @@ SCIP_RETCODE constructSNFRelaxation(
 
       probidx = rowinds[i];
       /* variable should be binary */
+      assert(probidx >= 0);
       assert(probidx < nbinvars);
 
       /* binary variable was processed together with a non-binary variable */
@@ -5786,7 +10103,6 @@ SCIP_RETCODE constructSNFRelaxation(
 
       var = vars[probidx];
       QUAD_ARRAY_LOAD(rowcoef, rowcoefs, probidx);
-
       assert(!EPSZ(QUAD_TO_DBL(rowcoef), QUAD_EPSILON));
 
       varsolval = SCIPgetSolVal(scip, sol, var);
@@ -5809,7 +10125,7 @@ SCIP_RETCODE constructSNFRelaxation(
       snf->aggrcoefscont[snf->ntransvars] = 0.0;
       snf->aggrconstants[snf->ntransvars] = 0.0;
 
-      if( QUAD_TO_DBL(rowcoef) > QUAD_EPSILON )
+      if( QUAD_TO_DBL(rowcoef) >= 0.0 )
       {
          snf->transvarcoefs[snf->ntransvars] = 1;
          snf->transvarvubcoefs[snf->ntransvars] = val;
@@ -5821,7 +10137,6 @@ SCIP_RETCODE constructSNFRelaxation(
       }
       else
       {
-         assert(QUAD_TO_DBL(rowcoef) < QUAD_EPSILON);
          snf->transvarcoefs[snf->ntransvars] = - 1;
          snf->transvarvubcoefs[snf->ntransvars] = - val;
          snf->transbinvarsolvals[snf->ntransvars] = varsolval;
@@ -6085,7 +10400,7 @@ void buildFlowCover(
 
 #ifndef NO_EXACT_KNAPSACK
 
-/** checks, whether the given scalar scales the given value to an integral number with error in the given bounds */
+/** checks whether the given scalar scales the given value to an integral number with error in the given bounds */
 static
 SCIP_Bool isIntegralScalar(
    SCIP_Real             val,                /**< value that should be scaled to an integral value */
@@ -6421,14 +10736,14 @@ SCIP_RETCODE getFlowCover(
          SCIP_Bool success;
 
          /* solve KP^SNF_int by dynamic programming */
-         SCIP_CALL(SCIPsolveKnapsackExactly(scip, nitems, transweightsint, transprofitsint, transcapacityint,
-               itemsint, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL, &success));
+         SCIP_CALL( SCIPsolveKnapsackExactly(scip, nitems, transweightsint, transprofitsint, transcapacityint,
+               itemsint, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL, &success) );
 
          if( !success )
          {
             /* solve KP^SNF_rat approximately */
-            SCIP_CALL(SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal,
-                  transcapacityreal, items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL));
+            SCIP_CALL( SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal,
+                  transcapacityreal, items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL) );
          }
 #if !defined(NDEBUG) || defined(SCIP_DEBUG)
          else
@@ -6438,16 +10753,16 @@ SCIP_RETCODE getFlowCover(
       else
       {
          /* solve KP^SNF_rat approximately */
-         SCIP_CALL(SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal, transcapacityreal,
-               items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL));
+         SCIP_CALL( SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal, transcapacityreal,
+               items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL) );
          assert(!kpexact);
       }
    }
    else
    {
       /* solve KP^SNF_rat approximately */
-      SCIP_CALL(SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal, transcapacityreal,
-            items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL));
+      SCIP_CALL( SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal, transcapacityreal,
+            items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL) );
       assert(!kpexact);
    }
 
@@ -6466,8 +10781,8 @@ SCIP_RETCODE getFlowCover(
       assert(kpexact);
 
       /* solve KP^SNF_rat approximately */
-      SCIP_CALL(SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal, transcapacityreal,
-            items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL));
+      SCIP_CALL( SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal, transcapacityreal,
+            items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL) );
 #ifdef SCIP_DEBUG /* this time only for SCIP_DEBUG, because only then, the variable is used again  */
       kpexact = FALSE;
 #endif
@@ -6548,7 +10863,9 @@ SCIP_RETCODE getFlowCover(
    SCIP_Real n2itemsminweight;
    SCIP_Real transcapacityreal;
    int nitems;
-   int nn1items;
+#ifndef NDEBUG
+   int nn1items = 0;
+#endif
    int nnonsolitems;
    int nsolitems;
    int j;
@@ -6591,7 +10908,6 @@ SCIP_RETCODE getFlowCover(
     */
    SCIPdebugMsg(scip, "0. Fix some variables in advance:\n");
    nitems = 0;
-   nn1items = 0;
    n1itemsweight = 0.0;
    n2itemsminweight = SCIP_REAL_MAX;
    for( j = 0; j < snf->ntransvars; j++ )
@@ -6616,7 +10932,9 @@ SCIP_RETCODE getFlowCover(
          if( snf->transvarcoefs[j] == 1 )
          {
             n1itemsweight += snf->transvarvubcoefs[j];
+#ifndef NDEBUG
             nn1items++;
+#endif
          }
          else
             n2itemsminweight = MIN(n2itemsminweight, snf->transvarvubcoefs[j]);
@@ -6737,8 +11055,8 @@ SCIP_RETCODE getFlowCover(
 
    /* suitable factor C was found*/
    /* solve KP^SNF_rat approximately */
-   SCIP_CALL(SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal, transcapacityreal,
-                                              items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL));
+   SCIP_CALL( SCIPsolveKnapsackApproximatelyLT(scip, nitems, transweightsreal, transprofitsreal, transcapacityreal,
+         items, solitems, nonsolitems, &nsolitems, &nnonsolitems, NULL) );
 
    assert(nsolitems != -1);
    assert(nnonsolitems != -1);
@@ -7313,7 +11631,7 @@ SCIP_RETCODE generateLiftedFlowCoverCut(
    *cutrhs = QUAD_TO_DBL(rhs);
 
    /* relax rhs to zero, if it's very close to 0 */
-   if( *cutrhs < 0.0 && *cutrhs >= SCIPepsilon(scip) )
+   if( *cutrhs < 0.0 && *cutrhs >= -SCIPepsilon(scip) )
       *cutrhs = 0.0;
 
    return SCIP_OKAY;
@@ -7352,15 +11670,19 @@ SCIP_RETCODE SCIPcalcFlowCover(
    SCIP_Bool*            success             /**< pointer to store whether a valid cut was returned */
    )
 {
-   int i;
-   int nvars;
-   SCIP_Bool localbdsused;
    SNF_RELAXATION snf;
+   SCIP_Bool localbdsused;
    SCIP_Real lambda;
    SCIP_Real* tmpcoefs;
-   int *transvarflowcoverstatus;
+   SCIP_Real tmprhs = 0.0;
+   SCIP_Bool tmpislocal;
+   int* tmpinds;
+   int tmpnnz;
+   int* transvarflowcoverstatus;
+   int nvars;
    int nflowcovervars;
    int nnonflowcovervars;
+   int i;
 
    nvars = SCIPgetNVars(scip);
 
@@ -7379,7 +11701,7 @@ SCIP_RETCODE SCIPcalcFlowCover(
       goto TERMINATE;
    }
 
-   *cutislocal = aggrrow->local || localbdsused;
+   tmpislocal = aggrrow->local || localbdsused;
 
    /* initialize lambda because gcc issues a stupid warning */
    lambda = 0.0;
@@ -7391,8 +11713,9 @@ SCIP_RETCODE SCIPcalcFlowCover(
    }
 
    SCIP_CALL( SCIPallocCleanBufferArray(scip, &tmpcoefs, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &tmpinds, nvars) );
 
-   SCIP_CALL( generateLiftedFlowCoverCut(scip, &snf, aggrrow, transvarflowcoverstatus, lambda, tmpcoefs, cutrhs, cutinds, cutnnz, success) );
+   SCIP_CALL( generateLiftedFlowCoverCut(scip, &snf, aggrrow, transvarflowcoverstatus, lambda, tmpcoefs, &tmprhs, tmpinds, &tmpnnz, success) );
    SCIPdebugMsg(scip, "computed flowcover_%lli_%i:\n", SCIPgetNLPs(scip), SCIPgetNCuts(scip));
 
    /* if success is FALSE generateLiftedFlowCoverCut wont have touched the tmpcoefs array so we dont need to clean it then */
@@ -7400,46 +11723,62 @@ SCIP_RETCODE SCIPcalcFlowCover(
    {
       if( postprocess )
       {
-         SCIP_CALL( postprocessCut(scip, *cutislocal, cutinds, tmpcoefs, cutnnz, cutrhs, success) );
+         SCIP_CALL( postprocessCut(scip, tmpislocal, tmpinds, tmpcoefs, &tmpnnz, &tmprhs, success) );
       }
       else
       {
          SCIP_Real QUAD(rhs);
 
-         QUAD_ASSIGN(rhs, *cutrhs);
-         *success = ! removeZeros(scip, SCIPsumepsilon(scip), *cutislocal, tmpcoefs, QUAD(&rhs), cutinds, cutnnz);
-         *cutrhs = QUAD_TO_DBL(rhs);
+         QUAD_ASSIGN(rhs, tmprhs);
+         *success = ! removeZeros(scip, SCIPsumepsilon(scip), tmpislocal, tmpcoefs, QUAD(&rhs), tmpinds, &tmpnnz);
+         tmprhs = QUAD_TO_DBL(rhs);
       }
 
       if( *success )
       {
-         /* store cut sparse and calculate efficacy */
-         for( i = 0; i < *cutnnz; ++i )
-         {
-            int j = cutinds[i];
-            assert(tmpcoefs[j] != 0.0);
-            cutcoefs[i] = tmpcoefs[j];
-            tmpcoefs[j] = 0.0;
-         }
-
+         /* only return cut if it improves upon the input efficacy threshold */
          if( cutefficacy != NULL )
-            *cutefficacy = calcEfficacy(scip, sol, cutcoefs, *cutrhs, cutinds, *cutnnz);
-
-         if( cutrank != NULL )
-            *cutrank = aggrrow->rank + 1;
-      }
-      else
-      {
-         /* clean buffer array */
-         for( i = 0; i < *cutnnz; ++i )
          {
-            int j = cutinds[i];
-            assert(tmpcoefs[j] != 0.0);
-            tmpcoefs[j] = 0.0;
+            /* calculate efficacy from dense storage */
+            SCIP_Real efficacy = calcEfficacyDenseStorage(scip, sol, tmpcoefs, tmprhs, tmpinds, tmpnnz);
+
+            if( SCIPisLT(scip, *cutefficacy, efficacy) )
+               *cutefficacy = efficacy;
+            else
+               *success = FALSE;
          }
+
+         /* copy cut data to output if successful */
+         if( *success )
+         {
+            if( cutrank != NULL )
+               *cutrank = aggrrow->rank + 1;
+            if( cutislocal != NULL )
+               *cutislocal = tmpislocal;
+
+            for( i = 0; i < tmpnnz; ++i )
+            {
+               int j = tmpinds[i];
+
+               cutinds[i] = j;
+               cutcoefs[i] = tmpcoefs[j];
+            }
+
+            *cutnnz = tmpnnz;
+            *cutrhs = tmprhs;
+         }
+      }
+
+      /* clean buffer array */
+      for( i = 0; i < tmpnnz; ++i )
+      {
+         int j = tmpinds[i];
+         assert(tmpcoefs[j] != 0.0);
+         tmpcoefs[j] = 0.0;
       }
    }
 
+   SCIPfreeBufferArray(scip, &tmpinds);
    SCIPfreeCleanBufferArray(scip, &tmpcoefs);
 
   TERMINATE:
@@ -7512,11 +11851,9 @@ SCIP_RETCODE cutsTransformKnapsackCover(
 
       if( QUAD_TO_DBL(coef) > 0.0 )
       {
-         SCIP_Real simplebound;
-
          /* find closest lower bound in standard lower bound or variable lower bound for continuous variable
           * so that it will have a positive coefficient */
-         SCIP_CALL( findBestLb(scip, vars[v], sol, 1, allowlocal, bestbds + i, &simplebound, boundtype + i) );
+         SCIP_CALL( findBestLb(scip, vars[v], sol, SCIPvarGetType(vars[v]) == SCIP_VARTYPE_CONTINUOUS ? 1 : 0, allowlocal, bestbds + i, boundtype + i) );
 
          /* cannot transform into knapsack */
          if( SCIPisInfinity(scip, -bestbds[i]) )
@@ -7526,11 +11863,9 @@ SCIP_RETCODE cutsTransformKnapsackCover(
       }
       else if( QUAD_TO_DBL(coef) < 0.0 )
       {
-         SCIP_Real simplebound;
-
          /* find closest upper bound in standard upper bound or variable upper bound for continuous variable
           * so that it will have a positive coefficient */
-         SCIP_CALL( findBestUb(scip, vars[v], sol, 1, allowlocal, bestbds + i, &simplebound, boundtype + i) );
+         SCIP_CALL( findBestUb(scip, vars[v], sol, SCIPvarGetType(vars[v]) == SCIP_VARTYPE_CONTINUOUS ? 1 : 0, allowlocal, bestbds + i, boundtype + i) );
 
           /* cannot transform into knapsack */
          if( SCIPisInfinity(scip, bestbds[i]) )
@@ -7573,13 +11908,12 @@ SCIP_RETCODE cutsTransformKnapsackCover(
    while( i < *nnz )
    {
       SCIP_Real QUAD(coef);
-      SCIP_Real simplebound;
       SCIP_Real bestlb;
       SCIP_Real bestub;
       SCIP_Bool setzero;
       int v = cutinds[i];
 
-      assert( SCIPvarGetType(vars[v]) == SCIP_VARTYPE_BINARY );
+      assert(SCIPvarGetType(vars[v]) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(vars[v]));
 
       assert(v < firstnonbinvar);
       QUAD_ARRAY_LOAD(coef, cutcoefs, v);
@@ -7595,7 +11929,7 @@ SCIP_RETCODE cutsTransformKnapsackCover(
          /* perform bound substitution */
          if( QUAD_TO_DBL(coef) < 0.0 )
          {
-            SCIP_CALL( findBestUb(scip, vars[v], sol, 0, allowlocal, &bestub, &simplebound, boundtype + i) );
+            SCIP_CALL( findBestUb(scip, vars[v], sol, 0, allowlocal, &bestub, boundtype + i) );
 
             if( SCIPisZero(scip, bestub) )
             {
@@ -7614,7 +11948,7 @@ SCIP_RETCODE cutsTransformKnapsackCover(
          }
          else
          {
-            SCIP_CALL( findBestLb(scip, vars[v], sol, 0, allowlocal, &bestlb, &simplebound, boundtype + i) );
+            SCIP_CALL( findBestLb(scip, vars[v], sol, 0, allowlocal, &bestlb, boundtype + i) );
 
             if( !SCIPisZero(scip, bestlb) )
             {
@@ -7741,7 +12075,7 @@ SCIP_Bool computeInitialKnapsackCover(
    if( SCIPisFeasLE(scip, QUAD_TO_DBL(*coverweight), cutrhs) || *coversize == 0 )
       return FALSE;
 
-   SCIPdebugMessage("coverweight is %g and right hand side is %g\n", QUAD_TO_DBL(*coverweight), cutrhs);
+   SCIPdebugMsg(scip, "coverweight is %g and right hand side is %g\n", QUAD_TO_DBL(*coverweight), cutrhs);
    assert(*coversize > 0);
 
    return TRUE;
@@ -7856,7 +12190,7 @@ void prepareLiftingData(
          SCIPquadprecSumQQ(tmp, tmp, coef);
       }
       covervals[k] = QUAD_TO_DBL(tmp);
-      SCIPdebugMessage("S^-(%d) = %g\n", k + 1, covervals[k]);
+      SCIPdebugMsg(scip, "S^-(%d) = %g\n", k + 1, covervals[k]);
    }
 
    /* set abar to its reciprocal for faster computation of the lifting coefficients */
@@ -7866,6 +12200,7 @@ void prepareLiftingData(
 /** evaluate the lifting function based on the given values */
 static
 SCIP_Real evaluateLiftingFunctionKnapsack(
+   SCIP*                 scip,               /**< SCIP datastructure */
    QUAD(SCIP_Real        x),                 /**< value to evaluate the lifting function at */
    QUAD(SCIP_Real        abar),              /**< the reciprocal value of \bar{a} */
    SCIP_Real*            covervals,          /**< the running sum of S^-(*) values */
@@ -7885,7 +12220,7 @@ SCIP_Real evaluateLiftingFunctionKnapsack(
     * therefore we start the search for the correct h at floor(a_k / \bar{a})
     */
 
-   SCIPdebugMessage("coef is %g, coversize is %d\n", QUAD_TO_DBL(x), coversize );
+   SCIPdebugMsg(scip, "coef is %g, coversize is %d\n", QUAD_TO_DBL(x), coversize );
 
    SCIPquadprecProdQQ(hfrac, x, abar);
 
@@ -7895,7 +12230,7 @@ SCIP_Real evaluateLiftingFunctionKnapsack(
 
    /* we perform h = MIN(h, coversize) in floating-point first because on some instances h was seen to exceed the range
     * of int */
-   hreal = floor(QUAD_TO_DBL(hfrac) + QUAD_EPSILON);
+   hreal = SCIPfloor(scip, QUAD_TO_DBL(hfrac));
    if( hreal > (SCIP_Real)coversize )
       h = coversize;
    else
@@ -7931,15 +12266,18 @@ SCIP_Real evaluateLiftingFunctionKnapsack(
    while( h < coversize )
    {
       SCIPquadprecSumQD(tmp, x, -covervals[h]); /* recall: covervals[h] = S^-(h+1) */
-      if( QUAD_TO_DBL(tmp) <= QUAD_EPSILON )
+      /* compare with standard epsilon tolerance since computation involves abar, which is computed like an activity */
+      if( !SCIPisPositive(scip, QUAD_TO_DBL(tmp)) )
          break;
+
       ++h;
    }
 
    cutcoef += h;
 
+   SCIPdebugMsg(scip, "x is %g, coversize is %d, h is %d\n", QUAD_TO_DBL(x), coversize, h );
    /* the lifted coefficient is h increased possibly by 0.5 for the case checked above */
-   SCIPdebugMessage("lifted coef %g < %g <= %g to %g\n", h == 0 ? 0 : covervals[h-1], QUAD_TO_DBL(x),
+   SCIPdebugMsg(scip, "lifted coef %g < %g <= %g to %g\n", h == 0 ? 0 : covervals[h-1], QUAD_TO_DBL(x),
          covervals[h], cutcoef);
 
    return cutcoef;
@@ -8046,7 +12384,7 @@ SCIP_RETCODE SCIPcalcKnapsackCover(
 
       QUAD_ARRAY_STORE(tmpcoefs, j, coef);
    }
-   SCIPdebugMessage("Computing lifted knapsack cover for ");
+   SCIPdebugMsg(scip, "Computing lifted knapsack cover for ");
    SCIPdebug(printCutQuad(scip, NULL, tmpcoefs, QUAD(rhs), tmpinds, nnz, FALSE, FALSE));
 
    /* Transform aggregated row into a (fractional, i.e. with possibly fractional weights) knapsack constraint.
@@ -8062,14 +12400,14 @@ SCIP_RETCODE SCIPcalcKnapsackCover(
    if( !transformed )
       goto TERMINATE;
 
-   SCIPdebugMessage("Transformed knapsack relaxation ");
+   SCIPdebugMsg(scip, "Transformed knapsack relaxation ");
    SCIPdebug(printCutQuad(scip, NULL, tmpcoefs, QUAD(rhs), tmpinds, nnz, FALSE, FALSE));
 
    if( !computeInitialKnapsackCover(scip, sol, tmpcoefs, tmpinds, QUAD_TO_DBL(rhs), nnz, varsign, coverstatus,
             coverpos, covervals, &coversize, QUAD(&coverweight)) )
       goto TERMINATE;
 
-   SCIPdebugMessage("coverweight is %g and right hand side is %g\n", QUAD_TO_DBL(coverweight), QUAD_TO_DBL(rhs));
+   SCIPdebugMsg(scip, "coverweight is %g and right hand side is %g\n", QUAD_TO_DBL(coverweight), QUAD_TO_DBL(rhs));
    assert(coversize > 0);
 
    /* by default do not scale the cut */
@@ -8121,6 +12459,7 @@ SCIP_RETCODE SCIPcalcKnapsackCover(
        * we store the cut coefficients in tmpcoef
        */
 
+      SCIPdebugMsg(scip, "call prepareLiftingData: \n");
       /* prepare data required to evaluate lifting function */
       prepareLiftingData(scip, tmpcoefs, tmpinds, QUAD(rhs), coverpos, coversize,
             QUAD(coverweight), covervals, coverstatus, QUAD(&abar), &cplussize);
@@ -8137,9 +12476,14 @@ SCIP_RETCODE SCIPcalcKnapsackCover(
          else
          { /* variables is either in C^+ or not in the cover and its coefficient value is computed with the lifing function */
             SCIP_Real QUAD(coef);
+
+            SCIPdebugMsg(scip, "load QUAD(coef) from tmpcoefs[tmpinds[k] = %d]\n",tmpinds[k]);
             QUAD_ARRAY_LOAD(coef, tmpcoefs, tmpinds[k]);
 
-            cutcoef = evaluateLiftingFunctionKnapsack(QUAD(coef), QUAD(abar), covervals, coversize, cplussize, &scale);
+            SCIPdebugMsg(scip, "coef is QUAD_HI=%g, QUAD_LO=%g, QUAD_TO_DBL = %g\n",QUAD_HI(coef), QUAD_LO(coef), QUAD_TO_DBL(coef));
+
+            SCIPdebugMsg(scip, "call evaluateLiftingFunctionKnapsack:\n");
+            cutcoef = evaluateLiftingFunctionKnapsack(scip, QUAD(coef), QUAD(abar), covervals, coversize, cplussize, &scale);
 
             /* if the coefficient value is zero then remove the nonzero entry and continue */
             if( cutcoef == 0.0 )
@@ -8174,9 +12518,9 @@ SCIP_RETCODE SCIPcalcKnapsackCover(
     * one stored in the cutefficacy variable by the caller
     */
    efficacy = calcEfficacyDenseStorageQuad(scip, sol, tmpcoefs, QUAD_TO_DBL(rhs), tmpinds, nnz);
-   *success = efficacy > *cutefficacy;
+   *success = SCIPisGT(scip, efficacy, *cutefficacy);
 
-   SCIPdebugMessage("FINAL LCI:");
+   SCIPdebugMsg(scip, "FINAL LCI:");
    SCIPdebug(printCutQuad(scip, sol, tmpcoefs, QUAD(rhs), tmpinds, nnz, FALSE, FALSE));
 
    if( *success )
@@ -8228,7 +12572,7 @@ SCIP_RETCODE SCIPcalcKnapsackCover(
    {
       if(tmpcoefs[k] != 0.0)
       {
-         SCIPdebugMessage("tmpcoefs have not been reset\n");
+         SCIPdebugMsg(scip, "tmpcoefs have not been reset\n");
          SCIPABORT();
       }
    }
@@ -8283,15 +12627,11 @@ SCIP_RETCODE SCIPcalcKnapsackCover(
  */
 static
 SCIP_RETCODE cutsTransformStrongCG(
-   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP*                 scip,               /**< SCIP datastructure */
+   MIR_DATA*             data,               /**< the MIR data structure for this cut */
    SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
    SCIP_Real             boundswitch,        /**< fraction of domain up to which lower bound is used in transformation */
-   SCIP_Bool             usevbds,            /**< should variable bounds be used in bound transformation? */
    SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
-   SCIP_Real*            cutcoefs,           /**< array of coefficients of cut */
-   QUAD(SCIP_Real*       cutrhs),            /**< pointer to right hand side of cut */
-   int*                  cutinds,            /**< array of variables problem indices for non-zero coefficients in cut */
-   int*                  nnz,                /**< number of non-zeros in cut */
    int*                  varsign,            /**< stores the sign of the transformed variable in summation */
    int*                  boundtype,          /**< stores the bound used for transformed variable:
                                               *   vlb/vub_idx, or -1 for global lb/ub, or -2 for local lb/ub */
@@ -8299,155 +12639,222 @@ SCIP_RETCODE cutsTransformStrongCG(
    SCIP_Bool*            localbdsused        /**< pointer to store whether local bounds were used in transformation */
    )
 {
-   SCIP_Real* bestbds;
+   SCIP_Real* bestlbs;
+   SCIP_Real* bestubs;
+   int* bestlbtypes;
+   int* bestubtypes;
+   SCIP_BOUNDTYPE* selectedbounds;
+   int totalnnz;
+   int s;
    int i;
-   int aggrrowintstart;
-   int nvars;
-   int firstcontvar;
-   SCIP_VAR** vars;
 
+   assert(data != NULL);
    assert(varsign != NULL);
    assert(boundtype != NULL);
    assert(freevariable != NULL);
    assert(localbdsused != NULL);
 
+   totalnnz = data->totalnnz;
+
    *freevariable = FALSE;
    *localbdsused = FALSE;
 
    /* allocate temporary memory to store best bounds and bound types */
-   SCIP_CALL( SCIPallocBufferArray(scip, &bestbds, 2*(*nnz)) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &bestlbs, 2*totalnnz) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &bestubs, 2*totalnnz) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &bestlbtypes, 2*totalnnz) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &bestubtypes, 2*totalnnz) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &selectedbounds, 2*totalnnz) );
 
-   /* start with continuous variables, because using variable bounds can affect the untransformed integral
-    * variables, and these changes have to be incorporated in the transformation of the integral variables
-    * (continuous variables have largest problem indices!)
-    */
-   SCIPsortDownInt(cutinds, *nnz);
-
-   vars = SCIPgetVars(scip);
-   nvars = SCIPgetNVars(scip);
-   firstcontvar = nvars - SCIPgetNContVars(scip);
-
-   /* determine best bounds for the continuous variables such that they will have a positive coefficient in the transformation */
-   for( i = 0; i < *nnz && cutinds[i] >= firstcontvar; ++i )
+   /* transform the cut, one variable section at a time */
+   for( s = 0; s < NSECTIONS; ++s )
    {
-      SCIP_Real QUAD(coef);
-      int v = cutinds[i];
+      int* indices = data->secindices[s];
+      int cutindsstart = data->ncutinds;
+      int usevbds = data->usevbds[s];
 
-      QUAD_ARRAY_LOAD(coef, cutcoefs, v);
-
-      if( QUAD_TO_DBL(coef) > 0.0 )
+      i = 0;
+      /* Iterate over all nonzeros in the section */
+      while( i < data->secnnz[s] )
       {
-         SCIP_Real simplebound;
+         SCIP_Real QUAD(coef);
+         int v = indices[i];
 
-         /* find closest lower bound in standard lower bound or variable lower bound for continuous variable so that it will have a positive coefficient */
-         SCIP_CALL( findBestLb(scip, vars[v], sol, usevbds ? 2 : 0, allowlocal, bestbds + i, &simplebound, boundtype + i) );
-
-         /* cannot create transformation for strongcg cut */
-         if( SCIPisInfinity(scip, -bestbds[i]) )
+         /* due to variable bound usage, cancellation may have occurred */
+         QUAD_ARRAY_LOAD(coef, data->cutcoefs, v);
+         if( EPSZ(QUAD_TO_DBL(coef), QUAD_EPSILON) )
          {
-            *freevariable = TRUE;
-            goto TERMINATE;
+            QUAD_ASSIGN(coef, 0.0);
+            QUAD_ARRAY_STORE(data->cutcoefs, v, coef);
+            --data->secnnz[s];
+            --data->totalnnz;
+            indices[i] = indices[data->secnnz[s]];
+            /* do not increase the index */
+            continue;
          }
 
-         varsign[i] = +1;
-      }
-      else if( QUAD_TO_DBL(coef) < 0.0 )
-      {
-         SCIP_Real simplebound;
-
-         /* find closest upper bound in standard upper bound or variable upper bound for continuous variable so that it will have a positive coefficient */
-         SCIP_CALL( findBestUb(scip, vars[v], sol, usevbds ? 2 : 0, allowlocal, bestbds + i, &simplebound, boundtype + i) );
-
-          /* cannot create transformation for strongcg cut */
-         if( SCIPisInfinity(scip, bestbds[i]) )
+         int cutindex = data->ncutinds;
+         /* For continuous variables, we must choose the bound substitution so that they become positive in the cut */
+         if( !data->isenfint[s] && !data->isimplint[s] )
          {
-            *freevariable = TRUE;
-            goto TERMINATE;
+            if( QUAD_TO_DBL(coef) > 0.0 )
+            {
+               SCIP_Real simplelb;
+
+               /* find closest lower bound in standard lower bound or variable lower bound for continuous variable so that it will have a positive coefficient */
+               SCIP_CALL( findMIRBestLb(scip, data->vars[v], sol, data, usevbds, allowlocal,
+                     bestlbs + cutindex, &simplelb, bestlbtypes + cutindex) );
+
+               /* cannot create transformation for strongcg cut */
+               if( SCIPisInfinity(scip, -bestlbs[cutindex]) )
+               {
+                  *freevariable = TRUE;
+                  goto TERMINATE;
+               }
+
+               varsign[cutindex] = +1;
+               selectedbounds[cutindex] = SCIP_BOUNDTYPE_LOWER;
+            }
+            else
+            {
+               SCIP_Real simpleub;
+
+               assert(QUAD_TO_DBL(coef) < 0.0);
+
+               /* find closest upper bound in standard upper bound or variable upper bound for continuous variable so that it will have a positive coefficient */
+               SCIP_CALL( findMIRBestUb(scip, data->vars[v], sol, data, usevbds, allowlocal,
+                     bestubs + cutindex, &simpleub, bestubtypes + cutindex) );
+
+               /* cannot create transformation for strongcg cut */
+               if( SCIPisInfinity(scip, bestubs[cutindex]) )
+               {
+                  *freevariable = TRUE;
+                  goto TERMINATE;
+               }
+
+               varsign[cutindex] = -1;
+               selectedbounds[cutindex] = SCIP_BOUNDTYPE_UPPER;
+            }
+         }
+         else if( data->isimplint[s] )
+         {
+            /* For implied integers, we still prefer to choose the bound substitution that makes them positive, but
+             * if we cannot manage to do so it is not an error, because we can still treat them as integer variables */
+            SCIP_Real simplelb;
+            SCIP_Real simpleub;
+            SCIP_Bool lowerinf;
+            SCIP_Bool upperinf;
+            SCIP_Bool positive;
+
+            /* find closest lower bound in standard lower bound or variable lower bound for continuous variable so that it will have a positive coefficient */
+            SCIP_CALL( findMIRBestLb(scip, data->vars[v], sol, data, usevbds, allowlocal,
+                  bestlbs + cutindex, &simplelb, bestlbtypes + cutindex) );
+
+            /* find closest upper bound in standard upper bound or variable upper bound for continuous variable so that it will have a positive coefficient */
+            SCIP_CALL( findMIRBestUb(scip, data->vars[v], sol, data, usevbds, allowlocal,
+                  bestubs + cutindex, &simpleub, bestubtypes + cutindex) );
+
+            lowerinf = SCIPisInfinity(scip, -bestlbs[cutindex]);
+            upperinf = SCIPisInfinity(scip, bestubs[cutindex]);
+            positive = QUAD_TO_DBL(coef) > 0.0;
+
+            if( lowerinf && upperinf )
+            {
+               /* we found a free variable in the row with non-zero coefficient
+                *  -> MIR row can't be transformed in standard form
+                */
+               *freevariable = TRUE;
+               goto TERMINATE;
+            }
+
+            /* preferably, choose bound that makes value positive */
+            if( (positive && lowerinf) || (!positive && !upperinf) )
+            {
+               varsign[cutindex] = -1;
+               selectedbounds[cutindex] = SCIP_BOUNDTYPE_UPPER;
+            }
+            else
+            {
+               varsign[cutindex] = +1;
+               selectedbounds[cutindex] = SCIP_BOUNDTYPE_LOWER;
+            }
+         }
+         else
+         {
+            /* For explicit integers, we have no restrictions. */
+            SCIP_CALL( determineBestBounds(scip, data->vars[v], sol, data, boundswitch, usevbds, allowlocal, FALSE, FALSE,
+                  NULL, NULL, bestlbs + cutindex, bestubs + cutindex,
+                  bestlbtypes + cutindex, bestubtypes + cutindex, selectedbounds + cutindex, freevariable) );
+
+            if( *freevariable)
+               goto TERMINATE;
          }
 
-         varsign[i] = -1;
+         data->cutinds[cutindex] = v;
+         ++data->ncutinds;
+
+         ++i;
       }
-   }
 
-   /* remember start of integer variables in the aggrrow */
-   aggrrowintstart = i;
-
-   /* perform bound substitution for continuous variables */
-   for( i = 0; i < aggrrowintstart; ++i )
-   {
-      performBoundSubstitution(scip, cutinds, cutcoefs, QUAD(cutrhs), nnz, varsign[i], boundtype[i], bestbds[i], cutinds[i], localbdsused);
-   }
-
-   assert(i == aggrrowintstart);
-
-   /* remove integral variables that now have a zero coefficient due to variable bound usage of continuous variables
-    * and perform the bound substitution for the integer variables that are left using simple bounds
-    */
-   while( i < *nnz )
-   {
-      SCIP_Real QUAD(coef);
-      SCIP_Real bestlb;
-      SCIP_Real bestub;
-      int bestlbtype;
-      int bestubtype;
-      SCIP_BOUNDTYPE selectedbound;
-      int v = cutinds[i];
-
-      assert(v < firstcontvar);
-      QUAD_ARRAY_LOAD(coef, cutcoefs, v);
-
-      /* due to variable bound usage for the continuous variables cancellation may have occurred */
-      if( EPSZ(QUAD_TO_DBL(coef), QUAD_EPSILON) )
+      /* perform bound substitution for all nonzeros in the section */
+      for( i = cutindsstart; i < data->ncutinds; ++i )
       {
-         QUAD_ASSIGN(coef, 0.0);
-         QUAD_ARRAY_STORE(cutcoefs, v, coef);
-         --(*nnz);
-         cutinds[i] = cutinds[*nnz];
+         SCIP_Real bestbnd;
+         int v = data->cutinds[i];
 
-         /* do not increase i, since last element is copied to the i-th position */
-         continue;
+         if( selectedbounds[i] == SCIP_BOUNDTYPE_LOWER )
+         {
+            assert(!SCIPisInfinity(scip, -bestlbs[i]));
+
+            /* use lower bound as transformation bound: x'_j := x_j - lb_j */
+            boundtype[i] = bestlbtypes[i];
+            varsign[i] = +1;
+            bestbnd = bestlbs[i];
+         }
+         else
+         {
+            assert(!SCIPisInfinity(scip, bestubs[i]));
+
+            /* use upper bound as transformation bound: x'_j := ub_j - x_j */
+            boundtype[i] = bestubtypes[i];
+            varsign[i] = -1;
+            bestbnd = bestubs[i];
+         }
+
+         doMIRBoundSubstitution(scip, data, varsign[i], boundtype[i], bestbnd, v, localbdsused);
       }
-
-      /* determine the best bounds for the integral variable, usevbd can be set to 0 here as vbds are only used for continuous variables */
-      SCIP_CALL( determineBestBounds(scip, vars[v], sol, boundswitch, 0, allowlocal, FALSE, FALSE, NULL, NULL,
-            &bestlb, &bestub, &bestlbtype, &bestubtype, &selectedbound, freevariable) );
-
-      /* check if we have an unbounded integral variable */
-      if( *freevariable )
-      {
-         goto TERMINATE;
-      }
-
-      /* perform bound substitution */
-      if( selectedbound == SCIP_BOUNDTYPE_LOWER )
-      {
-         boundtype[i] = bestlbtype;
-         varsign[i] = +1;
-
-         performBoundSubstitutionSimple(scip, cutcoefs, QUAD(cutrhs), boundtype[i], bestlb, v, localbdsused);
-      }
-      else
-      {
-         assert(selectedbound == SCIP_BOUNDTYPE_UPPER);
-         boundtype[i] = bestubtype;
-         varsign[i] = -1;
-
-         performBoundSubstitutionSimple(scip, cutcoefs, QUAD(cutrhs), boundtype[i], bestub, v, localbdsused);
-      }
-
-      assert(boundtype[i] == -1 || boundtype[i] == -2);
-
-      /* increase i */
-      ++i;
    }
 
    /* relax rhs to zero if it is close to */
-   if( QUAD_TO_DBL(*cutrhs) < 0.0 && QUAD_TO_DBL(*cutrhs) >= -SCIPepsilon(scip) )
-      QUAD_ASSIGN(*cutrhs, 0.0);
+   if( QUAD_TO_DBL(data->cutrhs) < 0.0 && QUAD_TO_DBL(data->cutrhs) >= -SCIPepsilon(scip) )
+      QUAD_ASSIGN(data->cutrhs, 0.0);
 
-  TERMINATE:
-   /* free temporary memory */
-   SCIPfreeBufferArray(scip, &bestbds);
+   TERMINATE:
+
+   /* If we terminate early, we need to make sure all the zeros in the cut coefficient array are cancelled */
+   if( *freevariable )
+   {
+      int j;
+      int k;
+
+      data->ncutinds = 0;
+      for( j = 0; j < NSECTIONS; ++j )
+      {
+         int* indexlist = data->secindices[j];
+         for( k = 0; k < data->secnnz[j]; ++k )
+         {
+            data->cutinds[data->ncutinds] = indexlist[k];
+            ++data->ncutinds;
+         }
+      }
+   }
+
+   /*free temporary memory */
+   SCIPfreeBufferArray(scip, &selectedbounds);
+   SCIPfreeBufferArray(scip, &bestubtypes);
+   SCIPfreeBufferArray(scip, &bestlbtypes);
+   SCIPfreeBufferArray(scip, &bestubs);
+   SCIPfreeBufferArray(scip, &bestlbs);
 
    return SCIP_OKAY;
 }
@@ -8507,27 +12914,21 @@ SCIP_RETCODE cutsTransformStrongCG(
  */
 static
 SCIP_RETCODE cutsRoundStrongCG(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_Real*            cutcoefs,           /**< array of coefficients of cut */
-   QUAD(SCIP_Real*       cutrhs),            /**< pointer to right hand side of cut */
-   int*                  cutinds,            /**< array of variables problem indices for non-zero coefficients in cut */
-   int*                  nnz,                /**< number of non-zeros in cut */
+   SCIP*                 scip,               /**< SCIP datastructure */
+   MIR_DATA*             data,               /**< the MIR data structure for this cut */
    int*                  varsign,            /**< stores the sign of the transformed variable in summation */
    int*                  boundtype,          /**< stores the bound used for transformed variable (vlb/vub_idx or -1 for lb/ub)*/
    QUAD(SCIP_Real        f0),                /**< fractional value of rhs */
    SCIP_Real             k                   /**< factor to strengthen strongcg cut */
    )
 {
+   SCIP_Real QUAD(tmp);
    SCIP_Real QUAD(onedivoneminusf0);
+   int cutindex;
+   int s;
    int i;
-   int firstcontvar;
-   SCIP_VAR** vars;
-   int aggrrowintstart;
 
-   assert(QUAD_HI(cutrhs) != NULL);
-   assert(cutcoefs != NULL);
-   assert(cutinds != NULL);
-   assert(nnz != NULL);
+   assert(data != NULL);
    assert(boundtype != NULL);
    assert(varsign != NULL);
    assert(0.0 < QUAD_TO_DBL(f0) && QUAD_TO_DBL(f0) < 1.0);
@@ -8535,164 +12936,199 @@ SCIP_RETCODE cutsRoundStrongCG(
    SCIPquadprecSumQD(onedivoneminusf0, -f0, 1.0);
    SCIPquadprecDivDQ(onedivoneminusf0, 1.0, onedivoneminusf0);
 
-   /* Loop backwards to process integral variables first and be able to delete coefficients of integral variables
-    * without destroying the ordering of the aggrrow's non-zeros.
-    * (due to sorting in cutsTransformStrongCG the ordering is continuous before integral)
-    */
-
-   firstcontvar = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
-   vars = SCIPgetVars(scip);
-#ifndef NDEBUG
-   /* in debug mode check, that all continuous variables of the aggrrow come before the integral variables */
-   i = 0;
-   while( i < *nnz && cutinds[i] >= firstcontvar )
+   /* Loop backwards through the sections, so that the reversing of varbound substitutions does not prematurely effect
+    * the coefficients of variables in other sections, because the section index of a variable bound must always be
+    * higher than that of the bounded variable. */
+   cutindex = data->ncutinds - 1;
+   for( s = NSECTIONS - 1; s >= 0; --s )
    {
-      assert(SCIPvarGetType(vars[cutinds[i]]) == SCIP_VARTYPE_CONTINUOUS);
-      ++i;
-   }
-   while( i < *nnz )
-   {
-      assert(cutinds[i] < firstcontvar);
-      assert(SCIPvarGetType(vars[cutinds[i]]) != SCIP_VARTYPE_CONTINUOUS);
-      ++i;
-   }
-#endif
+      int* indices = data->secindices[s];
+      int nnz = data->secnnz[s];
+      SCIP_Bool enfintegral = data->isenfint[s];
+      SCIP_Bool implintegral = data->isimplint[s];
 
-   /* integer variables */
-   for( i = *nnz - 1; i >= 0 && cutinds[i] < firstcontvar; --i )
-   {
-      SCIP_VAR* var;
-      SCIP_Real QUAD(aj);
-      SCIP_Real QUAD(downaj);
-      SCIP_Real QUAD(cutaj);
-      SCIP_Real QUAD(fj);
-      SCIP_Real QUAD(tmp);
-      SCIP_Real bound;
-      int v;
-
-      v = cutinds[i];
-      assert(0 <= v && v < SCIPgetNVars(scip));
-
-      var = vars[v];
-      assert(var != NULL);
-      assert(SCIPvarGetProbindex(var) == v);
-      assert(boundtype[i] == -1 || boundtype[i] == -2);
-      assert(varsign[i] == +1 || varsign[i] == -1);
-
-      /* calculate the coefficient in the retransformed cut */
-      QUAD_ARRAY_LOAD(aj, cutcoefs, v);
-      QUAD_SCALE(aj, varsign[i]);
-
-      SCIPquadprecEpsFloorQ(downaj, aj, SCIPepsilon(scip)); /*lint !e666*/
-      SCIPquadprecSumQQ(fj, aj, -downaj);
-
-      if( SCIPisLE(scip, QUAD_TO_DBL(fj), QUAD_TO_DBL(f0)) )
-         QUAD_ASSIGN_Q(cutaj, downaj); /* a_j */
-      else
+      /* iterate backwards over indices in section, so we can easily shrink the section if we find zeros */
+      for( i = nnz - 1; i >= 0 ; --i )
       {
-         SCIP_Real pj;
+         SCIP_Real QUAD(cutaj);
+         SCIP_Real QUAD(aj);
+         SCIP_VAR* var;
+         int v = indices[i];
+         int sign;
+         int type;
 
-         SCIPquadprecSumQQ(cutaj, fj, -f0);
-         SCIPquadprecProdQD(cutaj, cutaj, k);
-         SCIPquadprecProdQQ(cutaj, cutaj, onedivoneminusf0);
-         pj = SCIPceil(scip, QUAD_TO_DBL(cutaj));
-         assert(pj >= 0); /* should be >= 1, but due to rounding bias can be 0 if fj almost equal to f0 */
-         assert(pj <= k);
-         SCIPquadprecDivDD(cutaj, pj, k + 1.0);
-         SCIPquadprecSumQQ(cutaj, cutaj, downaj);
-      }
+         assert(0 <= v && v < data->nvars);
+         assert(data->cutinds[cutindex] == v);
+         sign = varsign[cutindex];
+         assert(sign == +1 || sign == -1);
+         type = boundtype[cutindex];
 
-      QUAD_SCALE(cutaj, varsign[i]);
+         --cutindex;
 
-      /* remove zero cut coefficients from cut */
-      if( EPSZ(QUAD_TO_DBL(cutaj), QUAD_EPSILON) )
-      {
-         QUAD_ASSIGN(cutaj, 0.0);
-         QUAD_ARRAY_STORE(cutcoefs, v, cutaj);
-         --*nnz;
-         cutinds[i] = cutinds[*nnz];
-         continue;
-      }
+         var = data->vars[v];
+         assert(var != NULL);
+         assert(SCIPvarGetProbindex(var) == v );
 
-      QUAD_ARRAY_STORE(cutcoefs, v, cutaj);
+         QUAD_ARRAY_LOAD(aj, data->cutcoefs, v);
 
-      /* integral var uses standard bound */
-      assert(boundtype[i] < 0);
+         if( enfintegral || implintegral )
+         {
+            /* Variable is integral */
+            SCIP_Real QUAD(downaj);
+            SCIP_Real QUAD(fj);
 
-      /* move the constant term  -\tilde{a}_j * lb_j == -a_j * lb_j , or  \tilde{a}_j * ub_j == -a_j * ub_j  to the rhs */
-      if( varsign[i] == +1 )
-      {
-         /* lower bound was used */
-         if( boundtype[i] == -1 )
-            bound = SCIPvarGetLbGlobal(var);
+            /* calculate the coefficient in the retransformed cut */
+            QUAD_ARRAY_LOAD(aj, data->cutcoefs, v);
+            QUAD_SCALE(aj, sign);
+            SCIPquadprecEpsFloorQ(downaj, aj, SCIPepsilon(scip)); /*lint !e666*/
+            SCIPquadprecSumQQ(fj, aj, -downaj);
+            assert(QUAD_TO_DBL(fj) >= -SCIPepsilon(scip) && QUAD_TO_DBL(fj) < 1.0);
+
+            if( SCIPisLE(scip, QUAD_TO_DBL(fj), QUAD_TO_DBL(f0)) )
+               QUAD_ASSIGN_Q(cutaj, downaj); /* a_j */
+            else
+            {
+               SCIP_Real pj;
+
+               SCIPquadprecSumQQ(cutaj, fj, -f0);
+               SCIPquadprecProdQD(cutaj, cutaj, k);
+               SCIPquadprecProdQQ(cutaj, cutaj, onedivoneminusf0);
+               pj = SCIPceil(scip, QUAD_TO_DBL(cutaj));
+               assert(pj >= 0); /* should be >= 1, but due to rounding bias can be 0 if fj is almost equal to f0 */
+               assert(pj <= k);
+               SCIPquadprecDivDD(cutaj, pj, k + 1.0);
+               SCIPquadprecSumQQ(cutaj, cutaj, downaj);
+            }
+
+            QUAD_SCALE(cutaj, sign);
+         }
          else
-            bound = SCIPvarGetLbLocal(var);
-         assert(!SCIPisInfinity(scip, -bound));
-      }
-      else
-      {
-         /* upper bound was used */
-         if( boundtype[i] == -1 )
-            bound = SCIPvarGetUbGlobal(var);
+         {
+            /* Variable is continuous; must always be positive in strongcg cut. It will be automatically deleted. */
+            assert(SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS);
+            assert(QUAD_TO_DBL(aj) * sign >= 0.0);
+            QUAD_ASSIGN(cutaj, 0.0);
+         }
+
+         /* remove coefficient from cut if it becomes zero */
+         if( EPSZ(QUAD_TO_DBL(cutaj), QUAD_EPSILON) )
+         {
+            QUAD_ASSIGN(cutaj, 0.0);
+            QUAD_ARRAY_STORE(data->cutcoefs, v, cutaj);
+            --data->totalnnz;
+            --data->secnnz[s];
+            indices[i] = indices[data->secnnz[s]];
+            continue;
+         }
+
+         /* store the updated coefficient */
+         QUAD_ARRAY_STORE(data->cutcoefs, v, cutaj);
+
+         /* undo bound transformations. */
+         if( type < 0 )
+         {
+            /* standard bound */
+            /* move the constant term  -a~_j * lb_j == -a^_j * lb_j , or  a~_j * ub_j == -a^_j * ub_j  to the rhs */
+            if( sign == +1 )
+            {
+               /* lower bound was used */
+               if( type == -1 )
+               {
+                  assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)));
+                  SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetLbGlobal(var));
+                  SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+               }
+               else
+               {
+                  assert(!SCIPisInfinity(scip, -SCIPvarGetLbLocal(var)));
+                  SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetLbLocal(var));
+                  SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+               }
+            }
+            else
+            {
+               /* upper bound was used */
+               if( type == -1 )
+               {
+                  assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)));
+                  SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetUbGlobal(var));
+                  SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+               }
+               else
+               {
+                  assert(!SCIPisInfinity(scip, SCIPvarGetUbLocal(var)));
+                  SCIPquadprecProdQD(tmp, cutaj, SCIPvarGetUbLocal(var));
+                  SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+               }
+            }
+         }
          else
-            bound = SCIPvarGetUbLocal(var);
-         assert(!SCIPisInfinity(scip, bound));
+         {
+            /* variable bound */
+            SCIP_VAR** vbz;
+            SCIP_Real* vbb;
+            SCIP_Real* vbd;
+            SCIP_Real QUAD(zcoef);
+            int vbidx;
+            int zidx;
+
+            /* variable bound */
+            vbidx = type;
+
+            /* change mirrhs and cutaj of integer variable z_j of variable bound */
+            if( sign == +1 )
+            {
+               /* variable lower bound was used */
+               assert(0 <= vbidx && vbidx < SCIPvarGetNVlbs(var));
+               vbz = SCIPvarGetVlbVars(var);
+               vbb = SCIPvarGetVlbCoefs(var);
+               vbd = SCIPvarGetVlbConstants(var);
+            }
+            else
+            {
+               /* variable upper bound was used */
+               assert(0 <= vbidx && vbidx < SCIPvarGetNVubs(var));
+               vbz = SCIPvarGetVubVars(var);
+               vbb = SCIPvarGetVubCoefs(var);
+               vbd = SCIPvarGetVubConstants(var);
+            }
+            assert(SCIPvarIsActive(vbz[vbidx]));
+            zidx = SCIPvarGetProbindex(vbz[vbidx]);
+            assert(varSection(data, zidx) > s);
+
+            SCIPquadprecProdQD(tmp, cutaj, vbd[vbidx]);
+            SCIPquadprecSumQQ(data->cutrhs, data->cutrhs, tmp);
+
+            SCIPquadprecProdQD(tmp, cutaj, vbb[vbidx]);
+            QUAD_ARRAY_LOAD(zcoef, data->cutcoefs, zidx);
+
+            /* update sparsity pattern */
+            if( QUAD_HI(zcoef) == 0.0 )
+            {
+               int zsection = varSection(data, zidx);
+               data->secindices[zsection][data->secnnz[zsection]] = zidx;
+               ++data->secnnz[zsection];
+               ++data->totalnnz;
+            }
+
+            SCIPquadprecSumQQ(zcoef, zcoef, -tmp);
+            QUAD_HI(zcoef) = NONZERO(QUAD_HI(zcoef));
+            QUAD_ARRAY_STORE(data->cutcoefs, zidx, zcoef);
+            assert(QUAD_HI(zcoef) != 0.0);
+         }
       }
-      SCIPquadprecProdQD(tmp, cutaj, bound);
-      SCIPquadprecSumQQ(*cutrhs, *cutrhs, tmp);
    }
 
-   /* now process the continuous variables; postpone deletion of zeros until all continuous variables have been processed */
-   aggrrowintstart = i + 1;
-
-#ifndef NDEBUG
-   /* in a strong CG cut, cut coefficients of continuous variables are always zero; check this in debug mode */
-   for( i = 0; i < aggrrowintstart; ++i )
+   /* Finally, store the relevant data in cutinds which is the array used by the other functions */
+   data->ncutinds = 0;
+   for( s = 0; s < NSECTIONS; ++s )
    {
-      SCIP_Real QUAD(aj);
-      SCIP_VAR* var;
-      int v;
-
-      v = cutinds[i];
-      assert(firstcontvar <= v && v < SCIPgetNVars(scip));
-
-      var = vars[v];
-      assert(var != NULL);
-      assert(!SCIPvarIsIntegral(var));
-      assert(SCIPvarGetProbindex(var) == v);
-      assert(varsign[i] == +1 || varsign[i] == -1);
-
-      /* calculate the coefficient in the retransformed cut */
-      QUAD_ARRAY_LOAD(aj, cutcoefs, v);
-      QUAD_SCALE(aj, varsign[i]);
-
-      assert(QUAD_TO_DBL(aj) >= 0.0);
-   }
-#endif
-
-   /* set continuous variable coefficients to 0 */
-   if( aggrrowintstart > 0 )
-   {
-      SCIP_Real QUAD(tmp);
-      assert(aggrrowintstart <= *nnz);
-
-      /* explicitly set continuous variable coefficients to 0 */
-      QUAD_ASSIGN(tmp, 0.0);
-      for( i = 0; i < aggrrowintstart; ++i )
+      int* indices = data->secindices[s];
+      int nnz = data->secnnz[s];
+      for( i = 0; i < nnz; ++i )
       {
-         QUAD_ARRAY_STORE(cutcoefs, cutinds[i], tmp);
-      }
-
-      /* fill empty positions of the continuous variables by integral variables; copy all indices to the front or only
-       * use the indices at the end, whatever is faster */
-      *nnz -= aggrrowintstart;
-      if( *nnz < aggrrowintstart )
-      {
-         BMScopyMemoryArray(cutinds, cutinds + aggrrowintstart, *nnz);
-      }
-      else
-      {
-         BMScopyMemoryArray(cutinds, cutinds + *nnz, aggrrowintstart);
+         data->cutinds[data->ncutinds] = indices[i];
+         ++data->ncutinds;
       }
    }
 
@@ -8754,9 +13190,8 @@ SCIP_RETCODE cutsSubstituteStrongCG(
    for( i = 0; i < nrowinds; i++ )
    {
       SCIP_ROW* row;
-      SCIP_Real pr;
       SCIP_Real QUAD(ar);
-      SCIP_Real downar;
+      SCIP_Real QUAD(downar);
       SCIP_Real QUAD(cutar);
       SCIP_Real QUAD(fr);
       SCIP_Real mul;
@@ -8779,22 +13214,25 @@ SCIP_RETCODE cutsSubstituteStrongCG(
       /* calculate slack variable's coefficient a_r in the cut */
       if( row->integral )
       {
-         /* slack variable is always integral: */
-         downar = EPSFLOOR(QUAD_TO_DBL(ar), QUAD_EPSILON);
-         SCIPquadprecSumQD(fr, ar, -downar);
+         /* slack variable is always integral */
+         SCIPquadprecEpsFloorQ(downar, ar, SCIPepsilon(scip)); /*lint !e666*/
+         SCIPquadprecSumQQ(fr, ar, -downar);
+         assert(QUAD_TO_DBL(fr) >= -SCIPepsilon(scip) && QUAD_TO_DBL(fr) < 1.0);
 
          if( SCIPisLE(scip, QUAD_TO_DBL(fr), QUAD_TO_DBL(f0)) )
-            QUAD_ASSIGN(cutar, downar);
+            QUAD_ASSIGN_Q(cutar, downar); /* a_r */
          else
          {
+            SCIP_Real pr;
+
             SCIPquadprecSumQQ(cutar, fr, -f0);
-            SCIPquadprecProdQQ(cutar, cutar, onedivoneminusf0);
             SCIPquadprecProdQD(cutar, cutar, k);
+            SCIPquadprecProdQQ(cutar, cutar, onedivoneminusf0);
             pr = SCIPceil(scip, QUAD_TO_DBL(cutar));
-            assert(pr >= 0); /* should be >= 1, but due to rounding bias can be 0 if fr almost equal to f0 */
+            assert(pr >= 0); /* should be >= 1, but due to rounding bias can be 0 if fr is almost equal to f0 */
             assert(pr <= k);
             SCIPquadprecDivDD(cutar, pr, k + 1.0);
-            SCIPquadprecSumQD(cutar, cutar, downar);
+            SCIPquadprecSumQQ(cutar, cutar, downar);
          }
       }
       else
@@ -8853,7 +13291,7 @@ SCIP_RETCODE cutsSubstituteStrongCG(
    }
 
    /* relax rhs to zero, if it's very close to 0 */
-   if( QUAD_TO_DBL(*cutrhs) < 0.0 && QUAD_TO_DBL(*cutrhs) >= SCIPepsilon(scip) )
+   if( QUAD_TO_DBL(*cutrhs) < 0.0 && QUAD_TO_DBL(*cutrhs) >= -SCIPepsilon(scip) )
       QUAD_ASSIGN(*cutrhs, 0.0);
 
    return SCIP_OKAY;
@@ -8877,7 +13315,10 @@ SCIP_RETCODE SCIPcalcStrongCG(
    SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
    SCIP_Bool             postprocess,        /**< apply a post-processing step to the resulting cut? */
    SCIP_Real             boundswitch,        /**< fraction of domain up to which lower bound is used in transformation */
-   SCIP_Bool             usevbds,            /**< should variable bounds be used in bound transformation? */
+   int                   vartypeusevbds,     /**< for all variable types with index smaller than this number, variable
+                                              *   type substitution is allowed. The indices are: 0: continuous,
+                                              *   1: continuous implint., 2: integer implint, 3: binary implint,
+                                              *   4: integer, 5: binary */
    SCIP_Bool             allowlocal,         /**< should local information allowed to be used, resulting in a local cut? */
    SCIP_Real             minfrac,            /**< minimal fractionality of rhs to produce strong CG cut for */
    SCIP_Real             maxfrac,            /**< maximal fractionality of rhs to produce strong CG cut for */
@@ -8897,14 +13338,14 @@ SCIP_RETCODE SCIPcalcStrongCG(
    int nvars;
    int* varsign;
    int* boundtype;
-   SCIP_Real* tmpcoefs;
    SCIP_Real QUAD(downrhs);
    SCIP_Real QUAD(f0);
    SCIP_Real QUAD(tmp);
-   SCIP_Real QUAD(rhs);
+   SCIP_Real large;
    SCIP_Real k;
    SCIP_Bool freevariable;
    SCIP_Bool localbdsused;
+   MIR_DATA* data;
 
    assert(scip != NULL);
    assert(aggrrow != NULL);
@@ -8915,15 +13356,18 @@ SCIP_RETCODE SCIPcalcStrongCG(
    assert(success != NULL);
    assert(cutislocal != NULL);
 
-   SCIPdebugMessage("calculating strong CG cut (scale: %g)\n", scale);
+   SCIPdebugMsg(scip, "calculating strong CG cut (scale: %g)\n", scale);
 
    *success = FALSE;
 
-   /* check whether a negative continuous slack variable in a non-integral row is present in the aggregation, since then
-    * no strongcg cut can be generated */
+   /* determine value from which fractionalities are no longer reliable within tolerance */
+   large = SCIPgetHugeValue(scip) * SCIPepsilon(scip);
+
+   /* terminate if an integral slack fractionality is unreliable or a negative continuous slack variable is present */
    for( i = 0; i < aggrrow->nrows; ++i )
    {
-      if( aggrrow->rowweights[i] * aggrrow->slacksign[i] < 0.0 && !scip->lp->rows[aggrrow->rowsinds[i]]->integral )
+      if( ( scip->lp->rows[aggrrow->rowsinds[i]]->integral && ABS(aggrrow->rowweights[i] * scale) > large )
+         || ( !scip->lp->rows[aggrrow->rowsinds[i]]->integral && aggrrow->rowweights[i] * aggrrow->slacksign[i] < 0.0 ) )
          return SCIP_OKAY;
    }
 
@@ -8931,30 +13375,81 @@ SCIP_RETCODE SCIPcalcStrongCG(
    nvars = SCIPgetNVars(scip);
    SCIP_CALL( SCIPallocBufferArray(scip, &varsign, nvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &boundtype, nvars) );
-   SCIP_CALL( SCIPallocCleanBufferArray(scip, &tmpcoefs, QUAD_ARRAY_SIZE(nvars)) );
 
-   /* initialize cut with aggregation */
-   *cutnnz = aggrrow->nnz;
-   *cutislocal = aggrrow->local;
-   SCIPquadprecProdQD(rhs, aggrrow->rhs, scale);
+   /* Initialize cut data */
+   int l;
+   int nnz;
 
-   if( *cutnnz > 0 )
+   assert(vartypeusevbds >= 0 && vartypeusevbds < NSECTIONS);
+
+   SCIP_CALL( SCIPallocBuffer(scip, &data) );
+
+   nnz = aggrrow->nnz;
+   data->totalnnz = nnz;
+
+   /* initialize sections */
+   for( l = 0; l < NSECTIONS; ++l )
    {
-      BMScopyMemoryArray(cutinds, aggrrow->inds, *cutnnz);
+      SCIP_CALL( SCIPallocBufferArray(scip, &data->secindices[l], nnz) );
+      data->secnnz[l] = 0;
+      /* Cont. | cont impl. | int impl. | bin impl. | int | bin */
+      assert(NSECTIONS == 6); /*lint !e506*/ /* If the section definition is changed, the below lines should also be adjusted to match */
+      data->isenfint[l] = l >= 2 ? TRUE : FALSE;
+      data->isimplint[l] = l >= 1 && l <= 3 ? TRUE : FALSE;
+      /* Use variable bounds for the sections specified by the user */
+      data->usevbds[l] = l < vartypeusevbds ? 2 : 0;
+   }
 
-      for( i = 0; i < *cutnnz; ++i )
+   /* Problem data needs to be initialized before cut data as it is used to partition the variables into the sections */
+   data->vars = SCIPgetVars(scip);
+   data->nvars = SCIPgetNVars(scip);
+   data->nbinvars = SCIPgetNBinVars(scip);
+   data->nintvars = SCIPgetNIntVars(scip);
+   data->nbinimplvars = SCIPgetNBinImplVars(scip);
+   data->nintimplvars = SCIPgetNIntImplVars(scip);
+   data->ncontimplvars = SCIPgetNContImplVars(scip);
+   data->ncontvars = SCIPgetNContVars(scip);
+
+   SCIP_CALL( SCIPallocCleanBufferArray(scip, &( data->cutcoefs ), QUAD_ARRAY_SIZE(data->nvars)) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &data->cutinds, data->nvars) );
+
+   SCIPquadprecProdQD(data->cutrhs, aggrrow->rhs, scale);
+
+   if( nnz > 0 )
+   {
+      /* Initalize cut with the aggregation */
+      BMScopyMemoryArray(data->cutinds, aggrrow->inds, nnz);
+
+      for( l = 0; l < nnz; ++l )
       {
          SCIP_Real QUAD(coef);
-         int j = cutinds[i];
+         int m = aggrrow->inds[l];
 
-         QUAD_ARRAY_LOAD(coef, aggrrow->vals, j);
+         QUAD_ARRAY_LOAD(coef, aggrrow->vals, m);
+
          SCIPquadprecProdQD(coef, coef, scale);
 
-         QUAD_HI(coef) = NONZERO(QUAD_HI(coef));
-         assert(QUAD_HI(coef) != 0.0);
+         QUAD_ARRAY_STORE(data->cutcoefs, m, coef);
 
-         QUAD_ARRAY_STORE(tmpcoefs, j, coef);
+         assert(QUAD_HI(coef) != 0.0);
       }
+
+      /* Sort the array by problem index and add the variables to their sections */
+      SCIPsortDownInt(data->cutinds, nnz);
+      for( l = 0; l < nnz; ++l )
+      {
+         int section = varSection(data, data->cutinds[l]);
+         data->secindices[section][data->secnnz[section]] = data->cutinds[l];
+         ++data->secnnz[section];
+      }
+   }
+
+   data->ncutinds = 0;
+   *cutislocal = aggrrow->local;
+
+   if( data->totalnnz > 0 )
+   {
+      int firstcontvar;
 
       /* Transform equation  a*x == b, lb <= x <= ub  into standard form
        *   a'*x' == b, 0 <= x' <= ub'.
@@ -8971,17 +13466,33 @@ SCIP_RETCODE SCIPcalcStrongCG(
        *   a_{zl_j} := a_{zl_j} + a_j * bl_j, or
        *   a_{zu_j} := a_{zu_j} + a_j * bu_j
        */
-      SCIP_CALL( cutsTransformStrongCG(scip, sol, boundswitch, usevbds, allowlocal,
-            tmpcoefs, QUAD(&rhs), cutinds, cutnnz, varsign, boundtype, &freevariable, &localbdsused) );
-
-      assert(allowlocal || !localbdsused);
-      *cutislocal = *cutislocal || localbdsused;
+      SCIP_CALL( cutsTransformStrongCG(scip, data, sol, boundswitch, allowlocal, varsign, boundtype, &freevariable, &localbdsused) );
 
       if( freevariable )
          goto TERMINATE;
 
-      SCIPdebug(printCutQuad(scip, NULL, tmpcoefs, QUAD(rhs), cutinds, *cutnnz, FALSE, FALSE));
+      assert(allowlocal || !localbdsused);
+      *cutislocal = *cutislocal || localbdsused;
+
+      firstcontvar = nvars - SCIPgetNContVars(scip);
+
+      /* terminate if an integral coefficient fractionality is unreliable */
+      for( i = data->ncutinds - 1; i >= 0 && data->cutinds[i] < firstcontvar; --i )
+      {
+         SCIP_Real QUAD(coef);
+
+         QUAD_ARRAY_LOAD(coef, data->cutcoefs, data->cutinds[i]);
+
+         if( ABS(QUAD_TO_DBL(coef)) > large )
+            goto TERMINATE;
+      }
+
+      SCIPdebug(printCutQuad(scip, NULL, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, data->ncutinds, FALSE, FALSE));
    }
+
+   /* terminate if the side fractionality is unreliable */
+   if( ABS(QUAD_TO_DBL(data->cutrhs)) > large )
+      goto TERMINATE;
 
    /* Calculate
     *  - fractionalities  f_0 := b - down(b), f_j := a'_j - down(a'_j)
@@ -9016,9 +13527,10 @@ SCIP_RETCODE SCIPcalcStrongCG(
     *   a^_{zl_j} := a^_{zl_j} - a~_j * bl_j == a^_{zl_j} - a^_j * bl_j, or
     *   a^_{zu_j} := a^_{zu_j} + a~_j * bu_j == a^_{zu_j} - a^_j * bu_j
     */
-   SCIPquadprecEpsFloorQ(downrhs, rhs, SCIPepsilon(scip)); /*lint !e666*/
+   SCIPquadprecEpsFloorQ(downrhs, data->cutrhs, SCIPepsilon(scip)); /*lint !e666*/
+   SCIPquadprecSumQQ(f0, data->cutrhs, -downrhs);
+   assert(QUAD_TO_DBL(f0) >= -SCIPepsilon(scip) && QUAD_TO_DBL(f0) < 1.0);
 
-   SCIPquadprecSumQQ(f0, rhs, -downrhs);
    if( QUAD_TO_DBL(f0) < minfrac || QUAD_TO_DBL(f0) > maxfrac )
       goto TERMINATE;
 
@@ -9026,14 +13538,14 @@ SCIP_RETCODE SCIPcalcStrongCG(
    SCIPquadprecSumDD(f0, QUAD_HI(f0), QUAD_LO(f0));
 
    SCIPquadprecDivDQ(tmp, 1.0, f0);
-   k = SCIPround(scip, ceil(QUAD_TO_DBL(tmp)) - 1.0);
+   SCIPquadprecSumQD(tmp, tmp, -1.0);
+   k = SCIPceil(scip, QUAD_TO_DBL(tmp));
+   QUAD_ASSIGN_Q(data->cutrhs, downrhs);
 
-   QUAD_ASSIGN_Q(rhs, downrhs);
-
-   if( *cutnnz > 0 )
+   if( data->totalnnz > 0 )
    {
-      SCIP_CALL( cutsRoundStrongCG(scip, tmpcoefs, QUAD(&rhs), cutinds, cutnnz, varsign, boundtype, QUAD(f0), k) );
-      SCIPdebug(printCutQuad(scip, sol, tmpcoefs, QUAD(rhs), cutinds, *cutnnz, FALSE, FALSE));
+      SCIP_CALL( cutsRoundStrongCG(scip, data, varsign, boundtype, QUAD(f0), k) );
+      SCIPdebug(printCutQuad(scip, sol, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, data->ncutinds, FALSE, FALSE));
    }
 
    /* substitute aggregated slack variables:
@@ -9051,38 +13563,40 @@ SCIP_RETCODE SCIPcalcStrongCG(
     * Substitute a_r * s_r by adding a_r times the slack's definition to the cut.
     */
    SCIP_CALL( cutsSubstituteStrongCG(scip, aggrrow->rowweights, aggrrow->slacksign, aggrrow->rowsinds,
-         aggrrow->nrows, scale, tmpcoefs, QUAD(&rhs), cutinds, cutnnz, QUAD(f0), k) );
-   SCIPdebug(printCutQuad(scip, sol, tmpcoefs, QUAD(rhs), cutinds, *cutnnz, FALSE, FALSE));
+         aggrrow->nrows, scale, data->cutcoefs, QUAD(&data->cutrhs), data->cutinds, &data->ncutinds, QUAD(f0), k) );
+   SCIPdebug(printCutQuad(scip, sol, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, data->ncutinds, FALSE, FALSE));
 
    /* remove all nearly-zero coefficients from strong CG row and relax the right hand side correspondingly in order to
     * prevent numerical rounding errors
     */
    if( postprocess )
    {
-      SCIP_CALL( postprocessCutQuad(scip, *cutislocal, cutinds, tmpcoefs, cutnnz, QUAD(&rhs), success) );
+      SCIP_CALL( postprocessCutQuad(scip, *cutislocal, data->cutinds, data->cutcoefs, &data->ncutinds, QUAD(&data->cutrhs), success) );
    }
    else
    {
-      *success = ! removeZerosQuad(scip, SCIPsumepsilon(scip), *cutislocal, tmpcoefs, QUAD(&rhs), cutinds, cutnnz);
+      *success = ! removeZerosQuad(scip, SCIPsumepsilon(scip), *cutislocal, data->cutcoefs, QUAD(&data->cutrhs), data->cutinds, &data->ncutinds);
    }
-   SCIPdebug(printCutQuad(scip, sol, tmpcoefs, QUAD(rhs), cutinds, *cutnnz, FALSE, FALSE));
+   SCIPdebug(printCutQuad(scip, sol, data->cutcoefs, QUAD(data->cutrhs), data->cutinds, data->ncutinds, FALSE, FALSE));
 
    if( *success )
    {
-      *cutrhs = QUAD_TO_DBL(rhs);
+      *cutrhs = QUAD_TO_DBL(data->cutrhs);
+      *cutnnz = data->ncutinds;
 
       /* store cut in given array in sparse representation and clean buffer array */
       for( i = 0; i < *cutnnz; ++i )
       {
          SCIP_Real QUAD(coef);
-         int j = cutinds[i];
+         int j = data->cutinds[i];
 
-         QUAD_ARRAY_LOAD(coef, tmpcoefs, j);
+         QUAD_ARRAY_LOAD(coef, data->cutcoefs, j);
          assert(QUAD_HI(coef) != 0.0);
 
          cutcoefs[i] = QUAD_TO_DBL(coef);
+         cutinds[i] = j;
          QUAD_ASSIGN(coef, 0.0);
-         QUAD_ARRAY_STORE(tmpcoefs, j, coef);
+         QUAD_ARRAY_STORE(data->cutcoefs, j, coef);
       }
 
       if( cutefficacy != NULL )
@@ -9094,21 +13608,211 @@ SCIP_RETCODE SCIPcalcStrongCG(
 
   TERMINATE:
 
-   /* if we aborted early the tmpcoefs array needs to be cleaned */
+   /* if we aborted early the temporary coefficients need to be cleaned */
    if( !(*success) )
    {
       QUAD_ASSIGN(tmp, 0.0);
 
-      for( i = 0; i < *cutnnz; ++i )
+      for( i = 0; i < data->ncutinds; ++i )
       {
-         QUAD_ARRAY_STORE(tmpcoefs, cutinds[i], tmp);
+         QUAD_ARRAY_STORE(data->cutcoefs, data->cutinds[i], tmp);
       }
    }
 
+   if( data->cutinds != NULL )
+      SCIPfreeBufferArray(scip, &data->cutinds);
+
+   if( data->cutcoefs != NULL )
+      SCIPfreeCleanBufferArray(scip, &data->cutcoefs);
+
+   for( int s = NSECTIONS - 1; s >= 0; --s )
+   {
+      SCIPfreeBufferArray(scip, &data->secindices[s]);
+   }
+
+   SCIPfreeBuffer(scip, &data);
+
    /* free temporary memory */
-   SCIPfreeCleanBufferArray(scip, &tmpcoefs);
    SCIPfreeBufferArray(scip, &boundtype);
    SCIPfreeBufferArray(scip, &varsign);
+
+   return SCIP_OKAY;
+}
+
+/** initializes cut generation parameters with default values */
+void SCIPinitCutGenParams(
+   SCIP_CUTGENPARAMS*    params              /**< pointer to parameters to initialize */
+   )
+{
+   assert(params != NULL);
+
+   params->boundswitch = DEFAULT_CUTGEN_BOUNDSWITCH;
+   params->minfrac = DEFAULT_CUTGEN_MINFRAC;
+   params->maxfrac = DEFAULT_CUTGEN_MAXFRAC;
+   params->vartypeusevbds = DEFAULT_CUTGEN_VARTYPEUSEVBDS;
+   params->maxtestdelta = DEFAULT_CUTGEN_MAXTESTDELTA;
+   params->boundsfortrans = NULL;
+   params->boundtypesfortrans = NULL;
+   params->postprocess = DEFAULT_CUTGEN_POSTPROCESS;
+   params->allowlocal = DEFAULT_CUTGEN_ALLOWLOCAL;
+}
+
+/** creates a cut generation result structure and allocates arrays for cut coefficients and indices
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ */
+SCIP_RETCODE SCIPcreateCutGenResult(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CUTGENRESULT**   result              /**< pointer to store the created result structure */
+   )
+{
+   int nvars;
+
+   assert(scip != NULL);
+   assert(result != NULL);
+
+   nvars = SCIPgetNVars(scip);
+
+   SCIP_CALL( SCIPallocBuffer(scip, result) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &(*result)->cutcoefs, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &(*result)->cutinds, nvars) );
+
+   return SCIP_OKAY;
+}
+
+/** frees a cut generation result structure created by SCIPcreateCutGenResult() */
+void SCIPfreeCutGenResult(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CUTGENRESULT**   result              /**< pointer to the result structure to free */
+   )
+{
+   assert(scip != NULL);
+   assert(result != NULL);
+   assert(*result != NULL);
+
+   SCIPfreeBufferArray(scip, &(*result)->cutinds);
+   SCIPfreeBufferArray(scip, &(*result)->cutcoefs);
+   SCIPfreeBuffer(scip, result);
+}
+
+/** tries multiple cut generation methods on an aggregation row and returns the best cut by efficacy
+ *
+ *  This function attempts to generate cuts using the specified methods.
+ *  Each method only returns a cut if it improves upon the previous best efficacy.
+ *  See type_cuts.h for available SCIP_CUTGENMETHOD_* flags.
+ *
+ *  Use SCIPinitCutGenParams() to initialize parameters with default values.
+ *  Use SCIPcreateCutGenResult() to create the result structure, or manually set result->cutcoefs and result->cutinds
+ *  to point to arrays of size at least SCIPgetNVars(scip).
+ *  Use SCIPfreeCutGenResult() to free the result structure when done.
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ *
+ *  @pre This method can be called if @p scip is in one of the following stages:
+ *       - \ref SCIP_STAGE_SOLVING
+ */
+SCIP_RETCODE SCIPcalcBestCut(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_SOL*             sol,                /**< the solution that should be separated, or NULL for LP solution */
+   SCIP_AGGRROW*         aggrrow,            /**< the aggregation row to compute cuts for */
+   SCIP_CUTGENMETHOD     methods,            /**< bit field indicating which methods to try (SCIP_CUTGENMETHOD_*) */
+   SCIP_CUTGENPARAMS*    params,             /**< cut generation parameters */
+   SCIP_CUTGENRESULT*    result              /**< pointer to result structure (cutcoefs and cutinds pre-allocated) */
+   )
+{
+   SCIP_Real cutrhs;
+   SCIP_Real efficacy;
+   SCIP_Bool cutislocal;
+   SCIP_Bool success;
+   int cutnnz;
+   int cutrank;
+
+   assert(scip != NULL);
+   assert(aggrrow != NULL);
+   assert(aggrrow->nnz >= 0);
+   assert(methods != SCIP_CUTGENMETHOD_NONE);
+   assert(params != NULL);
+   assert(result != NULL);
+   assert(result->cutcoefs != NULL);
+   assert(result->cutinds != NULL);
+
+   /* initialize result */
+   result->winningmethod = SCIP_CUTGENMETHOD_NONE;
+   result->cutefficacy = -SCIPinfinity(scip);
+   result->cutrhs = 0.0;
+   result->cutnnz = 0;
+   result->cutrank = 0;
+   result->cutislocal = FALSE;
+   result->success = FALSE;
+
+   /* bail out early if the aggregation row is empty */
+   if( aggrrow->nnz == 0 )
+      return SCIP_OKAY;
+
+   /* Each cut generation method writes to local variables and only succeeds if the generated cut has efficacy strictly
+    * better than the input efficacy. We copy results only on success.
+    */
+
+   /* try FlowCover */
+   if( methods & SCIP_CUTGENMETHOD_FLOWCOVER )
+   {
+      efficacy = result->cutefficacy;
+      SCIP_CALL( SCIPcalcFlowCover(scip, sol, params->postprocess, params->boundswitch, params->allowlocal, aggrrow,
+            result->cutcoefs, &cutrhs, result->cutinds, &cutnnz, &efficacy, &cutrank, &cutislocal, &success) );
+
+      if( success )
+      {
+         result->winningmethod = SCIP_CUTGENMETHOD_FLOWCOVER;
+         result->cutefficacy = efficacy;
+         result->cutrhs = cutrhs;
+         result->cutnnz = cutnnz;
+         result->cutrank = cutrank;
+         result->cutislocal = cutislocal;
+         result->success = TRUE;
+      }
+   }
+
+   /* try KnapsackCover */
+   if( methods & SCIP_CUTGENMETHOD_KNAPSACKCOVER )
+   {
+      efficacy = result->cutefficacy;
+      SCIP_CALL( SCIPcalcKnapsackCover(scip, sol, params->allowlocal, aggrrow,
+            result->cutcoefs, &cutrhs, result->cutinds, &cutnnz, &efficacy, &cutrank, &cutislocal, &success) );
+
+      if( success )
+      {
+         result->winningmethod = SCIP_CUTGENMETHOD_KNAPSACKCOVER;
+         result->cutefficacy = efficacy;
+         result->cutrhs = cutrhs;
+         result->cutnnz = cutnnz;
+         result->cutrank = cutrank;
+         result->cutislocal = cutislocal;
+         result->success = TRUE;
+      }
+   }
+
+   /* try CMIR */
+   if( methods & SCIP_CUTGENMETHOD_CMIR )
+   {
+      efficacy = result->cutefficacy;
+      SCIP_CALL( SCIPcutGenerationHeuristicCMIR(scip, sol, params->postprocess, params->boundswitch,
+            params->vartypeusevbds, params->allowlocal, params->maxtestdelta, params->boundsfortrans,
+            params->boundtypesfortrans, params->minfrac, params->maxfrac, aggrrow,
+            result->cutcoefs, &cutrhs, result->cutinds, &cutnnz, &efficacy, &cutrank, &cutislocal, &success) );
+
+      if( success )
+      {
+         result->winningmethod = SCIP_CUTGENMETHOD_CMIR;
+         result->cutefficacy = efficacy;
+         result->cutrhs = cutrhs;
+         result->cutnnz = cutnnz;
+         result->cutrank = cutrank;
+         result->cutislocal = cutislocal;
+         result->success = TRUE;
+      }
+   }
 
    return SCIP_OKAY;
 }

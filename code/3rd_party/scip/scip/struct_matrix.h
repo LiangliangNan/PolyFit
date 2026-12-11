@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -43,6 +43,20 @@
 extern "C" {
 #endif
 
+struct SCIP_MatrixValsExact
+{
+   SCIP_RATIONAL**       lbexact;            /**< exact lower bound per variable */
+   SCIP_RATIONAL**       ubexact;            /**< exact upper bound per variable */
+   SCIP_RATIONAL**       lhsexact;            /**< exact lhs per constraint */
+   SCIP_RATIONAL**       rhsexact;            /**< exact rhs per constraint */
+   SCIP_RATIONAL**       colmatvalexact;     /**< exact coefficients in column major format */
+   SCIP_RATIONAL**       rowmatvalexact;     /**< exact coefficients in column major format */
+   SCIP_RATIONAL**       minacivityexact;    /**< exact min activity per row */
+   SCIP_RATIONAL**       maxacivityexact;    /**< exact max activity per row */
+   int                   buffersize;         /**< necessary because rational buffer arrays need to be freed with a size */
+   int                   buffersizenconss;   /**< necessary because rational buffer arrays need to be freed with a size */
+};
+
 /** constraint matrix data structure in column and row major format */
 struct SCIP_Matrix
 {
@@ -77,6 +91,7 @@ struct SCIP_Matrix
    int*                  minactivityposinf;  /**< min activity positive infinity counter */
    int*                  maxactivityneginf;  /**< max activity negative infinity counter */
    int*                  maxactivityposinf;  /**< max activity positive infinity counter */
+   SCIP_MATRIXVALSEXACT* matrixvalsexact;    /**< exact matrix data, or NULL if matrix is not exact */
 };
 
 #ifdef __cplusplus

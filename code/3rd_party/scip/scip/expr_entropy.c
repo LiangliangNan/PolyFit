@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -38,7 +38,6 @@
 #include "scip/expr_value.h"
 #include "scip/expr.h"
 
-#include <string.h>
 
 /* fundamental expression handler properties */
 #define EXPRHDLR_NAME         "entropy"
@@ -415,7 +414,6 @@ SCIP_DECL_EXPRESTIMATE(estimateEntropy)
    assert(expr != NULL);
    assert(localbounds != NULL);
    assert(globalbounds != NULL);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
    assert(refpoint != NULL);
    assert(coefs != NULL);
    assert(constant != NULL);
@@ -423,6 +421,8 @@ SCIP_DECL_EXPRESTIMATE(estimateEntropy)
    assert(branchcand != NULL);
    assert(*branchcand == TRUE);
    assert(success != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    *success = FALSE;
 
@@ -494,7 +494,8 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesEntropy)
    assert(scip != NULL);
    assert(expr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    lb = bounds[0].inf;
    ub = bounds[0].sup;
@@ -537,7 +538,7 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesEntropy)
 
          coefs[*nreturned][0] = (-ub * log(ub) + lb * log(lb)) / (ub - lb);
          constant[*nreturned] = -ub * log(ub) - coefs[*nreturned][0] * ub;
-         assert(SCIPisEQ(scip, constant[*nreturned], -lb * log(lb) - coefs[*nreturned][0] * lb));
+         assert(SCIPisEQ(scip, constant[*nreturned], -lb * log(lb) - coefs[*nreturned][0] * lb));  /* cppcheck-suppress assertWithSideEffect */
       }
 
       ++(*nreturned);
@@ -639,12 +640,12 @@ SCIP_DECL_EXPRINTEGRALITY(integralityEntropy)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(isintegral != NULL);
+   assert(integrality != NULL);
 
    /* TODO it is possible to check for the special case that the child is integral and its bounds are [0,1]; in
     * this case the entropy expression can only achieve 0 and is thus integral
     */
-   *isintegral = FALSE;
+   *integrality = SCIP_IMPLINTTYPE_NONE;
 
    return SCIP_OKAY;
 }

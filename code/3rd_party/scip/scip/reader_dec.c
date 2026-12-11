@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -91,7 +91,7 @@
 #include "scip/scip_var.h"
 #include "scip/scip_mem.h"
 #include "scip/type_dcmp.h"
-#include <string.h>
+
 
 #define READER_NAME             "decreader"
 #define READER_DESC             "file reader for constraint decompositions"
@@ -237,7 +237,7 @@ SCIP_RETCODE readDecomposition(
          case DEC_SECTION_MASTER:
             /* read constraint name in both cases */
             /* coverity[secure_coding] */
-            nread = sscanf(buffer, "%1024s\n", consname);
+            nread = sscanf(buffer, "%1023s\n", consname);
             if( nread < 1 )
                error = TRUE;
 
@@ -319,7 +319,6 @@ SCIP_RETCODE readDecomposition(
    SCIPfreeBufferArray(scip, &labels);
    SCIPfreeBufferArray(scip, &conss);
 
-/* cppcheck-suppress unusedLabel */
 TERMINATE:
    if( retcode != SCIP_OKAY )
    {
@@ -343,7 +342,8 @@ SCIP_DECL_READERCOPY(readerCopyDec)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderDec(scip) );
@@ -356,8 +356,9 @@ static
 SCIP_DECL_READERREAD(readerReadDec)
 {  /*lint --e{715}*/
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 

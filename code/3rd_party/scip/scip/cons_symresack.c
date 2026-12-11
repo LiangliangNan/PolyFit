@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -80,8 +80,7 @@
 #include "scip/scip_prob.h"
 #include "scip/scip_sol.h"
 #include "scip/scip_var.h"
-#include <ctype.h>
-#include <string.h>
+
 
 /* constraint handler properties */
 #define CONSHDLR_NAME          "symresack"
@@ -112,7 +111,7 @@
 #define NOINIT    0                     /* A dummy entry for non-initialized variables.
                                          * Must have value 0 because of SCIPallocCleanBufferArray. */
 /* A macro for checking if a variable was fixed during a bound change */
-#define ISFIXED(x, bdchgidx)   (SCIPvarGetUbAtIndex(x, bdchgidx, FALSE) - SCIPvarGetLbAtIndex(x, bdchgidx, FALSE) < 0.5)
+#define ISFIXED(scip, x, bdchgidx)   (SCIPgetVarUbAtIndex(scip, x, bdchgidx, FALSE) - SCIPgetVarLbAtIndex(scip, x, bdchgidx, FALSE) < 0.5)
 
 
 
@@ -492,7 +491,8 @@ SCIP_RETCODE consdataCreate(
 
    assert( consdata != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( SCIPallocBlockMemory(scip, consdata) );
 
@@ -826,7 +826,7 @@ SCIP_RETCODE checkFeasible(
    int                   numfixentriesinit,  /**< the number of virtually fixed entries */
    SCIP_Bool*            infeasible,         /**< pointer to store whether infeasibility is detected in these fixings */
    int*                  infeasibleentry     /**< pointer to store at which entry a (0, 1) pattern is found */
-)
+   )
 {
    SCIP_VAR* var1;
    SCIP_VAR* var2;
@@ -1784,6 +1784,69 @@ SCIP_RETCODE SCIPcreateSymbreakCons(
 }
 
 
+/** replace aggregated variables by active variables */
+static
+SCIP_RETCODE replaceAggregatedVarsSymresack(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS*            cons                /**< constraint to be processed */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** vars;
+   int nvars;
+   int i;
+
+   assert( scip != NULL );
+   assert( cons != NULL );
+
+   /* get data of constraint */
+   consdata = SCIPconsGetData(cons);
+   assert( consdata != NULL );
+   assert( consdata->vars != NULL );
+
+   nvars = consdata->nvars;
+   vars = consdata->vars;
+
+   /* loop through all variables */
+   for (i = 0; i < nvars; ++i)
+   {
+      SCIP_VAR* var;
+      SCIP_Bool negated;
+
+      assert( SCIPvarGetStatus(vars[i]) != SCIP_VARSTATUS_MULTAGGR ); /* variables are marked as not to be multi-aggregated */
+
+      SCIP_CALL( SCIPgetBinvarRepresentative(scip, vars[i], &var, &negated) );
+      SCIP_UNUSED( negated );
+      assert( SCIPvarIsActive(var) || SCIPvarGetStatus(var) == SCIP_VARSTATUS_NEGATED || SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED );
+      if ( var != vars[i] )
+      {
+         if ( consdata->perm[i] > i )
+         {
+            SCIP_CALL( SCIPunlockVarCons(scip, vars[i], cons, TRUE, FALSE) );
+         }
+         else
+         {
+            SCIP_CALL( SCIPunlockVarCons(scip, vars[i], cons, FALSE, TRUE) );
+         }
+         SCIP_CALL( SCIPreleaseVar(scip, &vars[i]) );
+
+         vars[i] = var;
+         if ( consdata->perm[i] > i )
+         {
+            SCIP_CALL( SCIPlockVarCons(scip, vars[i], cons, TRUE, FALSE) );
+         }
+         else
+         {
+            SCIP_CALL( SCIPlockVarCons(scip, vars[i], cons, FALSE, TRUE) );
+         }
+         SCIP_CALL( SCIPcaptureVar(scip, var) );
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+
 /*--------------------------------------------------------------------------------------------
  *--------------------------------- SCIP functions -------------------------------------------
  *--------------------------------------------------------------------------------------------*/
@@ -1794,7 +1857,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopySymresack)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrSymresack(scip) );
@@ -1812,7 +1876,8 @@ SCIP_DECL_CONSDELETE(consDeleteSymresack)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( consdata != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( consdataFree(scip, consdata) );
 
@@ -1828,7 +1893,8 @@ SCIP_DECL_CONSFREE(consFreeSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -1850,9 +1916,10 @@ SCIP_DECL_CONSTRANS(consTransSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( sourcecons != NULL );
    assert( targetcons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Transforming constraint.\n");
 
@@ -1962,7 +2029,8 @@ SCIP_DECL_CONSINITLP(consInitlpSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -1993,7 +2061,8 @@ SCIP_DECL_CONSINITSOL(consInitsolSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* determine maximum number of vars in a symresack constraint */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -2032,8 +2101,9 @@ SCIP_DECL_CONSSEPALP(consSepalpSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Separation method for symresack constraints\n");
 
@@ -2106,8 +2176,9 @@ SCIP_DECL_CONSSEPASOL(consSepasolSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Separation method for symresack constraints\n");
 
@@ -2178,8 +2249,9 @@ SCIP_DECL_CONSENFOLP(consEnfolpSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enforcing method for symresack constraints (lp solutions) ...\n");
 
@@ -2256,8 +2328,9 @@ SCIP_DECL_CONSENFOPS(consEnfopsSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enforcing method for symresack constraints (pseudo solutions) ...\n");
 
@@ -2299,8 +2372,9 @@ SCIP_DECL_CONSENFORELAX(consEnforelaxSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enforcing method for symresack constraints (relaxation solutions) ...\n");
 
@@ -2375,8 +2449,9 @@ SCIP_DECL_CONSCHECK(consCheckSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_FEASIBLE;
 
@@ -2412,8 +2487,9 @@ SCIP_DECL_CONSPROP(consPropSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -2460,8 +2536,9 @@ SCIP_DECL_CONSPRESOL(consPresolSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    oldndelconss = *ndelconss;
 
@@ -2528,11 +2605,12 @@ SCIP_DECL_CONSRESPROP(consRespropSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( cons != NULL );
    assert( infervar != NULL );
    assert( bdchgidx != NULL );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Propagation resolution method of symresack constraint handler.\n");
 
@@ -2574,12 +2652,12 @@ SCIP_DECL_CONSRESPROP(consRespropSymresack)
       assert( i != invperm[i] );
 
       /* Up to entry varrow the vectors x and perm[x] are fixed to the same value. */
-      assert( ISFIXED(vars[i], bdchgidx) );
-      assert( ISFIXED(vars[invperm[i]], bdchgidx) );
-      assert( REALABS(SCIPvarGetUbAtIndex(vars[i], bdchgidx, FALSE) -
-         SCIPvarGetUbAtIndex(vars[invperm[i]], bdchgidx, FALSE)) < 0.5 );
-      assert( REALABS(SCIPvarGetLbAtIndex(vars[i], bdchgidx, FALSE) -
-         SCIPvarGetLbAtIndex(vars[invperm[i]], bdchgidx, FALSE)) < 0.5 );
+      assert( ISFIXED(scip, vars[i], bdchgidx) );
+      assert( ISFIXED(scip, vars[invperm[i]], bdchgidx) );
+      assert( REALABS(SCIPgetVarUbAtIndex(scip, vars[i], bdchgidx, FALSE) -
+         SCIPgetVarUbAtIndex(scip, vars[invperm[i]], bdchgidx, FALSE)) < 0.5 );
+      assert( REALABS(SCIPgetVarLbAtIndex(scip, vars[i], bdchgidx, FALSE) -
+         SCIPgetVarLbAtIndex(scip, vars[invperm[i]], bdchgidx, FALSE)) < 0.5 );
 
       /* At iteration i the vars x[i] and x[invperm[i]] are fixed.
        * So only new information is received if i < perm[i] (i.e. there is no j < i with j = invperm[i])
@@ -2620,13 +2698,13 @@ SCIP_DECL_CONSRESPROP(consRespropSymresack)
           * Thus, between entries varrow and infrow of vectorx x and gamma(x) the entries do not have to be fixed.
           * For conflict analysis, only the fixed entries matter.
           */
-         if ( ( i < perm[i] || i == invperm[varrow] ) && ISFIXED(vars[i], bdchgidx) )
+         if ( ( i < perm[i] || i == invperm[varrow] ) && ISFIXED(scip, vars[i], bdchgidx) )
          {
             assert( vars[i] != infervar );
             SCIP_CALL( SCIPaddConflictUb(scip, vars[i], bdchgidx) );
             SCIP_CALL( SCIPaddConflictLb(scip, vars[i], bdchgidx) );
          }
-         if ( ( invperm[i] > i || invperm[i] == varrow ) && ISFIXED(vars[invperm[i]], bdchgidx) )
+         if ( ( invperm[i] > i || invperm[i] == varrow ) && ISFIXED(scip, vars[invperm[i]], bdchgidx) )
          {
             assert( vars[invperm[i]] != infervar );
             SCIP_CALL( SCIPaddConflictUb(scip, vars[invperm[i]], bdchgidx) );
@@ -2643,7 +2721,7 @@ SCIP_DECL_CONSRESPROP(consRespropSymresack)
       {
          /* Changed the lower bound of infervar to 1. That means that this fixing is due to (_, 1) */
          assert( infervar == vars[varrow] );
-         assert( ISFIXED(vars[invperm[varrow]], bdchgidx) );
+         assert( ISFIXED(scip, vars[invperm[varrow]], bdchgidx) );
 
          if ( invperm[varrow] > varrow )
          {
@@ -2655,7 +2733,7 @@ SCIP_DECL_CONSRESPROP(consRespropSymresack)
       {
          /* Changed the lower bound of infervar to 0. That means that this fixing is due to (0, _) */
          assert( infervar == vars[invperm[varrow]] );
-         assert( ISFIXED(vars[varrow], bdchgidx) );
+         assert( ISFIXED(scip, vars[varrow], bdchgidx) );
 
          if ( varrow < perm[varrow] )
          {
@@ -2667,6 +2745,26 @@ SCIP_DECL_CONSRESPROP(consRespropSymresack)
 
    *result = SCIP_SUCCESS;
 
+   return SCIP_OKAY;
+}
+
+
+/** presolving deinitialization method of constraint handler (called after presolving has been finished) */
+static
+SCIP_DECL_CONSEXITPRE(consExitpreSymresack)
+{
+   int c;
+
+   assert( scip != NULL );
+   assert( conshdlr != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
+   for (c = 0; c < nconss; ++c)
+   {
+      /* replace aggregated variables by active variables */
+      SCIP_CALL( replaceAggregatedVarsSymresack(scip, conss[c]) );
+   }
    return SCIP_OKAY;
 }
 
@@ -2694,8 +2792,9 @@ SCIP_DECL_CONSLOCK(consLockSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( cons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Locking method for symresack constraint handler.\n");
 
@@ -2748,10 +2847,11 @@ SCIP_DECL_CONSCOPY(consCopySymresack)
    assert( cons != NULL );
    assert( sourcescip != NULL );
    assert( sourceconshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(sourceconshdlr), CONSHDLR_NAME) == 0 );
    assert( sourcecons != NULL );
    assert( varmap != NULL );
    assert( valid != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(sourceconshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *valid = TRUE;
 
@@ -2823,10 +2923,9 @@ SCIP_DECL_CONSPARSE(consParseSymresack)
    s = str;
 
    /* skip white space */
-   while ( *s != '\0' && isspace((unsigned char)*s) )
-      ++s;
+   SCIP_CALL( SCIPskipSpace((char**)&s) );
 
-   if ( strncmp(s, "symresack(", 10) != 0 )
+   if( strncmp(s, "symresack(", 10) != 0 )
    {
       SCIPerrorMessage("Syntax error - expected \"symresack(\", but got '%s'", s);
       *success = FALSE;
@@ -2840,113 +2939,139 @@ SCIP_DECL_CONSPARSE(consParseSymresack)
 
    do
    {
-      if ( cnt > 1 )
+      if( cnt > 1 )
       {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "expected two arrays, but got more\n");
+         SCIPerrorMessage("expected two arrays, but got more\n");
          *success = FALSE;
-
-         SCIPfreeBufferArray(scip, &perm);
-         SCIPfreeBufferArray(scip, &vars);
+         break;
       }
 
-      /* skip whitespace and ',' */
-      while ( *s != '\0' && ( isspace((unsigned char)*s) ||  *s == ',' ) )
+      /* skip whitespace */
+      SCIP_CALL( SCIPskipSpace((char**)&s) );
+
+      /* skip ',' */
+      if( *s == ',' )
          ++s;
 
-      /* if we could not find starting indicator of array */
-      if ( *s != '[' )
-      {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "expected '[' to start new array\n");
-         *success = FALSE;
+      /* skip whitespace */
+      SCIP_CALL( SCIPskipSpace((char**)&s) );
 
-         SCIPfreeBufferArray(scip, &perm);
-         SCIPfreeBufferArray(scip, &vars);
+      /* if we could not find starting indicator of array */
+      if( *s != '[' )
+      {
+         SCIPerrorMessage("expected '[' to start new array\n");
+         *success = FALSE;
+         break;
       }
       ++s;
 
       /* read array, cnt = 0: variables; cnt = 1: permutation*/
-      if ( cnt == 0 )
+      if( cnt == 0 )
       {
          do
          {
-            /* skip whitespace and ',' */
-            while ( *s != '\0' && ( isspace((unsigned char)*s) ||  *s == ',' ) )
-               ++s;
-
             /* parse variable name */
             SCIP_CALL( SCIPparseVarName(scip, s, &var, &endptr) );
-            if ( var == NULL )
+
+            if( var == NULL )
             {
-               SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "unknown variable name at '%s'\n", str);
-               *success = FALSE;
-               SCIPfreeBufferArray(scip, &vars);
-               return SCIP_OKAY;
+               endptr = strchr(endptr, ']');
+
+               if( endptr == NULL )
+               {
+                  SCIPerrorMessage("closing ']' missing\n");
+                  *success = FALSE;
+               }
+               else
+                  s = endptr;
+
+               break;
             }
+
             s = endptr;
             assert( s != NULL );
+            ++nvars;
 
-            vars[nvars++] = var;
-
-            if ( nvars >= maxnvars )
+            if( nvars > maxnvars )
             {
-               int newsize;
-
-               newsize = SCIPcalcMemGrowSize(scip, nvars + 1);
-               SCIP_CALL( SCIPreallocBufferArray(scip, &vars, newsize) );
-               SCIP_CALL( SCIPreallocBufferArray(scip, &perm, newsize) );
-               maxnvars = newsize;
+               maxnvars = SCIPcalcMemGrowSize(scip, nvars);
+               SCIP_CALL( SCIPreallocBufferArray(scip, &vars, maxnvars) );
+               SCIP_CALL( SCIPreallocBufferArray(scip, &perm, maxnvars) );
+               assert( nvars <= maxnvars );
             }
+
+            vars[nvars-1] = var;
+
+            /* skip white space */
+            SCIP_CALL( SCIPskipSpace((char**)&s) );
+
+            /* skip ',' */
+            if( *s == ',' )
+               ++s;
          }
-         while ( *s != ']' );
+         while( *s != ']' );
       }
       else
       {
          do
          {
-            /* skip whitespace and ',' */
-            while ( *s != '\0' && ( isspace((unsigned char)*s) ||  *s == ',' ) )
-               ++s;
+            /* skip whitespace */
+            SCIP_CALL( SCIPskipSpace((char**)&s) );
 
             /* parse integer value */
-            if ( ! SCIPstrToIntValue(s, &val, &endptr) )
+            if( !SCIPstrToIntValue(s, &val, &endptr) )
             {
-               SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "could not extract int from string '%s'\n", str);
+               SCIPerrorMessage("could not extract int from string '%s'\n", str);
                *success = FALSE;
-               SCIPfreeBufferArray(scip, &perm);
-               SCIPfreeBufferArray(scip, &vars);
-               return SCIP_OKAY;
+               break;
             }
+
             s = endptr;
             assert( s != NULL );
+            ++nfoundpermidx;
 
-            perm[nfoundpermidx++] = val;
-
-            if ( nfoundpermidx > nvars )
+            if( nfoundpermidx > nvars )
             {
-               SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "permutation is longer than vars array\n");
+               SCIPerrorMessage("permutation is longer than vars array\n");
                *success = FALSE;
-               SCIPfreeBufferArray(scip, &perm);
-               SCIPfreeBufferArray(scip, &vars);
-               return SCIP_OKAY;
+               break;
             }
+
+            perm[nfoundpermidx-1] = val;
+
+            /* skip whitespace */
+            SCIP_CALL( SCIPskipSpace((char**)&s) );
+
+            /* skip ',' */
+            if( *s == ',' )
+               ++s;
          }
-         while ( *s != ']' );
+         while( *s != ']' );
+
+         if( nfoundpermidx != nvars )
+         {
+            SCIPerrorMessage("length of permutation is not equal to number of given variables.\n");
+            *success = FALSE;
+            break;
+         }
       }
+
+      if( !*success )
+         break;
+
       ++s;
       ++cnt;
    }
-   while ( *s != ')' );
+   while( *s != ')' );
 
-   if ( nfoundpermidx == nvars )
+   if( *success && cnt < 2 )
    {
-      SCIP_CALL( SCIPcreateConsBasicSymresack(scip, cons, name, perm, vars, nvars, TRUE) );
-   }
-   else
-   {
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL,
-         "Length of permutation is not equal to number of given variables.\n");
+      SCIPerrorMessage("permutation is missing.\n");
       *success = FALSE;
    }
+
+   if( *success )
+      SCIP_CALL( SCIPcreateConsBasicSymresack(scip, cons, name, perm, vars, nvars, TRUE) );
 
    SCIPfreeBufferArray(scip, &perm);
    SCIPfreeBufferArray(scip, &vars);
@@ -2970,8 +3095,9 @@ SCIP_DECL_CONSPRINT(consPrintSymresack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( cons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -3084,6 +3210,7 @@ SCIP_RETCODE SCIPincludeConshdlrSymresack(
    SCIP_CALL( SCIPsetConshdlrPrint(scip, conshdlr, consPrintSymresack) );
    SCIP_CALL( SCIPsetConshdlrProp(scip, conshdlr, consPropSymresack, CONSHDLR_PROPFREQ, CONSHDLR_DELAYPROP, CONSHDLR_PROP_TIMING) );
    SCIP_CALL( SCIPsetConshdlrResprop(scip, conshdlr, consRespropSymresack) );
+   SCIP_CALL( SCIPsetConshdlrExitpre(scip, conshdlr, consExitpreSymresack) );
    SCIP_CALL( SCIPsetConshdlrSepa(scip, conshdlr, consSepalpSymresack, consSepasolSymresack, CONSHDLR_SEPAFREQ, CONSHDLR_SEPAPRIORITY, CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransSymresack) );
    SCIP_CALL( SCIPsetConshdlrInitlp(scip, conshdlr, consInitlpSymresack) );

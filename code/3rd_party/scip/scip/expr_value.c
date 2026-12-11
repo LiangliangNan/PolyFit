@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -121,11 +121,11 @@ SCIP_DECL_EXPRPRINT(printValue)
       SCIP_Real v = SCIPexprGetData(expr)->value;
       if( v < 0.0 && EXPRHDLR_PRECEDENCE <= parentprecedence )
       {
-         SCIPinfoMessage(scip, file, "(%g)", v);
+         SCIPinfoMessage(scip, file, "(%.15g)", v);
       }
       else
       {
-         SCIPinfoMessage(scip, file, "%g", v);
+         SCIPinfoMessage(scip, file, "%.15g", v);
       }
    }
 
@@ -231,12 +231,16 @@ SCIP_DECL_EXPRMONOTONICITY(monotonicityValue)
 static
 SCIP_DECL_EXPRINTEGRALITY(integralityValue)
 {  /*lint --e{715}*/
+   SCIP_EXPRDATA* exprdata;
+
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(isintegral != NULL);
-   assert(SCIPexprGetData(expr) != NULL);
+   assert(integrality != NULL);
 
-   *isintegral = EPSISINT(SCIPexprGetData(expr)->value, 0.0); /*lint !e835 !e666*/
+   exprdata = SCIPexprGetData(expr);
+   assert(exprdata != NULL);
+
+   *integrality = EPSISINT(exprdata->value, 0.0) ? SCIP_IMPLINTTYPE_STRONG : SCIP_IMPLINTTYPE_NONE; /*lint !e835*/
 
    return SCIP_OKAY;
 }

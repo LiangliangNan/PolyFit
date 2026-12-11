@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -56,7 +56,7 @@
 #include "scip/scip_message.h"
 #include "scip/scip_reader.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define READER_NAME             "ccgreader"
 #define READER_DESC             "file writer for column connectivity graph file format"
@@ -184,16 +184,16 @@ SCIP_RETCODE getActiveVariables(
 
    if( transformed )
    {
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, *nvars, constant, &requiredsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, *nvars, constant, &requiredsize) );
 
       if( requiredsize > *nvars )
       {
          SCIP_CALL( SCIPreallocBufferArray(scip, &vars, requiredsize) );
          SCIP_CALL( SCIPreallocBufferArray(scip, &scalars, requiredsize) );
 
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, requiredsize, constant, &requiredsize, TRUE) );
-         assert( requiredsize <= *nvars );
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, scalars, nvars, requiredsize, constant, &requiredsize) );
       }
+      assert( requiredsize == *nvars );
    }
    else
    {
@@ -350,7 +350,8 @@ SCIP_DECL_READERCOPY(readerCopyCcg)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderCcg(scip) );
@@ -443,13 +444,13 @@ SCIP_RETCODE SCIPwriteCcg(
       assert( transformed == SCIPconsIsTransformed(cons) );
 
       if( strcmp(conshdlrname, "linear") == 0 )
-      {  
+      {
          consvars = SCIPgetVarsLinear(scip, cons);
          nconsvars = SCIPgetNVarsLinear(scip, cons);
          assert( consvars != NULL || nconsvars == 0 );
 
-         if( nconsvars > 0 ) 
-         { 
+         if( nconsvars > 0 )
+         {
             SCIP_CALL( handleLinearCons(scip, SCIPgetVarsLinear(scip, cons), SCIPgetValsLinear(scip, cons),
                   SCIPgetNVarsLinear(scip, cons), transformed, &G) );
          }
@@ -460,19 +461,19 @@ SCIP_RETCODE SCIPwriteCcg(
          nconsvars = SCIPgetNVarsSetppc(scip, cons);
          assert( consvars != NULL || nconsvars == 0 );
 
-         if( nconsvars > 0 ) 
+         if( nconsvars > 0 )
          {
             SCIP_CALL( handleLinearCons(scip, consvars, NULL, nconsvars, transformed, &G) );
          }
       }
       else if( strcmp(conshdlrname, "logicor") == 0 )
-      {  
+      {
          consvars = SCIPgetVarsLogicor(scip, cons);
          nconsvars = SCIPgetNVarsLogicor(scip, cons);
          assert( consvars != NULL || nconsvars == 0 );
 
-         if( nconsvars > 0 ) 
-         { 
+         if( nconsvars > 0 )
+         {
             SCIP_CALL( handleLinearCons(scip, SCIPgetVarsLogicor(scip, cons), NULL, SCIPgetNVarsLogicor(scip, cons), transformed, &G) );
          }
       }
@@ -490,8 +491,8 @@ SCIP_RETCODE SCIPwriteCcg(
          for( v = 0; v < nconsvars; ++v )
             consvals[v] = (SCIP_Real)w[v];
 
-         if( nconsvars > 0 ) 
-         { 
+         if( nconsvars > 0 )
+         {
             SCIP_CALL( handleLinearCons(scip, consvars, consvals, nconsvars, transformed, &G) );
          }
          SCIPfreeBufferArray(scip, &consvals);

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -27,6 +27,7 @@
  * @brief  the type definitions for the SCIP parallel interface
  * @author Leona Gottwald
  * @author Stephen J. Maher
+ * @author Marc Pfetsch
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
@@ -35,20 +36,19 @@
 #define __TPI_H__
 
 #include "scip/def.h"
-#include "scip/pub_message.h"
-#include "tpi/def_openmp.h"
+#include "scip/type_retcode.h"
 #include "tpi/type_tpi.h"
 
-/** initializes the given lock */
+/** creates and initializes the given lock */
 SCIP_EXPORT
 SCIP_RETCODE SCIPtpiInitLock(
-   SCIP_LOCK*            lock                /**< the lock */
+   SCIP_LOCK**           lock                /**< the lock */
    );
 
-/** destroys the given lock */
+/** destroys and frees the given lock */
 SCIP_EXPORT
 void SCIPtpiDestroyLock(
-   SCIP_LOCK*            lock                /**< the lock */
+   SCIP_LOCK**           lock                /**< the lock */
    );
 
 /** acquires the given lock */
@@ -66,13 +66,13 @@ SCIP_RETCODE SCIPtpiReleaseLock(
 /** initializes the given condition variable */
 SCIP_EXPORT
 SCIP_RETCODE SCIPtpiInitCondition(
-   SCIP_LOCK*            lock                /**< the lock */
+   SCIP_CONDITION**      condition           /**< condition to be created and initialized */
    );
 
 /** destroys the given condition variable */
 SCIP_EXPORT
 void SCIPtpiDestroyCondition(
-   SCIP_LOCK*            lock                /**< the lock */
+   SCIP_CONDITION**      condition           /**< condition to be destroyed and freed */
    );
 
 /** signals one waiting thread */
@@ -125,7 +125,7 @@ int SCIPtpiGetNewJobID(
 
 /** submit a job for parallel processing; the return value is a globally defined status */
 SCIP_EXPORT
-SCIP_RETCODE SCIPtpiSumbitJob(
+SCIP_RETCODE SCIPtpiSubmitJob(
    SCIP_JOB*             job,                /**< pointer to the job to be submitted */
    SCIP_SUBMITSTATUS*    status              /**< pointer to store the job's submit status */
    );
@@ -153,8 +153,22 @@ SCIP_RETCODE SCIPtpiExit(
    void
    );
 
-#endif
+/** indicate whether a working TPI is available */
+SCIP_EXPORT
+SCIP_Bool SCIPtpiIsAvailable(void);
 
-#include "tpi/tpi_openmp.h"
-#include "tpi/tpi_tnycthrd.h"
-#include "tpi/tpi_none.h"
+/** get name of library that the TPI interfaces to */
+SCIP_EXPORT
+void SCIPtpiGetLibraryName(
+   char*                 name,               /**< buffer to store name */
+   int                   namesize            /**< length of name buffer */
+   );
+
+/** get description of library that the TPI interfaces to */
+SCIP_EXPORT
+void SCIPtpiGetLibraryDesc(
+   char*                 desc,               /**< buffer to store description */
+   int                   descsize            /**< length of description */
+   );
+
+#endif

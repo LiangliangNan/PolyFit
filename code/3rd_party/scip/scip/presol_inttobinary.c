@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -43,7 +43,7 @@
 #include "scip/scip_presol.h"
 #include "scip/scip_prob.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define PRESOL_NAME            "inttobinary"
 #define PRESOL_DESC            "converts integer variables with domain [a,a+1] to binaries"
@@ -61,7 +61,8 @@ SCIP_DECL_PRESOLCOPY(presolCopyInttobinary)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(presol != NULL);
-   assert(strcmp(SCIPpresolGetName(presol), PRESOL_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPpresolGetName(presol), PRESOL_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of presolver */
    SCIP_CALL( SCIPincludePresolInttobinary(scip) );
@@ -107,7 +108,11 @@ SCIP_DECL_PRESOLEXEC(presolExecInttobinary)
       SCIP_Real lb;
       SCIP_Real ub;
 
-      assert(SCIPvarGetType(vars[v]) == SCIP_VARTYPE_INTEGER);
+      assert(SCIPvarGetType(vars[v]) == SCIP_VARTYPE_INTEGER && !SCIPvarIsImpliedIntegral(vars[v]));
+
+      /* if variable cannot be aggregated, we cannot perform the conversion */
+      if( SCIPdoNotAggrVar(scip, vars[v]) )
+         continue;
 
       /* get variable's bounds */
       lb = SCIPvarGetLbGlobal(vars[v]);

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -136,7 +136,7 @@ public:
 
    /** problem writing method of reader; NOTE: if the parameter "genericnames" is TRUE, then
     *  SCIP already set all variable and constraint names to generic names; therefore, this
-    *  method should always use SCIPvarGetName() and SCIPconsGetName(); 
+    *  method should always use SCIPvarGetName() and SCIPconsGetName();
     *
     *  @see SCIP_DECL_READERWRITE(x) in @ref type_reader.h
     */
@@ -159,7 +159,7 @@ public:
  *
  *  The method should be called in one of the following ways:
  *
- *   1. The user is resposible of deleting the object:
+ *   1. The user is responsible of deleting the object:
  *       SCIP_CALL( SCIPcreate(&scip) );
  *       ...
  *       MyReader* myreader = new MyReader(...);

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -47,7 +47,7 @@
 #include "scip/scip_prob.h"
 #include "scip/scip_var.h"
 #include "scip/debug.h"
-#include <string.h>
+
 
 #define PRESOL_NAME            "boundshift"
 #define PRESOL_DESC            "converts variables with domain [a,b] to variables with domain [0,b-a]"
@@ -92,7 +92,8 @@ SCIP_DECL_PRESOLCOPY(presolCopyBoundshift)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(presol != NULL);
-   assert(strcmp(SCIPpresolGetName(presol), PRESOL_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPpresolGetName(presol), PRESOL_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of presolver */
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
@@ -105,7 +106,7 @@ SCIP_DECL_PRESOLCOPY(presolCopyBoundshift)
 /**! [SnippetPresolFreeBoundshift] */
 static
 SCIP_DECL_PRESOLFREE(presolFreeBoundshift)
-{  /*lint --e{715}*/   
+{  /*lint --e{715}*/
    SCIP_PRESOLDATA* presoldata;
 
    /* free presolver data */
@@ -133,8 +134,9 @@ SCIP_DECL_PRESOLEXEC(presolExecBoundshift)
 
    assert(scip != NULL);
    assert(presol != NULL);
-   assert(strcmp(SCIPpresolGetName(presol), PRESOL_NAME) == 0);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPpresolGetName(presol), PRESOL_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -167,7 +169,7 @@ SCIP_DECL_PRESOLEXEC(presolExecBoundshift)
       SCIP_Real lb;
       SCIP_Real ub;
 
-      assert(SCIPvarGetType(var) != SCIP_VARTYPE_BINARY);
+      assert(SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(var));
 
       /* do not shift non-active (fixed or (multi-)aggregated) variables */
       if( !SCIPvarIsActive(var) )
@@ -193,7 +195,7 @@ SCIP_DECL_PRESOLEXEC(presolExecBoundshift)
       assert( SCIPisLE(scip, lb, ub) );
       if( SCIPisEQ(scip, lb, ub) )
          continue;
-      if( presoldata->integer && !SCIPisIntegral(scip, ub - lb) ) 
+      if( presoldata->integer && !SCIPisIntegral(scip, ub - lb) )
          continue;
 
       /* check if bounds are shiftable */
@@ -214,7 +216,7 @@ SCIP_DECL_PRESOLEXEC(presolExecBoundshift)
 
          /* create new variable */
          (void) SCIPsnprintf(newvarname, SCIP_MAXSTRLEN, "%s_shift", SCIPvarGetName(var));
-         SCIP_CALL( SCIPcreateVar(scip, &newvar, newvarname, 0.0, (ub - lb), 0.0, SCIPvarGetType(var),
+         SCIP_CALL( SCIPcreateVarImpl(scip, &newvar, newvarname, 0.0, (ub - lb), 0.0, SCIPvarGetType(var), SCIPvarGetImplType(var),
                SCIPvarIsInitial(var), SCIPvarIsRemovable(var), NULL, NULL, NULL, NULL, NULL) );
          SCIP_CALL( SCIPaddVar(scip, newvar) );
 

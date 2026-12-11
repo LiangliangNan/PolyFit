@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -33,6 +33,7 @@
 #include "scip/expr_xyz.h"
 #include "scip/pub_expr.h"
 
+
 /* fundamental expression handler properties */
 #define EXPRHDLR_NAME         "xyz"
 #define EXPRHDLR_DESC         "expression handler template"
@@ -42,7 +43,9 @@
  * Data structures
  */
 
-/* TODO: fill in the necessary data */
+/* TODO: fill in the necessary data
+ * when this plugin is written in C++, rename SCIP_ExprhdlrData to something unique (C++ One-Definition-Rule)
+ */
 
 /** expression handler data */
 struct SCIP_ExprhdlrData
@@ -148,6 +151,8 @@ static
 SCIP_DECL_EXPRPARSE(parseXyz)
 {  /*lint --e{715}*/
    assert(expr != NULL);
+
+   /* check values for nan and infinity if needed */
 
    SCIPerrorMessage("method of xyz expression handler not implemented yet\n");
    SCIPABORT(); /*lint --e{527}*/
@@ -296,7 +301,7 @@ SCIP_DECL_EXPRINTEGRALITY(integralityXyz)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(isintegral != NULL);
+   assert(integrality != NULL);
 
    SCIPerrorMessage("method of xyz expression handler not implemented yet\n");
    SCIPABORT(); /*lint --e{527}*/

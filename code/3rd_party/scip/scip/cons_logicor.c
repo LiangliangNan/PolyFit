@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -62,7 +62,8 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+#include "scip/symmetry_graph.h"
+#include "symmetry/struct_symmetry.h"
 
 
 #define CONSHDLR_NAME          "logicor"
@@ -98,6 +99,7 @@
 #define DEFAULT_PRESOLUSEHASHING   TRUE /**< should hash table be used for detecting redundant constraints in advance */
 #define DEFAULT_DUALPRESOLVING     TRUE /**< should dual presolving steps be performed? */
 #define DEFAULT_NEGATEDCLIQUE      TRUE /**< should negated clique information be used in presolving */
+#define DEFAULT_COPYTYPEDCONS     FALSE /**< should logicor constraints be copied as logicor instead of linear? */
 #define DEFAULT_IMPLICATIONS       TRUE /**< should we try to shrink the variables and derive global boundchanges by
                                          *   using cliques and implications */
 
@@ -130,6 +132,7 @@ struct SCIP_ConshdlrData
                                               *   by using clique and implications */
    SCIP_Bool             usestrengthening;   /**< should pairwise constraint comparison try to strengthen constraints by
                                               *   removing superflous non-zeros? */
+   SCIP_Bool             copytypedcons;      /**< should logicor constraints be copied as logicor instead of linear? */
    int                   nlastcliquesneg;    /**< number of cliques after last negated clique presolving round */
    int                   nlastimplsneg;      /**< number of implications after last negated clique presolving round */
    int                   nlastcliquesshorten;/**< number of cliques after last shortening of constraints */
@@ -436,7 +439,7 @@ SCIP_RETCODE switchWatchedvars(
    {
       assert(consdata->filterpos2 != -1);
       SCIP_CALL( SCIPdropVarEvent(scip, consdata->vars[consdata->watchedvar2],
-            SCIP_EVENTTYPE_UBTIGHTENED | SCIP_EVENTTYPE_LBRELAXED, eventhdlr, (SCIP_EVENTDATA*)cons, 
+            SCIP_EVENTTYPE_UBTIGHTENED | SCIP_EVENTTYPE_LBRELAXED, eventhdlr, (SCIP_EVENTDATA*)cons,
             consdata->filterpos2) );
    }
 
@@ -610,6 +613,8 @@ SCIP_RETCODE delCoefPos(
  *  uplocks has a better objective value than this single variable
  *  - here we fix the variable to 0.0 (if the objective contribution is non-negative)
  *
+ *  Moreover, if there exists a variable that is only locked by a constraint with two variables, one can aggregate variables.
+ *
  * Note: the following dual reduction for logic or constraints is already performed by the presolver "dualfix"
  *       - if a variable in a set covering constraint is only locked by that constraint and has negative or zero
  *         objective coefficient than it can be fixed to one
@@ -622,6 +627,7 @@ SCIP_RETCODE dualPresolving(
    int*                  nfixedvars,         /**< pointer to count number of fixings */
    int*                  ndelconss,          /**< pointer to count number of deleted constraints  */
    int*                  nchgcoefs,          /**< pointer to count number of changed/deleted coefficients */
+   int*                  naggrvars,          /**< pointer to count number of variables aggregated */
    SCIP_RESULT*          result              /**< pointer to store the result SCIP_SUCCESS, if presolving was performed */
    )
 {
@@ -639,6 +645,7 @@ SCIP_RETCODE dualPresolving(
    int nfixables;
    int nvars;
    int idx;
+   int indepidx = -1;
    int idxnouplocks;
    int v;
 
@@ -652,7 +659,7 @@ SCIP_RETCODE dualPresolving(
 
    /* constraints for which the check flag is set to FALSE, did not contribute to the lock numbers; therefore, we cannot
     * use the locks to decide for a dual reduction using this constraint; for example after a restart the cuts which are
-    * added to the problems have the check flag set to FALSE 
+    * added to the problems have the check flag set to FALSE
     */
    if( !SCIPconsIsChecked(cons) )
       return SCIP_OKAY;
@@ -699,6 +706,12 @@ SCIP_RETCODE dualPresolving(
 #endif
             idx = v;
          }
+
+         if( idxnouplocks == consdata->nvars - 1 )
+            idxnouplocks = v;
+
+         if( indepidx == consdata->nvars - 1 )
+            indepidx = v;
 
          SCIP_CALL( delCoefPos(scip, cons, eventhdlr, v) );
          ++(*nchgcoefs);
@@ -755,9 +768,38 @@ SCIP_RETCODE dualPresolving(
          idx = v;
          bestobjval = objval;
       }
+
+      if ( objval >= 0.0 )
+         indepidx = v;
    }
 
    nvars = consdata->nvars;
+
+   /* In the special case of two variables, where one variable is independent and is minimized, we can aggregate variables:
+    *  We have var1 + var2 >= 1 and var1 is independent with positive objective. Then var1 + var2 == 1 holds. */
+   if( nvars == 2 && indepidx >= 0 )
+   {
+      SCIP_Bool redundant;
+      SCIP_Bool aggregated;
+      int idx2;
+
+      idx2 = 1 - indepidx;
+      assert(0 <= idx2 && idx2 < 2);
+
+      SCIP_CALL( SCIPaggregateVars(scip, vars[indepidx], vars[idx2], 1.0, 1.0, 1.0, &infeasible, &redundant, &aggregated) );
+      assert(!infeasible);
+      assert(redundant);
+      assert(aggregated);
+      ++(*naggrvars);
+
+      /* remove constraint since it is now redundant */
+      SCIP_CALL( SCIPdelCons(scip, cons) );
+      ++(*ndelconss);
+
+      *result = SCIP_SUCCESS;
+
+      return SCIP_OKAY;
+   }
 
    /* check if we have a single variable dominated by another */
    if( nfixables == 1 && idxnouplocks >= 0 )
@@ -867,7 +909,7 @@ SCIP_RETCODE dualPresolving(
 }
 
 /** deletes all zero-fixed variables, checks for variables fixed to one, replace all variables which are not active or
- *  not a negation of an active variable by there active or negation of an active counterpart
+ *  not a negation of an active variable by their active or negation of an active counterpart
  */
 static
 SCIP_RETCODE applyFixings(
@@ -940,7 +982,7 @@ SCIP_RETCODE applyFixings(
    /* get active or negation of active variables */
    SCIP_CALL( SCIPgetBinvarRepresentatives(scip, nvars, consdata->vars, vars, negarray) );
 
-   /* renew all variables, important that we do a backwards loop because deletion only affect rear items */
+   /* renew all variables, important that we do a backwards loop because deletion only affects rear items */
    for( v = nvars - 1; v >= 0; --v )
    {
       var = vars[v];
@@ -954,6 +996,7 @@ SCIP_RETCODE applyFixings(
          SCIP_Bool easycase;
          int nconsvars;
          int requiredsize;
+         int size = 1;
          int v2;
 
          nconsvars = 1;
@@ -963,16 +1006,18 @@ SCIP_RETCODE applyFixings(
          consvals[0] = 1.0;
 
          /* get active variables for new constraint */
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, consvars, consvals, &nconsvars, nconsvars, &constant, &requiredsize, TRUE) );
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, consvars, consvals, &nconsvars, size, &constant, &requiredsize) );
          /* if space was not enough we need to resize the buffers */
-         if( requiredsize > nconsvars )
+         if( requiredsize > size )
          {
             SCIP_CALL( SCIPreallocBufferArray(scip, &consvars, requiredsize) );
             SCIP_CALL( SCIPreallocBufferArray(scip, &consvals, requiredsize) );
+            size = requiredsize;
 
-            SCIP_CALL( SCIPgetProbvarLinearSum(scip, consvars, consvals, &nconsvars, requiredsize, &constant, &requiredsize, TRUE) );
-            assert(requiredsize <= nconsvars);
+            SCIP_CALL( SCIPgetProbvarLinearSum(scip, consvars, consvals, &nconsvars, size, &constant, &requiredsize) );
+            assert(requiredsize <= size);
          }
+         assert(requiredsize == nconsvars);
 
          easycase = FALSE;
 
@@ -1009,17 +1054,16 @@ SCIP_RETCODE applyFixings(
                ++(*nchgcoefs);
             }
          }
-         /* we need to degrade this logicor constraint to a linear constraint*/
+         /* we need to degrade this logicor constraint to a linear constraint */
          else if( (ndelconss != NULL && naddconss != NULL) || SCIPconsIsAdded(cons) )
          {
             char name[SCIP_MAXSTRLEN];
             SCIP_CONS* newcons;
             SCIP_Real lhs;
             SCIP_Real rhs;
-            int size;
             int k;
 
-            /* it might happen that there are more than one multi-aggregated variable, so we need to get the whole probvar sum over all variables */
+            /* it might happen that there is more than one multi-aggregated variable, so we need to get the whole probvar sum over all variables */
 
             size = MAX(nconsvars, 1) + nvars - 1;
 
@@ -1039,17 +1083,19 @@ SCIP_RETCODE applyFixings(
             constant = 0.0;
 
             /* get active variables for new constraint */
-            SCIP_CALL( SCIPgetProbvarLinearSum(scip, consvars, consvals, &nconsvars, size, &constant, &requiredsize, TRUE) );
+            SCIP_CALL( SCIPgetProbvarLinearSum(scip, consvars, consvals, &nconsvars, size, &constant, &requiredsize) );
 
-            /* if space was not enough(we found another multi-aggregation), we need to resize the buffers */
-            if( requiredsize > nconsvars )
+            /* if space was not enough (we found another multi-aggregation), we need to resize the buffers */
+            if( requiredsize > size )
             {
                SCIP_CALL( SCIPreallocBufferArray(scip, &consvars, requiredsize) );
                SCIP_CALL( SCIPreallocBufferArray(scip, &consvals, requiredsize) );
+               size = requiredsize;
 
-               SCIP_CALL( SCIPgetProbvarLinearSum(scip, consvars, consvals, &nconsvars, requiredsize, &constant, &requiredsize, TRUE) );
-               assert(requiredsize <= nconsvars);
+               SCIP_CALL( SCIPgetProbvarLinearSum(scip, consvars, consvals, &nconsvars, size, &constant, &requiredsize) );
+               assert(requiredsize <= size);
             }
+            assert(requiredsize == nconsvars);
 
             lhs = 1.0 - constant;
             rhs = SCIPinfinity(scip);
@@ -1061,12 +1107,14 @@ SCIP_RETCODE applyFixings(
                   SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons), SCIPconsIsChecked(cons),
                   SCIPconsIsPropagated(cons),  SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
                   SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
-            SCIP_CALL( SCIPaddCons(scip, newcons) );
 
-            SCIPdebugMsg(scip, "added linear constraint: ");
+            /* add the downgraded constraint to the problem */
+            SCIPdebugMsg(scip, "adding linear constraint: ");
             SCIPdebugPrintCons(scip, newcons, NULL);
+            SCIP_CALL( SCIPaddCons(scip, newcons) );
             SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
 
+            /* free constraint arrays */
             SCIPfreeBufferArray(scip, &consvals);
             SCIPfreeBufferArray(scip, &consvars);
 
@@ -1081,7 +1129,7 @@ SCIP_RETCODE applyFixings(
 
             goto TERMINATE;
          }
-         /* we need to degrade this logicor constraint to a linear constraint*/
+         /* we need to degrade this logicor constraint to a linear constraint */
          else
          {
             if( var != consdata->vars[v] )
@@ -1127,7 +1175,7 @@ SCIP_RETCODE applyFixings(
    }
 
    SCIPdebugMsg(scip, "after fixings: ");
-   SCIPdebug( SCIP_CALL(consdataPrint(scip, consdata, NULL, TRUE)) );
+   SCIPdebug( SCIP_CALL( consdataPrint(scip, consdata, NULL, TRUE) ) );
 
  TERMINATE:
    /* free temporary memory */
@@ -1277,11 +1325,12 @@ SCIP_RETCODE mergeMultiples(
       pos = SCIPvarGetProbindex(var);
 
       /* check variable type, either pure binary or an integer/implicit integer variable with 0/1 bounds */
-      assert((pos < nbinvars && SCIPvarGetType(var) == SCIP_VARTYPE_BINARY)
-	 || (SCIPvarIsBinary(var) &&
-            ((pos >= nbinvars && pos < nbinvars + nintvars && SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER) ||
+      assert((pos < nbinvars && SCIPvarGetType(var) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(var))
+         || (SCIPvarIsBinary(var) &&
+            ((pos >= nbinvars && pos < nbinvars + nintvars && SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER
+            && !SCIPvarIsImpliedIntegral(var)) ||
                (pos >= nbinvars + nintvars && pos < nbinvars + nintvars + nimplvars &&
-                  SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT))));
+                  SCIPvarIsImpliedIntegral(var)))));
 
       /* var is not active yet */
       (*entries)[pos] = 0;
@@ -1312,7 +1361,7 @@ SCIP_RETCODE mergeMultiples(
          else
          {
             SCIP_CALL( delCoefPos(scip, cons, eventhdlr, v) );
-	    ++(*nchgcoefs);
+            ++(*nchgcoefs);
          }
       }
       /* if var occurs second time in constraint, first time it was negated */
@@ -1329,7 +1378,7 @@ SCIP_RETCODE mergeMultiples(
          else
          {
             SCIP_CALL( delCoefPos(scip, cons, eventhdlr, v) );
-	    ++(*nchgcoefs);
+            ++(*nchgcoefs);
          }
       }
    }
@@ -1365,11 +1414,12 @@ SCIP_RETCODE processWatchedVars(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(reduceddom != NULL);
    assert(addcut != NULL);
    assert(mustcheck != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -1717,10 +1767,11 @@ SCIP_RETCODE separateCons(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(separated != NULL);
    assert(reduceddom != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *cutoff = FALSE;
    SCIPdebugMsg(scip, "separating constraint <%s>\n", SCIPconsGetName(cons));
@@ -1795,11 +1846,12 @@ SCIP_RETCODE enforcePseudo(
    assert(!SCIPhasCurrentNodeLP(scip));
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(infeasible != NULL);
    assert(reduceddom != NULL);
    assert(solvelp != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* update and check the watched variables, if they were changed since last processing */
    if( SCIPconsIsPropagationEnabled(cons) )
@@ -1844,60 +1896,60 @@ void consdataSort(
    if( !consdata->sorted )
    {
       if( consdata->nvars <= 1 )
-	 consdata->sorted = TRUE;
+         consdata->sorted = TRUE;
       else
       {
-	 SCIP_VAR* var1 = NULL;
-	 SCIP_VAR* var2 = NULL;
+         SCIP_VAR* var1 = NULL;
+         SCIP_VAR* var2 = NULL;
 
-	 /* remember watch variables */
-	 if( consdata->watchedvar1 != -1 )
-	 {
-	    var1 = consdata->vars[consdata->watchedvar1];
-	    assert(var1 != NULL);
-	    consdata->watchedvar1 = -1;
-	    if( consdata->watchedvar2 != -1 )
-	    {
-	       var2 = consdata->vars[consdata->watchedvar2];
-	       assert(var2 != NULL);
-	       consdata->watchedvar2 = -1;
-	    }
-	 }
-	 assert(consdata->watchedvar1 == -1);
-	 assert(consdata->watchedvar2 == -1);
-	 assert(var1 != NULL || var2 == NULL);
+         /* remember watch variables */
+         if( consdata->watchedvar1 != -1 )
+         {
+            var1 = consdata->vars[consdata->watchedvar1];
+            assert(var1 != NULL);
+            consdata->watchedvar1 = -1;
+            if( consdata->watchedvar2 != -1 )
+            {
+               var2 = consdata->vars[consdata->watchedvar2];
+               assert(var2 != NULL);
+               consdata->watchedvar2 = -1;
+            }
+         }
+         assert(consdata->watchedvar1 == -1);
+         assert(consdata->watchedvar2 == -1);
+         assert(var1 != NULL || var2 == NULL);
 
-	 /* sort variables after index */
-	 SCIPsortPtr((void**)consdata->vars, SCIPvarComp, consdata->nvars);
-	 consdata->sorted = TRUE;
+         /* sort variables after index */
+         SCIPsortPtr((void**)consdata->vars, SCIPvarComp, consdata->nvars);
+         consdata->sorted = TRUE;
 
-	 /* correct watched variables */
-	 if( var1 != NULL )
-	 {
-	    int pos;
+         /* correct watched variables */
+         if( var1 != NULL )
+         {
+            int pos;
 #ifndef NDEBUG
-	    SCIP_Bool found;
+            SCIP_Bool found;
 
-	    found = SCIPsortedvecFindPtr((void**)consdata->vars, SCIPvarComp, (void*)var1, consdata->nvars, &pos);
-	    assert(found);
+            found = SCIPsortedvecFindPtr((void**)consdata->vars, SCIPvarComp, (void*)var1, consdata->nvars, &pos);
+            assert(found);
 #else
-	    (void) SCIPsortedvecFindPtr((void**)consdata->vars, SCIPvarComp, (void*)var1, consdata->nvars, &pos);
+            (void) SCIPsortedvecFindPtr((void**)consdata->vars, SCIPvarComp, (void*)var1, consdata->nvars, &pos);
 #endif
-	    assert(pos >= 0 && pos < consdata->nvars);
-	    consdata->watchedvar1 = pos;
+            assert(pos >= 0 && pos < consdata->nvars);
+            consdata->watchedvar1 = pos;
 
-	    if( var2 != NULL )
-	    {
+            if( var2 != NULL )
+            {
 #ifndef NDEBUG
-	       found = SCIPsortedvecFindPtr((void**)consdata->vars, SCIPvarComp, (void*)var2, consdata->nvars, &pos);
-	       assert(found);
+               found = SCIPsortedvecFindPtr((void**)consdata->vars, SCIPvarComp, (void*)var2, consdata->nvars, &pos);
+               assert(found);
 #else
-	       (void) SCIPsortedvecFindPtr((void**)consdata->vars, SCIPvarComp, (void*)var2, consdata->nvars, &pos);
+               (void) SCIPsortedvecFindPtr((void**)consdata->vars, SCIPvarComp, (void*)var2, consdata->nvars, &pos);
 #endif
-	       assert(pos >= 0 && pos < consdata->nvars);
-	       consdata->watchedvar2 = pos;
-	    }
-	 }
+               assert(pos >= 0 && pos < consdata->nvars);
+               consdata->watchedvar2 = pos;
+            }
+         }
       }
    }
 
@@ -2070,7 +2122,7 @@ SCIP_RETCODE detectRedundantConstraints(
       }
       else
       {
-         /* no such constraint in current hash table: insert cons0 into hash table */  
+         /* no such constraint in current hash table: insert cons0 into hash table */
          SCIP_CALL( SCIPhashtableInsert(hashtable, (void*) cons0) );
       }
    }
@@ -2568,7 +2620,6 @@ SCIP_RETCODE removeRedundantNonZeros(
    assert(0 < nentries);
 
    /* temporary exchange the variable for calculating a valid signature */
-   oldvar = vars[artpos];
    vars[artpos] = artvar;
    signature = calcSignature(vars, nvars);
 
@@ -3049,7 +3100,7 @@ SCIP_RETCODE removeRedundantConssAndNonzeros(
     *        representation
     */
 
-   /* get number of all possible(incl. implcit) binary variables and their negation */
+   /* get number of all possible(incl. implicit) binary variables and their negation */
    nbinvars = SCIPgetNVars(scip) - SCIPgetNContVars(scip);
    occurlistsize = 2 * nbinvars;
 
@@ -3234,7 +3285,6 @@ SCIP_RETCODE shortenConss(
    for( c = nconss - 1; c >= 0; --c )
    {
       SCIP_Bool redundant = FALSE;
-      SCIP_Bool glbinfeas = FALSE;
       SCIP_CONS* cons = conss[c];
       SCIP_CONSDATA* consdata;
 
@@ -3294,9 +3344,9 @@ SCIP_RETCODE shortenConss(
 
       /* use implications and cliques to derive global fixings and to shrink the number of variables in this constraints */
       SCIP_CALL( SCIPshrinkDisjunctiveVarSet(scip, probvars, bounds, boundtypes, redundants, consdata->nvars, &nredvars,
-            nfixedvars, &redundant, &glbinfeas, TRUE) );
+            nfixedvars, &redundant, cutoff, TRUE) );
 
-      if( glbinfeas )
+      if( *cutoff )
       {
          /* reset redundants array to FALSE */
          BMSclearMemoryArray(redundants, nbinprobvars);
@@ -3587,14 +3637,15 @@ SCIP_RETCODE removeConstraintsDueToNegCliques(
                break;
             }
 
-            if( SCIPvarsHaveCommonClique(var1, neg1, var2, neg2, TRUE) && conshdlrsetppc != NULL )
+            if( conshdlrsetppc != NULL && SCIPconsGetNUpgradeLocks(cons) == 0
+               && SCIPvarsHaveCommonClique(var1, neg1, var2, neg2, TRUE) )
             {
                SCIP_CONS* newcons;
                SCIP_VAR* vars[2];
 
                /* this negated clique information could be created out of this logicor constraint even if there are more
                 * than two variables left (, for example by probing), we need to keep this information by creating a
-                * setppc constraint instead 
+                * setppc constraint instead
                 */
 
                /* get correct variables */
@@ -3608,16 +3659,14 @@ SCIP_RETCODE removeConstraintsDueToNegCliques(
                else
                   vars[1] = var2;
 
-               SCIP_CALL( SCIPcreateConsSetpack(scip, &newcons, SCIPconsGetName(cons), 2, vars, 
-                     SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons), 
+               SCIP_CALL( SCIPcreateConsSetpack(scip, &newcons, SCIPconsGetName(cons), 2, vars,
+                     SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
                      SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons),
-                     SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons), 
+                     SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
                      SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
 
-               SCIP_CALL( SCIPaddCons(scip, newcons) );
                SCIPdebugPrintCons(scip, newcons, NULL);
-
-               SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
+               SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &newcons) );
 
                SCIPdebugMsg(scip, "logicor constraint <%s> is redundant due to negated clique information and will be replaced by a setppc constraint \n",
                   SCIPconsGetName(cons));
@@ -3740,7 +3789,7 @@ SCIP_RETCODE fixDeleteOrUpgradeCons(
       }
 
       /* still we have two variables left, we will upgrade this constraint */
-      if( consdata->nvars == 2 && conshdlrsetppc != NULL )
+      if( conshdlrsetppc != NULL && SCIPconsGetNUpgradeLocks(cons) == 0 && consdata->nvars == 2 )
       {
          SCIP_CONS* newcons;
          SCIP_VAR* vars[2];
@@ -3755,10 +3804,8 @@ SCIP_RETCODE fixDeleteOrUpgradeCons(
                SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
                SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
 
-         SCIP_CALL( SCIPaddCons(scip, newcons) );
          SCIPdebugPrintCons(scip, newcons, NULL);
-
-         SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
+         SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &newcons) );
 
          SCIPdebugMsg(scip, "logicor constraint <%s> was upgraded to a set-packing constraint\n", SCIPconsGetName(cons));
 
@@ -3808,7 +3855,7 @@ SCIP_RETCODE fixDeleteOrUpgradeCons(
          SCIP_CONS* conslinear;
          char consname[SCIP_MAXSTRLEN];
 
-         SCIPdebugMsg(scip, " -> variable is multi-aggregated, upgrade to linear constraint <%s> == 1 \n",
+         SCIPdebugMsg(scip, " -> variable is multi-aggregated, convert to linear constraint <%s> == 1 \n",
             SCIPvarGetName(consdata->vars[0]));
 
          coef = 1.0;
@@ -3819,7 +3866,7 @@ SCIP_RETCODE fixDeleteOrUpgradeCons(
                SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
                SCIPconsIsStickingAtNode(cons)) );
 
-         /* add constraint */
+         /* add the downgraded constraint to the problem */
          SCIP_CALL( SCIPaddCons(scip, conslinear) );
          SCIP_CALL( SCIPreleaseCons(scip, &conslinear) );
          SCIP_CALL( SCIPdelCons(scip, cons) );
@@ -3847,28 +3894,28 @@ SCIP_RETCODE createNormalizedLogicor(
    SCIP_VAR**            vars,               /**< array with variables of constraint entries */
    SCIP_Real*            vals,               /**< array with coefficients (+1.0 or -1.0) */
    int                   mult,               /**< multiplier on the coefficients(+1 or -1) */
-   SCIP_Bool             initial,            /**< should the LP relaxation of constraint be in the initial LP? 
+   SCIP_Bool             initial,            /**< should the LP relaxation of constraint be in the initial LP?
                                               *   Usually set to TRUE. Set to FALSE for 'lazy constraints'. */
-   SCIP_Bool             separate,           /**< should the constraint be separated during LP processing? 
+   SCIP_Bool             separate,           /**< should the constraint be separated during LP processing?
                                               *   Usually set to TRUE. */
-   SCIP_Bool             enforce,            /**< should the constraint be enforced during node processing? 
+   SCIP_Bool             enforce,            /**< should the constraint be enforced during node processing?
                                               *   TRUE for model constraints, FALSE for additional, redundant constraints. */
-   SCIP_Bool             check,              /**< should the constraint be checked for feasibility? 
+   SCIP_Bool             check,              /**< should the constraint be checked for feasibility?
                                               *   TRUE for model constraints, FALSE for additional, redundant constraints. */
-   SCIP_Bool             propagate,          /**< should the constraint be propagated during node processing? 
+   SCIP_Bool             propagate,          /**< should the constraint be propagated during node processing?
                                               *   Usually set to TRUE. */
-   SCIP_Bool             local,              /**< is constraint only valid locally? 
+   SCIP_Bool             local,              /**< is constraint only valid locally?
                                               *   Usually set to FALSE. Has to be set to TRUE, e.g., for branching constraints. */
-   SCIP_Bool             modifiable,         /**< is constraint modifiable (subject to column generation)? 
+   SCIP_Bool             modifiable,         /**< is constraint modifiable (subject to column generation)?
                                               *   Usually set to FALSE. In column generation applications, set to TRUE if pricing
                                               *   adds coefficients to this constraint. */
-   SCIP_Bool             dynamic,            /**< is constraint subject to aging? 
-                                              *   Usually set to FALSE. Set to TRUE for own cuts which 
+   SCIP_Bool             dynamic,            /**< is constraint subject to aging?
+                                              *   Usually set to FALSE. Set to TRUE for own cuts which
                                               *   are separated as constraints. */
-   SCIP_Bool             removable,          /**< should the relaxation be removed from the LP due to aging or cleanup? 
+   SCIP_Bool             removable,          /**< should the relaxation be removed from the LP due to aging or cleanup?
                                               *   Usually set to FALSE. Set to TRUE for 'lazy constraints' and 'user cuts'. */
    SCIP_Bool             stickingatnode      /**< should the constraint always be kept at the node where it was added, even
-                                              *   if it may be moved to a more global node? 
+                                              *   if it may be moved to a more global node?
                                               *   Usually set to FALSE. Set to TRUE to for constraints that represent node data. */
    )
 {
@@ -3962,9 +4009,10 @@ SCIP_RETCODE enforceConstraint(
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enforcing %d logic or constraints for %s solution\n", nconss, sol == NULL ? "LP" : "relaxation");
 
@@ -4000,6 +4048,57 @@ SCIP_RETCODE enforceConstraint(
    return SCIP_OKAY;
 }
 
+/** adds symmetry information of constraint to a symmetry detection graph */
+static
+SCIP_RETCODE addSymmetryInformation(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries that need to be added */
+   SCIP_CONS*            cons,               /**< constraint */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether symmetry information could be added */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** logicorvars;
+   SCIP_VAR** vars;
+   SCIP_Real* vals;
+   SCIP_Real constant = 0.0;
+   int nlocvars;
+   int nvars;
+   int i;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+   assert(graph != NULL);
+   assert(success != NULL);
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+
+   /* get active variables of the constraint */
+   nvars = SCIPgetNVars(scip);
+   nlocvars = SCIPgetNVarsLogicor(scip, cons);
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &vars, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &vals, nvars) );
+
+   logicorvars = SCIPgetVarsLogicor(scip, cons);
+   for( i = 0; i < consdata->nvars; ++i )
+   {
+      vars[i] = logicorvars[i];
+      vals[i] = 1.0;
+   }
+
+   SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+
+   SCIP_CALL( SCIPextendPermsymDetectionGraphLinear(scip, graph, vars, vals, nlocvars,
+         cons, 1.0 - constant, SCIPinfinity(scip), success) );
+
+   SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
+
+   return SCIP_OKAY;
+}
 
 /*
  * Callback methods of constraint handler
@@ -4011,7 +4110,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyLogicor)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrLogicor(scip) );
@@ -4028,8 +4128,9 @@ SCIP_DECL_CONSFREE(consFreeLogicor)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -4076,6 +4177,7 @@ SCIP_DECL_CONSINITPRE(consInitpreLogicor)
 
    return SCIP_OKAY;
 }
+
 /** presolving deinitialization method of constraint handler (called after presolving has been finished) */
 static
 SCIP_DECL_CONSEXITPRE(consExitpreLogicor)
@@ -4136,7 +4238,6 @@ SCIP_DECL_CONSEXITPRE(consExitpreLogicor)
 static
 SCIP_DECL_CONSINITSOL(consInitsolLogicor)
 {  /*lint --e{715}*/
-
    /* add nlrow representation to NLP, if NLP had been constructed */
    if( SCIPisNLPConstructed(scip) )
    {
@@ -4183,9 +4284,10 @@ static
 SCIP_DECL_CONSDELETE(consDeleteLogicor)
 {  /*lint --e{715}*/
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(consdata != NULL);
    assert(*consdata != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    if( SCIPgetStage(scip) == SCIP_STAGE_PRESOLVING || SCIPgetStage(scip) == SCIP_STAGE_INITPRESOLVE )
    {
@@ -4209,7 +4311,7 @@ SCIP_DECL_CONSDELETE(consDeleteLogicor)
 }
 
 
-/** transforms constraint data into data belonging to the transformed problem */ 
+/** transforms constraint data into data belonging to the transformed problem */
 static
 SCIP_DECL_CONSTRANS(consTransLogicor)
 {  /*lint --e{715}*/
@@ -4219,10 +4321,11 @@ SCIP_DECL_CONSTRANS(consTransLogicor)
    /*debugMsg(scip, "Trans method of logic or constraints\n");*/
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(SCIPgetStage(scip) == SCIP_STAGE_TRANSFORMING);
    assert(sourcecons != NULL);
    assert(targetcons != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    sourcedata = SCIPconsGetData(sourcecons);
    assert(sourcedata != NULL);
@@ -4235,7 +4338,7 @@ SCIP_DECL_CONSTRANS(consTransLogicor)
    SCIP_CALL( SCIPcreateCons(scip, targetcons, SCIPconsGetName(sourcecons), conshdlr, targetdata,
          SCIPconsIsInitial(sourcecons), SCIPconsIsSeparated(sourcecons), SCIPconsIsEnforced(sourcecons),
          SCIPconsIsChecked(sourcecons), SCIPconsIsPropagated(sourcecons),
-         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons), 
+         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons),
          SCIPconsIsDynamic(sourcecons), SCIPconsIsRemovable(sourcecons), SCIPconsIsStickingAtNode(sourcecons)) );
 
    return SCIP_OKAY;
@@ -4271,9 +4374,10 @@ SCIP_DECL_CONSSEPALP(consSepalpLogicor)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "separating %d/%d logic or constraints\n", nusefulconss, nconss);
 
@@ -4318,9 +4422,10 @@ SCIP_DECL_CONSSEPASOL(consSepasolLogicor)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "separating %d/%d logic or constraints\n", nusefulconss, nconss);
 
@@ -4386,9 +4491,10 @@ SCIP_DECL_CONSENFOPS(consEnfopsLogicor)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "pseudo enforcing %d logic or constraints\n", nconss);
 
@@ -4430,9 +4536,10 @@ SCIP_DECL_CONSCHECK(consCheckLogicor)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_FEASIBLE;
 
@@ -4487,9 +4594,10 @@ SCIP_DECL_CONSPROP(consPropLogicor)
 #endif
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -4536,9 +4644,10 @@ SCIP_DECL_CONSPRESOL(consPresolLogicor)
    int oldnchgcoefs;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTFIND;
 
@@ -4625,7 +4734,7 @@ SCIP_DECL_CONSPRESOL(consPresolLogicor)
       /* perform dual reductions */
       if( conshdlrdata->dualpresolving && SCIPallowStrongDualReds(scip) )
       {
-         SCIP_CALL( dualPresolving(scip, cons, conshdlrdata->eventhdlr, nfixedvars, ndelconss, nchgcoefs, result) );
+         SCIP_CALL( dualPresolving(scip, cons, conshdlrdata->eventhdlr, nfixedvars, ndelconss, nchgcoefs, naggrvars, result) );
 
          /* if dual reduction deleted the constraint we take the next */
          if( !SCIPconsIsActive(cons) )
@@ -4740,17 +4849,18 @@ SCIP_DECL_CONSRESPROP(consRespropLogicor)
    int v;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(cons != NULL);
    assert(infervar != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
 
    SCIPdebugMsg(scip, "conflict resolving method of logic or constraint handler\n");
 
-   /* the only deductions are variables infered to 1.0 on logic or constraints where all other variables
+   /* the only deductions are variables inferred to 1.0 on logic or constraints where all other variables
     * are assigned to zero
     */
    assert(SCIPgetVarLbAtIndex(scip, infervar, bdchgidx, TRUE) > 0.5); /* the inference variable must be assigned to one */
@@ -4810,9 +4920,10 @@ SCIP_DECL_CONSACTIVE(consActiveLogicor)
    SCIP_CONSDATA* consdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(cons != NULL);
    assert(SCIPconsIsTransformed(cons));
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -4821,7 +4932,7 @@ SCIP_DECL_CONSACTIVE(consActiveLogicor)
    assert(consdata->watchedvar1 == -1 || consdata->watchedvar1 != consdata->watchedvar2);
 
    SCIPdebugMsg(scip, "activating information for logic or constraint <%s>\n", SCIPconsGetName(cons));
-   SCIPdebug( SCIP_CALL(consdataPrint(scip, consdata, NULL, TRUE)) );
+   SCIPdebug( SCIP_CALL( consdataPrint(scip, consdata, NULL, TRUE) ) );
 
    /* catch events on watched variables */
    if( consdata->watchedvar1 != -1 )
@@ -4854,9 +4965,10 @@ SCIP_DECL_CONSDEACTIVE(consDeactiveLogicor)
    SCIP_CONSDATA* consdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(cons != NULL);
    assert(SCIPconsIsTransformed(cons));
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -4865,7 +4977,7 @@ SCIP_DECL_CONSDEACTIVE(consDeactiveLogicor)
    assert(consdata->watchedvar1 == -1 || consdata->watchedvar1 != consdata->watchedvar2);
 
    SCIPdebugMsg(scip, "deactivating information for logic or constraint <%s>\n", SCIPconsGetName(cons));
-   SCIPdebug( SCIP_CALL(consdataPrint(scip, consdata, NULL, TRUE)) );
+   SCIPdebug( SCIP_CALL( consdataPrint(scip, consdata, NULL, TRUE) ) );
 
    /* drop events on watched variables */
    if( consdata->watchedvar1 != -1 )
@@ -4916,24 +5028,68 @@ SCIP_DECL_CONSPRINT(consPrintLogicor)
 static
 SCIP_DECL_CONSCOPY(consCopyLogicor)
 {  /*lint --e{715}*/
+   SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_VAR** sourcevars;
    const char* consname;
    int nvars;
 
-   /* get variables and coefficients of the source constraint */
+   assert(scip != NULL);
+   assert(sourcescip != NULL);
+   assert(sourcecons != NULL);
+   assert(valid != NULL);
+
+   conshdlrdata = SCIPconshdlrGetData(sourceconshdlr);
+   assert(conshdlrdata != NULL);
+
+   /* get variables of the source constraint */
    sourcevars = SCIPgetVarsLogicor(sourcescip, sourcecons);
    nvars = SCIPgetNVarsLogicor(sourcescip, sourcecons);
 
-   if( name != NULL )
-      consname = name;
-   else
-      consname = SCIPconsGetName(sourcecons);
+   if( conshdlrdata->copytypedcons )
+   {
+      SCIP_VAR** targetvars;
+      int v;
 
-   /* copy the logic using the linear constraint copy method */
-   SCIP_CALL( SCIPcopyConsLinear(scip, cons, sourcescip, consname, nvars, sourcevars, NULL,
-         1.0, SCIPinfinity(scip), varmap, consmap,
-         initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode, global, valid) );
-   assert(cons != NULL);
+      *valid = TRUE;
+      assert(nvars >= 0);
+
+      /* allocate target variable array */
+      SCIP_CALL( SCIPallocBufferArray(scip, &targetvars, nvars) );
+
+      /* map source variables to target variables */
+      for( v = 0; v < nvars && *valid; ++v )
+      {
+         SCIP_CALL( SCIPgetVarCopy(sourcescip, scip, sourcevars[v], &targetvars[v], varmap, consmap, global, valid) );
+         assert(!(*valid) || targetvars[v] != NULL);
+      }
+
+      /* only create the target constraint if all variables were successfully copied */
+      if( *valid )
+      {
+         if( name != NULL )
+            consname = name;
+         else
+            consname = SCIPconsGetName(sourcecons);
+
+         SCIP_CALL( SCIPcreateConsLogicor(scip, cons, consname, nvars, targetvars,
+               initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
+      }
+
+      SCIPfreeBufferArray(scip, &targetvars);
+   }
+   else
+   {
+      if( name != NULL )
+         consname = name;
+      else
+         consname = SCIPconsGetName(sourcecons);
+
+      /* copy the logic using the linear constraint copy method */
+      SCIP_CALL( SCIPcopyConsLinear(scip, cons, sourcescip, consname, nvars, sourcevars, NULL,
+            1.0, SCIPinfinity(scip), varmap, consmap,
+            initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode, global, valid) );
+      assert(cons != NULL);
+   }
 
    return SCIP_OKAY;
 }
@@ -4978,7 +5134,7 @@ SCIP_DECL_CONSPARSE(consParseLogicor)
 
    if( endptr > startptr )
    {
-      /* copy string for parsing; note that isspace() in SCIPparseVarsList() requires that strcopy ends with '\0' */
+      /* copy string for parsing; note that SCIPskipSpace() in SCIPparseVarsList() requires that strcopy ends with '\0' */
       SCIP_CALL( SCIPduplicateBufferArray(scip, &strcopy, startptr, (int)(endptr-startptr+1)) );
       strcopy[endptr-startptr] = '\0';
       varssize = 100;
@@ -5070,6 +5226,24 @@ SCIP_DECL_CONSGETNVARS(consGetNVarsLogicor)
    return SCIP_OKAY;
 }
 
+/** constraint handler method which returns the permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETPERMSYMGRAPH(consGetPermsymGraphLogicor)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_PERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the signed permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(consGetSignedPermsymGraphLogicor)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_SIGNPERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
 /*
  * Callback methods of event handler
  */
@@ -5079,8 +5253,9 @@ SCIP_DECL_EVENTEXEC(eventExecLogicor)
 {  /*lint --e{715}*/
    assert(eventhdlr != NULL);
    assert(eventdata != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
    assert(event != NULL);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "exec method of event handler for logic or constraints\n");
 
@@ -5144,9 +5319,10 @@ SCIP_DECL_CONFLICTEXEC(conflictExecLogicor)
    int i;
 
    assert(conflicthdlr != NULL);
-   assert(strcmp(SCIPconflicthdlrGetName(conflicthdlr), CONFLICTHDLR_NAME) == 0);
    assert(bdchginfos != NULL || nbdchginfos == 0);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconflicthdlrGetName(conflicthdlr), CONFLICTHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -5187,11 +5363,11 @@ SCIP_DECL_CONFLICTEXEC(conflictExecLogicor)
 
       /* create a constraint out of the conflict set */
       (void) SCIPsnprintf(consname, SCIP_MAXSTRLEN, "cf%d_%" SCIP_LONGINT_FORMAT, SCIPgetNRuns(scip), SCIPgetNConflictConssApplied(scip));
-      SCIP_CALL( SCIPcreateConsLogicor(scip, &cons, consname, nbdchginfos, vars, 
+      SCIP_CALL( SCIPcreateConsLogicor(scip, &cons, consname, nbdchginfos, vars,
             FALSE, separate, FALSE, FALSE, TRUE, local, FALSE, dynamic, removable, FALSE) );
 
       /* add conflict to SCIP */
-      SCIP_CALL( SCIPaddConflict(scip, node, cons, validnode, conftype, cutoffinvolved) );
+      SCIP_CALL( SCIPaddConflict(scip, node, &cons, validnode, conftype, cutoffinvolved) );
 
       *result = SCIP_CONSADDED;
    }
@@ -5258,6 +5434,8 @@ SCIP_RETCODE SCIPincludeConshdlrLogicor(
          CONSHDLR_SEPAPRIORITY, CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransLogicor) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxLogicor) );
+   SCIP_CALL( SCIPsetConshdlrGetPermsymGraph(scip, conshdlr, consGetPermsymGraphLogicor) );
+   SCIP_CALL( SCIPsetConshdlrGetSignedPermsymGraph(scip, conshdlr, consGetSignedPermsymGraphLogicor) );
 
    conshdlrdata->conshdlrlinear = SCIPfindConshdlr(scip, "linear");
    conshdlrdata->conshdlrsetppc = SCIPfindConshdlr(scip, "setppc");
@@ -5293,6 +5471,10 @@ SCIP_RETCODE SCIPincludeConshdlrLogicor(
          "constraints/logicor/strengthen",
          "should pairwise constraint comparison try to strengthen constraints by removing superflous non-zeros?",
          &conshdlrdata->usestrengthening, TRUE, DEFAULT_STRENGTHEN, NULL, NULL) );
+   SCIP_CALL( SCIPaddBoolParam(scip,
+         "constraints/" CONSHDLR_NAME "/copytypedcons",
+         "should logicor constraints be copied as logicor instead of as linear constraints?",
+         &conshdlrdata->copytypedcons, TRUE, DEFAULT_COPYTYPEDCONS, NULL, NULL) );
 
    return SCIP_OKAY;
 }
@@ -5335,6 +5517,7 @@ SCIP_RETCODE SCIPcreateConsLogicor(
 {
    SCIP_CONSHDLR* conshdlr;
    SCIP_CONSDATA* consdata;
+   int i;
 
    assert(scip != NULL);
 
@@ -5344,6 +5527,17 @@ SCIP_RETCODE SCIPcreateConsLogicor(
    {
       SCIPerrorMessage("logic or constraint handler not found\n");
       return SCIP_INVALIDCALL;
+   }
+
+   /* check whether all variables are binary */
+   assert(vars != NULL || nvars == 0);
+   for( i = 0; i < nvars; ++i )
+   {
+      if( !SCIPvarIsBinary(vars[i]) )
+      {
+         SCIPerrorMessage("operand <%s> is not binary\n", SCIPvarGetName(vars[i]));
+         return SCIP_INVALIDDATA;
+      }
    }
 
    /* create the constraint specific data */
@@ -5407,11 +5601,7 @@ SCIP_RETCODE SCIPaddCoefLogicor(
    /*debugMsg(scip, "adding variable <%s> to logicor constraint <%s>\n",
      SCIPvarGetName(var), SCIPconsGetName(cons));*/
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a logic or constraint\n");
-      return SCIP_INVALIDDATA;
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDDATA );
 
    SCIP_CALL( addCoef(scip, cons, var) );
 
@@ -5428,12 +5618,7 @@ int SCIPgetNVarsLogicor(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a logic or constraint\n");
-      SCIPABORT();
-      return -1;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, -1 );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5451,12 +5636,7 @@ SCIP_VAR** SCIPgetVarsLogicor(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a logic or constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5474,12 +5654,7 @@ SCIP_Real SCIPgetDualsolLogicor(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a logic or constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5500,12 +5675,7 @@ SCIP_Real SCIPgetDualfarkasLogicor(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a logic or constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -5528,17 +5698,36 @@ SCIP_ROW* SCIPgetRowLogicor(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a logic or constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
 
    return consdata->row;
+}
+
+/** creates and returns the row of the given logicor constraint */
+SCIP_RETCODE SCIPcreateRowLogicor(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS*            cons                /**< constraint data */
+   )
+{
+   SCIP_CONSDATA* consdata;
+
+   assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_ERROR );
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+   assert(consdata->row == NULL);
+
+   SCIP_CALL( SCIPcreateEmptyRowCons(scip, &consdata->row, cons, SCIPconsGetName(cons), 1.0, SCIPinfinity(scip),
+         SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons), SCIPconsIsRemovable(cons)) );
+
+   SCIP_CALL( SCIPaddVarsToRowSameCoef(scip, consdata->row, consdata->nvars, consdata->vars, 1.0) );
+
+   return SCIP_OKAY;
 }
 
 /** cleans up (multi-)aggregations and fixings from logicor constraints */
@@ -5574,7 +5763,7 @@ SCIP_RETCODE SCIPcleanupConssLogicor(
    SCIP_CALL( SCIPallocBufferArray(scip, &entries, nentries) );
 
    /* loop backwards since then deleted constraints do not interfere with the loop */
-   for( i = nconss - 1; i > 0; --i )
+   for( i = nconss - 1; i >= 0; --i )
    {
       SCIP_CONS* cons;
       SCIP_Bool redundant;

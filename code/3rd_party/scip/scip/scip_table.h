@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -33,6 +33,7 @@
  * @author Kati Wolter
  * @author Gregor Hendel
  * @author Leona Gottwald
+ * @author Mohammed Ghannam
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
@@ -70,6 +71,7 @@ SCIP_RETCODE SCIPincludeTable(
    SCIP_DECL_TABLEINITSOL ((*tableinitsol)), /**< solving process initialization method of statistics table */
    SCIP_DECL_TABLEEXITSOL ((*tableexitsol)), /**< solving process deinitialization method of statistics table */
    SCIP_DECL_TABLEOUTPUT ((*tableoutput)),   /**< output method */
+   SCIP_DECL_TABLECOLLECT((*tablecollect)),  /**< data collection method */
    SCIP_TABLEDATA*       tabledata,          /**< statistics table data */
    int                   position,           /**< position of statistics table */
    SCIP_STAGE            earlieststage       /**< output of the statistics table is only printed from this stage onwards */

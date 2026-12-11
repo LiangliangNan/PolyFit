@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -44,10 +44,6 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <stdio.h>
-#include <assert.h>
-#include <string.h>
-
 #include "scip/scipdefplugins.h"
 #include "scip/pub_matrix.h"
 #include "blockmemshell/memory.h"
@@ -69,7 +65,7 @@
 
 #define PRESOL_NAME             "dualinfer"
 #define PRESOL_DESC             "exploit dual information for fixings and side changes"
-#define PRESOL_PRIORITY                -3000 /**< priority of the presolver (>= 0: before, < 0: after constraint handlers) */
+#define PRESOL_PRIORITY                (-3000) /**< priority of the presolver (>= 0: before, < 0: after constraint handlers) */
 #define PRESOL_MAXROUNDS                0    /**< maximal number of presolving rounds the presolver participates in (-1: no limit) */
 #define PRESOL_TIMING                   SCIP_PRESOLTIMING_EXHAUSTIVE /* timing of the presolver (fast, medium, or exhaustive) */
 
@@ -203,7 +199,7 @@ SCIP_RETCODE addEntry(
  */
 static
 void findNextBlock(
-   int*                  list,               /**< list of integers */
+   const int*            list,               /**< list of integers */
    int                   len,                /**< length of list */
    int*                  start,              /**< variable to contain start index of found block */
    int*                  end                 /**< variable to contain end index of found block */
@@ -589,17 +585,8 @@ SCIP_RETCODE combineCols(
             for( j = 0; j < nvars; j++ )
             {
 #ifdef SCIP_MORE_DEBUG
-               SCIP_Real oldlb;
-               SCIP_Real oldub;
-#endif
-
-               /* catch the special case where the entire remaining constraint is cancelled */
-               if( j >= nvars )
-                  break;
-
-#ifdef SCIP_MORE_DEBUG
-               oldlb = newlbs[j];
-               oldub = newubs[j];
+               SCIP_Real oldlb = newlbs[j];
+               SCIP_Real oldub = newubs[j];
 #endif
 
                idx = varinds[j];
@@ -719,7 +706,7 @@ static
 void getMinMaxActivityResiduals(
    SCIP*                 scip,               /**< SCIP main data structure */
    SCIP_MATRIX*          matrix,             /**< matrix containing the constraints */
-   int                   col,                /**< column index */
+   int                   withoutcol,         /**< exclude this column index */
    int                   row,                /**< row index */
    SCIP_Real*            lbs,                /**< lower bounds */
    SCIP_Real*            ubs,                /**< upper bounds */
@@ -739,6 +726,7 @@ void getMinMaxActivityResiduals(
    int nminactposinf;
    SCIP_Real maxresact;
    SCIP_Real minresact;
+   int col;
 
    assert(scip != NULL);
    assert(matrix != NULL);
@@ -763,7 +751,9 @@ void getMinMaxActivityResiduals(
 
    for( ; rowpnt < rowend; rowpnt++, valpnt++ )
    {
-      if(*rowpnt == col)
+      col = *rowpnt;
+
+      if( col == withoutcol )
          continue;
 
       coef = *valpnt;
@@ -1005,8 +995,8 @@ void calcMinColActResidual(
    SCIP_Real             val,                /**< matrix coefficient */
    SCIP_Real*            lbdual,             /**< lower bounds of the dual variables */
    SCIP_Real*            ubdual,             /**< upper bounds of the dual variables */
-   SCIP_Real*            mincolact,          /**< minimal column activities */
-   int*                  mincolactinf,       /**< number of infinite contributions to minimal column activity */
+   const SCIP_Real*      mincolact,          /**< minimal column activities */
+   const int*            mincolactinf,       /**< number of infinite contributions to minimal column activity */
    SCIP_Real*            mincolresact        /**< minimal residual column activity */
    )
 {
@@ -1187,7 +1177,7 @@ void infinityCountUpdate(
    int                   row,                /**< row index */
    SCIP_Real*            lbdual,             /**< lower bounds of dual variables */
    SCIP_Real*            ubdual,             /**< upper bounds of dual variables */
-   SCIP_Bool*            isubimplied,        /**< flags indicating of the upper bound is implied */
+   const SCIP_Bool*      isubimplied,        /**< flags indicating of the upper bound is implied */
    SCIP_Real*            mincolact,          /**< minimal column activities */
    int*                  mincolactinf,       /**< number of infinity contributions to minimal column activity */
    SCIP_Bool             ubinfchange,        /**< flag indicating if the upper bound has changed from infinity to a finite value */
@@ -1291,7 +1281,7 @@ SCIP_RETCODE determineBestBounds(
    for(i = 0; i < ncols; i++)
    {
       var = SCIPmatrixGetVar(matrix, i);
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS || SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT )
+      if( !SCIPvarIsNonimpliedIntegral(var) )
       {
          colmap[i] = numberconvars; /* start numbering with 0 */
          numberconvars++;
@@ -1354,7 +1344,7 @@ SCIP_RETCODE determineBestBounds(
    for(i = 0; i < ncols; i++)
    {
       var = SCIPmatrixGetVar(matrix, i);
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS || SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT )
+      if( !SCIPvarIsNonimpliedIntegral(var) )
       {
          SCIP_Real objval = SCIPvarGetObj(var);
          int cidx = colmap[i];
@@ -1638,8 +1628,8 @@ SCIP_RETCODE dualBoundStrengthening(
    {
       var = SCIPmatrixGetVar(matrix, i);
 
-      if( SCIPmatrixUplockConflict(matrix, i) || SCIPmatrixDownlockConflict(matrix, i) ||
-         (SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS && SCIPvarGetType(var) != SCIP_VARTYPE_IMPLINT) )
+      if( SCIPmatrixUplockConflict(matrix, i) || SCIPmatrixDownlockConflict(matrix, i)
+         || SCIPvarIsNonimpliedIntegral(var) )
       {
          /* we don't care about integral variables or variables that have conflicting locks */
          isubimplied[i] = FALSE;
@@ -1659,11 +1649,10 @@ SCIP_RETCODE dualBoundStrengthening(
          {
             implubvars[nimplubvars] = i;
             nimplubvars++;
-         }
 
-         /* reset implied bounds for further detections of other implied bounds */
-         if( isubimplied[i] )
+            /* reset implied bounds for further detections of other implied bounds */
             tmpubs[i] = SCIPinfinity(scip);
+         }
 
          if( islbimplied[i] )
             tmplbs[i] = -SCIPinfinity(scip);
@@ -1997,8 +1986,8 @@ SCIP_RETCODE dualBoundStrengthening(
 
       for( i = 0; i < nimplubvars; i++ )
       {
-         assert(SCIPvarGetType(SCIPmatrixGetVar(matrix, implubvars[i])) == SCIP_VARTYPE_CONTINUOUS ||
-            SCIPvarGetType(SCIPmatrixGetVar(matrix, implubvars[i])) == SCIP_VARTYPE_IMPLINT);
+         assert(!SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, implubvars[i]))
+               || SCIPvarIsImpliedIntegral(SCIPmatrixGetVar(matrix, implubvars[i])));
          calcMinColActivity(scip, matrix, implubvars[i], lbdual, ubdual, mincolact, mincolactinf);
       }
 
@@ -2151,7 +2140,8 @@ SCIP_DECL_PRESOLCOPY(presolCopyDualinfer)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(presol != NULL);
-   assert(strcmp(SCIPpresolGetName(presol), PRESOL_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPpresolGetName(presol), PRESOL_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of presolver */
    SCIP_CALL( SCIPincludePresolDualinfer(scip) );
@@ -2208,6 +2198,12 @@ SCIP_DECL_PRESOLEXEC(presolExecDualinfer)
       return SCIP_OKAY;
 
    *result = SCIP_DIDNOTFIND;
+
+   if( SCIPisInfinity(scip, -SCIPgetPseudoObjval(scip)) )
+   {
+      SCIPdebugMsg(scip, "DualInfer not executed because condition of existing dual solution is not fulfilled.\n");
+      return SCIP_OKAY;
+   }
 
    presoldata = SCIPpresolGetData(presol);
    assert(presoldata != NULL);
@@ -2299,7 +2295,7 @@ SCIP_DECL_PRESOLEXEC(presolExecDualinfer)
          /* keep a small statistic which types of variables are fixed */
          if( fixed )
          {
-            if( SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS || SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT )
+            if( !SCIPvarIsNonimpliedIntegral(var) )
                nconvarsfixed++;
             else if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY )
                nbinvarsfixed++;
@@ -2341,7 +2337,7 @@ SCIP_DECL_PRESOLEXEC(presolExecDualinfer)
 
             assert(!SCIPisEQ(scip, matrixlhs, matrixrhs));
 
-            /* when creating the matrix, contraints are multiplied if necessary by (-1)
+            /* when creating the matrix, constraints are multiplied if necessary by (-1)
                * to ensure that the following representation is obtained:
                * infty >= a x >= b
                * or

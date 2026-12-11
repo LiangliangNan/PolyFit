@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -32,7 +32,6 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <string.h>
 #include "scip/expr_var.h"
 #include "scip/expr_sum.h"
 
@@ -104,16 +103,17 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyVar)
    {
       int requsize;
 
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, coefs, &nvars, varssize, &constant, &requsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, coefs, &nvars, varssize, &constant, &requsize) );
 
       if( requsize > varssize )
       {
          SCIP_CALL( SCIPreallocBufferArray(scip, &vars,  requsize) );
          SCIP_CALL( SCIPreallocBufferArray(scip, &coefs, requsize) );
          varssize = requsize;
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, coefs, &nvars, varssize, &constant, &requsize, TRUE) );
-         assert(requsize <= nvars);
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, vars, coefs, &nvars, varssize, &constant, &requsize) );
+         assert(requsize <= varssize);
       }
+      assert(requsize == nvars);
    }
 
    /* create expression for constant + sum coefs_i vars_i */
@@ -354,9 +354,16 @@ SCIP_DECL_EXPRINTEGRALITY(integralityVar)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(isintegral != NULL);
+   assert(integrality != NULL);
 
-   *isintegral = SCIPvarIsIntegral(SCIPgetVarExprVar(expr));
+   SCIP_VAR* var = SCIPgetVarExprVar(expr);
+
+   if( !SCIPvarIsIntegral(var) )
+      *integrality = SCIP_IMPLINTTYPE_NONE;
+   else if( SCIPvarGetImplType(var) == SCIP_IMPLINTTYPE_WEAK )
+      *integrality = SCIP_IMPLINTTYPE_WEAK;
+   else
+      *integrality = SCIP_IMPLINTTYPE_STRONG;
 
    return SCIP_OKAY;
 }
@@ -418,8 +425,9 @@ SCIP_VAR* SCIPgetVarExprVar(
    )
 {
    assert(expr != NULL);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
    assert(SCIPexprGetData(expr) != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, NULL );
 
    return (SCIP_VAR*)SCIPexprGetData(expr);
 }

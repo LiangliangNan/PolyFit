@@ -3,7 +3,7 @@
 /*                  This file is part of the library                         */
 /*          BMS --- Block Memory Shell                                       */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -45,9 +45,7 @@
 /*
  * include build configuration flags
  */
-#ifndef NO_CONFIG_HEADER
 #include "scip/config.h"
-#endif
 
 #ifdef WITH_SCIPDEF
 #include "scip/def.h"
@@ -160,7 +158,7 @@ static MEMLIST*          memlist = NULL;     /**< global memory list for debuggi
 static size_t            memused = 0;        /**< number of allocated bytes */
 
 #ifdef CHECKMEM
-/** checks, whether the number of allocated bytes match the entries in the memory list */
+/** checks whether the number of allocated bytes match the entries in the memory list */
 static
 void checkMemlist(
    void
@@ -688,7 +686,7 @@ struct BMS_BlkMem
  * Efficient memory management for multiple objects of the same size
  ********************************************************************/
 
-/* 
+/*
  * block memory methods for faster memory access
  */
 
@@ -727,7 +725,7 @@ struct BMS_ChkMem
 {
    CHUNK*                rootchunk;          /**< array with the chunks of the chunk header */
    FREELIST*             lazyfree;           /**< lazy free list of unused memory elements of all chunks of this chunk block */
-   CHUNK*                firsteager;         /**< first chunk with a non-empty eager free list */ 
+   CHUNK*                firsteager;         /**< first chunk with a non-empty eager free list */
    BMS_CHKMEM*           nextchkmem;         /**< next chunk block in the block memory's hash list */
    int                   elemsize;           /**< size of each memory element in the chunk memory */
    int                   nchunks;            /**< number of chunks in this chunk block (used slots of the chunk array) */
@@ -736,7 +734,7 @@ struct BMS_ChkMem
    int                   lazyfreesize;       /**< number of elements in the lazy free list of the chunk block */
    int                   eagerfreesize;      /**< total number of elements of all eager free lists of the block's chunks */
    int                   initchunksize;      /**< number of elements in the first chunk */
-   int                   garbagefactor;      /**< garbage collector is called, if at least garbagefactor * avg. chunksize 
+   int                   garbagefactor;      /**< garbage collector is called, if at least garbagefactor * avg. chunksize
                                               *   elements are free (-1: disable garbage collection) */
 #ifndef NDEBUG
    char*                 filename;           /**< source file, where this chunk block was created */
@@ -785,7 +783,7 @@ int BMSisAligned(
 }
 
 #ifndef NDEBUG
-/** checks, if the given pointer belongs to the given chunk */
+/** checks if the given pointer belongs to the given chunk */
 static
 int isPtrInChunk(
    const CHUNK*          chunk,              /**< memory chunk */
@@ -821,7 +819,7 @@ CHUNK* findChunk(
    return NULL;
 }
 
-/** checks, if a pointer belongs to a chunk of the given chunk block */
+/** checks if a pointer belongs to a chunk of the given chunk block */
 static
 int isPtrInChkmem(
    const BMS_CHKMEM*     chkmem,             /**< chunk block */
@@ -843,7 +841,7 @@ int isPtrInChkmem(
 /** sanity check for a memory chunk */
 static
 void checkChunk(
-   const CHUNK*       chunk               /**< memory chunk */
+   const CHUNK*          chunk               /**< memory chunk */
    )
 {
    FREELIST* eager;
@@ -928,6 +926,40 @@ void checkChkmem(
 #define checkChkmem(chkmem) /**/
 #endif
 
+#ifdef CHECKCLEANBUFFER
+#define CHECKCLEANBUFFER_TESTSIZE 1048576     /**< size of test block */
+
+/** a memory block that will be initialized to all zero, to be used in memcmp() */
+static uint8_t checkcleanbuffer_testblock[CHECKCLEANBUFFER_TESTSIZE];
+
+/** whether checkcleanbuffer_testblock has been initialized to be all zero */
+static SCIP_Bool checkcleanbuffer_testblockinit = FALSE;
+
+/** check whether a memory block has all zero values */
+static
+void checkCleanmem(
+   void*                 mem,                /**< memory block to check */
+   int                   size                /**< size of memory block */
+   )
+{
+   uint8_t* startptr;
+   uint8_t* endptr;
+
+   if( !checkcleanbuffer_testblockinit )
+   {
+      BMSclearMemorySize(checkcleanbuffer_testblock, CHECKCLEANBUFFER_TESTSIZE);
+      checkcleanbuffer_testblockinit = TRUE;
+   }
+
+   for( startptr = (uint8_t*)mem, endptr = (uint8_t*)(mem) + size;
+      startptr + CHECKCLEANBUFFER_TESTSIZE < endptr;
+      startptr += CHECKCLEANBUFFER_TESTSIZE )
+   {
+      assert(memcmp(startptr, checkcleanbuffer_testblock, CHECKCLEANBUFFER_TESTSIZE) == 0);
+   }
+   assert(memcmp(startptr, checkcleanbuffer_testblock, endptr - startptr) == 0);
+}
+#endif
 
 /** links chunk to the block's chunk array, sort it by store pointer;
  *  returns TRUE if successful, FALSE otherwise
@@ -945,7 +977,7 @@ int linkChunk(
    assert(chunk != NULL);
    assert(chunk->store != NULL);
 
-   debugMessage("linking chunk %p to chunk block %p [elemsize:%d, %d chunks]\n", 
+   debugMessage("linking chunk %p to chunk block %p [elemsize:%d, %d chunks]\n",
       (void*)chunk, (void*)chkmem, chkmem->elemsize, chkmem->nchunks);
 
    pos = rbTreeFindChunk(chkmem->rootchunk, chunk->store, &parent);
@@ -976,7 +1008,7 @@ void unlinkChunk(
    assert(chkmem != NULL);
    assert(chkmem->elemsize == chunk->elemsize);
 
-   debugMessage("unlinking chunk %p from chunk block %p [elemsize:%d, %d chunks]\n", 
+   debugMessage("unlinking chunk %p from chunk block %p [elemsize:%d, %d chunks]\n",
       (void*)chunk, (void*)chkmem, chkmem->elemsize, chkmem->nchunks);
 
    /* remove the chunk from the chunks of the chunk block */
@@ -1413,9 +1445,9 @@ void garbagecollectChkmem(
       if( chunk->eagerfreesize == chunk->storesize )
       {
 #ifndef NDEBUG
-	 chkmem->ngarbagefrees++;
+         chkmem->ngarbagefrees++;
 #endif
-	 freeChunk(&chunk, memsize);
+         freeChunk(&chunk, memsize);
       }
       chunk = nexteager;
    }
@@ -1465,7 +1497,7 @@ void freeChkmemElement(
 BMS_CHKMEM* BMScreateChunkMemory_call(
    size_t                size,               /**< element size of the chunk block */
    int                   initchunksize,      /**< number of elements in the first chunk of the chunk block */
-   int                   garbagefactor,      /**< garbage collector is called, if at least garbagefactor * avg. chunksize 
+   int                   garbagefactor,      /**< garbage collector is called, if at least garbagefactor * avg. chunksize
                                               *   elements are free (-1: disable garbage collection) */
    const char*           filename,           /**< source file of the function call */
    int                   line                /**< line number in source file of the function call */
@@ -1492,10 +1524,11 @@ void BMSclearChunkMemory_call(
    int                   line                /**< line number in source file of the function call */
    )
 {
-   debugMessage("clearing chunk memory %p [elemsize: %d]\n", (void*)chkmem, chkmem->elemsize);
-
    if( chkmem != NULL )
+   {
+      debugMessage("clearing chunk memory %p [elemsize: %d]\n", (void*)chkmem, chkmem->elemsize);
       clearChkmem(chkmem, NULL);
+   }
    else
    {
       printErrorHeader(filename, line);
@@ -1512,10 +1545,11 @@ void BMSdestroyChunkMemory_call(
 {
    assert(chkmem != NULL);
 
-   debugMessage("destroying chunk memory %p [elemsize: %d]\n", (void*)*chkmem, (*chkmem)->elemsize);
-
    if( *chkmem != NULL )
+   {
+      debugMessage("destroying chunk memory %p [elemsize: %d]\n", (void*)*chkmem, (*chkmem)->elemsize);
       destroyChkmem(chkmem, NULL);
+   }
    else
    {
       printErrorHeader(filename, line);
@@ -1673,7 +1707,6 @@ void checkBlkmem(
    int i;
 
    assert(blkmem != NULL);
-   assert(blkmem->chkmemhash != NULL);
 
    for( i = 0; i < CHKHASH_SIZE; ++i )
    {
@@ -1723,20 +1756,19 @@ BMS_CHKMEM* findChkmem(
 
 /** calculates hash number of memory size */
 static
-int getHashNumber(
-   int                   size                /**< element size */
+uint32_t getHashNumber(
+   size_t                size                /**< element size */
    )
 {
-   assert(size >= 0);
-   assert(BMSisAligned((size_t)size)); /*lint !e571*/
+   assert(BMSisAligned(size));
 
-   return (int) (((uint32_t)size * UINT32_C(0x9e3779b9))>>(32-CHKHASH_POWER));
+   return ((uint32_t)size * UINT32_C(0x9e3779b9)) >> (32-CHKHASH_POWER);
 }
 
 /** creates a block memory allocation data structure */
 BMS_BLKMEM* BMScreateBlockMemory_call(
    int                   initchunksize,      /**< number of elements in the first chunk of each chunk block */
-   int                   garbagefactor,      /**< garbage collector is called, if at least garbagefactor * avg. chunksize 
+   int                   garbagefactor,      /**< garbage collector is called, if at least garbagefactor * avg. chunksize
                                               *   elements are free (-1: disable garbage collection) */
    const char*           filename,           /**< source file of the function call */
    int                   line                /**< line number in source file of the function call */
@@ -1833,16 +1865,21 @@ void* BMSallocBlockMemory_work(
    )
 {
    BMS_CHKMEM** chkmemptr;
-   int hashnumber;
+   uint32_t hashnumber;
    void* ptr;
 
    assert( blkmem != NULL );
 
+   /* allocating very large memory blocks is currently not possible, because BMS_CHKMEM::elemsize is of type int only */
+   if( size > INT_MAX )
+      return NULL;
+
    /* calculate hash number of given size */
    alignSize(&size);
-   hashnumber = getHashNumber((int)size);
+   hashnumber = getHashNumber(size);
+   assert(hashnumber < CHKHASH_SIZE);
 
-   /* find correspoding chunk block */
+   /* find corresponding chunk block */
    chkmemptr = &(blkmem->chkmemhash[hashnumber]);
    while( *chkmemptr != NULL && (*chkmemptr)->elemsize != (int)size )
       chkmemptr = &((*chkmemptr)->nextchkmem);
@@ -1862,6 +1899,14 @@ void* BMSallocBlockMemory_work(
       (*chkmemptr)->line = line;
 #endif
    }
+#ifndef NDEBUG
+   else
+   {
+      BMSfreeMemoryArrayNull(&(*chkmemptr)->filename);
+      BMSduplicateMemoryArray(&(*chkmemptr)->filename, filename, strlen(filename) + 1);
+      (*chkmemptr)->line = line;
+   }
+#endif
 
    /* get memory inside the chunk block */
    ptr = allocChkmemElement(*chkmemptr, &blkmem->memallocated);
@@ -2094,19 +2139,19 @@ void BMSfreeBlockMemory_work(
    )
 {
    BMS_CHKMEM* chkmem;
-   int hashnumber;
+   uint32_t hashnumber;
 
    assert(ptr != NULL);
    assert(*ptr != NULL);
 
    /* calculate hash number of given size */
    alignSize(&size);
-   hashnumber = getHashNumber((int)size);
+   hashnumber = getHashNumber(size);
+   assert(hashnumber < CHKHASH_SIZE);
 
    debugMessage("free    %8llu bytes in %p [%s:%d]\n", (unsigned long long)size, *ptr, filename, line);
 
-   /* find correspoding chunk block */
-   assert( blkmem->chkmemhash != NULL );
+   /* find corresponding chunk block */
    chkmem = blkmem->chkmemhash[hashnumber];
    while( chkmem != NULL && chkmem->elemsize != (int)size )
       chkmem = chkmem->nextchkmem;
@@ -2392,17 +2437,17 @@ void BMSdisplayBlockMemory_call(
    }
 #ifndef NDEBUG
    printInfo("  Total %6d %4d %7d %7d %7d %5d %4d %5.1f%% %6.1f\n",
-      totalnchunks, totalneagerchunks, totalnelems, totalneagerelems, totalnlazyelems, 
+      totalnchunks, totalneagerchunks, totalnelems, totalneagerelems, totalnlazyelems,
       totalngarbagecalls, totalngarbagefrees,
       totalnelems > 0 ? 100.0 * (double) (totalneagerelems + totalnlazyelems) / (double) (totalnelems) : 0.0,
       (double)allocedmem/(1024.0*1024.0));
 #else
    printInfo("  Total %6d %4d %7d %7d %7d %5.1f%% %6.1f\n",
-      totalnchunks, totalneagerchunks, totalnelems, totalneagerelems, totalnlazyelems, 
+      totalnchunks, totalneagerchunks, totalnelems, totalneagerelems, totalnlazyelems,
       totalnelems > 0 ? 100.0 * (double) (totalneagerelems + totalnlazyelems) / (double) (totalnelems) : 0.0,
       (double)allocedmem/(1024.0*1024.0));
 #endif
-   printInfo("%d blocks (%d unused), %" LONGINT_FORMAT " bytes allocated, %" LONGINT_FORMAT " bytes free",
+   printInfo("%d blocks (%d unused), %" LONGINT_FORMAT " bytes allocated, %" LONGINT_FORMAT " bytes free",   /* cppcheck-suppress syntaxError */
       nblocks + nunusedblocks, nunusedblocks, allocedmem, freemem);
    if( allocedmem > 0 )
       printInfo(" (%.1f%%)", 100.0 * (double) freemem / (double) allocedmem);
@@ -2446,6 +2491,7 @@ long long BMScheckEmptyBlockMemory_call(
          })
 
          assert(nchunks == chkmem->nchunks);
+         SCIP_UNUSED(nchunks);
          assert(nelems == chkmem->storesize);
          assert(neagerelems == chkmem->eagerfreesize);
 
@@ -2655,7 +2701,6 @@ void* BMSallocBufferMemory_work(
    int                   line                /**< line number in source file of the function call */
    )
 {
-   /* cppcheck-suppress unassignedVariable */
    void* ptr;
 #ifndef SCIP_NOBUFFERMEM
    size_t bufnum;
@@ -2746,14 +2791,7 @@ void* BMSallocBufferMemory_work(
 #ifdef CHECKCLEANBUFFER
    /* check that the memory is cleared */
    if( buffer->clean )
-   {
-      char* tmpptr = (char*)(buffer->data[bufnum]);
-      unsigned int inc = buffer->size[bufnum] / sizeof(*tmpptr);
-      tmpptr += inc;
-
-      while( --tmpptr >= (char*)(buffer->data[bufnum]) )
-         assert(*tmpptr == '\0');
-   }
+      checkCleanmem(buffer->data[bufnum], buffer->size[bufnum]);
 #endif
 
    ptr = buffer->data[bufnum];
@@ -3039,7 +3077,7 @@ void BMSfreeBufferMemory_work(
    if ( bufnum == 0 && buffer->data[bufnum] != *ptr )
    {
       printErrorHeader(filename, line);
-      printError("Tried to free unkown buffer pointer.\n");
+      printError("Tried to free unknown buffer pointer.\n");
       return;
    }
    if ( ! buffer->used[bufnum] )
@@ -3053,13 +3091,7 @@ void BMSfreeBufferMemory_work(
 #ifdef CHECKCLEANBUFFER
    /* check that the memory is cleared */
    if( buffer->clean )
-   {
-      size_t i;
-      uint8_t* tmpptr = (uint8_t*)(buffer->data[bufnum]);
-
-      for( i = 0; i < buffer->size[bufnum]; ++i )
-         assert(tmpptr[i] == 0);
-   }
+      checkCleanmem(buffer->data[bufnum], buffer->size[bufnum]);
 #endif
 
    assert( buffer->data[bufnum] == *ptr );

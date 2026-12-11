@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -70,6 +70,12 @@ SCIP_EXPORT
 void SCIPpropSetData(
    SCIP_PROP*            prop,               /**< propagator */
    SCIP_PROPDATA*        propdata            /**< new propagator user data */
+   );
+
+/** marks the propagator as safe to use in exact solving mode */
+SCIP_EXPORT
+void SCIPpropMarkExact(
+   SCIP_PROP*            prop                /**< propagator */
    );
 
 /** gets name of propagator */
@@ -251,6 +257,13 @@ int SCIPpropGetNPresolCalls(
 SCIP_EXPORT
 SCIP_PROPTIMING SCIPpropGetTimingmask(
    SCIP_PROP*            prop                /**< propagator */
+   );
+
+/** sets new timing mask for propagator */
+SCIP_EXPORT
+void SCIPpropSetTimingmask(
+   SCIP_PROP*            prop,               /**< propagator */
+   SCIP_PROPTIMING       timingmask          /**< new timing mask of propagator */
    );
 
 /** does the propagator perform presolving? */

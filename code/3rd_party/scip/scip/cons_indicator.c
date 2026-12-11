@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -240,7 +240,9 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+#include "scip/symmetry_graph.h"
+#include "symmetry/struct_symmetry.h"
+
 
 /* #define SCIP_OUTPUT */
 /* #define SCIP_ENABLE_IISCHECK */
@@ -267,6 +269,9 @@
 /* event handler properties */
 #define EVENTHDLR_BOUND_NAME       "indicatorbound"
 #define EVENTHDLR_BOUND_DESC       "bound change event handler for indicator constraints"
+
+#define EVENTHDLR_LINCONSBOUND_NAME "indicatorlinconsbound"
+#define EVENTHDLR_LINCONSBOUND_DESC "bound change event handler for lincons of indicator constraints"
 
 #define EVENTHDLR_RESTART_NAME     "indicatorrestart"
 #define EVENTHDLR_RESTART_DESC     "force restart if absolute gap is 1 or enough binary variables have been fixed"
@@ -312,6 +317,7 @@
 #define DEFAULT_CONFLICTSUPGRADE    FALSE    /**< Try to upgrade bounddisjunction conflicts by replacing slack variables? */
 #define DEFAULT_FORCERESTART        FALSE    /**< Force restart if absolute gap is 1 or enough binary variables have been fixed? */
 #define DEFAULT_RESTARTFRAC           0.9    /**< fraction of binary variables that need to be fixed before restart occurs (in forcerestart) */
+#define DEFAULT_USESAMESLACKVAR     FALSE    /**< Use same slack variable for indicator constraints with common binary variable? */
 
 
 /* other values */
@@ -326,8 +332,11 @@ struct SCIP_ConsData
    SCIP_VAR*             binvar;             /**< binary variable for indicator constraint */
    SCIP_VAR*             slackvar;           /**< slack variable of inequality of indicator constraint */
    SCIP_CONS*            lincons;            /**< linear constraint corresponding to indicator constraint */
-   SCIP_Bool             activeone;          /**< whether the constraint is active on 1 or 0 */
-   SCIP_Bool             lessthanineq;       /**< whether the original linear constraint is less-than-rhs or greater-than-rhs */
+   SCIP_VAR**            varswithevents;     /**< linear constraint variables with bound change events */
+   SCIP_EVENTTYPE*       eventtypes;         /**< eventtypes of linear constraint variables with bound change events */
+   int                   nevents;            /**< number of bound change events of linear constraint variables */
+   SCIP_Bool             activeone;          /**< whether the constraint is active on 1 or 0 (only used at creation time) */
+   SCIP_Bool             lessthanineq;       /**< whether the original linear constraint is less-than-rhs or greater-than-rhs (only used at creation time) */
    int                   nfixednonzero;      /**< number of variables among binvar and slackvar fixed to be nonzero */
    int                   colindex;           /**< column index in alternative LP */
    unsigned int          linconsactive:1;    /**< whether linear constraint and slack variable are active */
@@ -340,7 +349,11 @@ struct SCIP_ConsData
 struct SCIP_ConshdlrData
 {
    SCIP_EVENTHDLR*       eventhdlrbound;     /**< event handler for bound change events */
+   SCIP_EVENTHDLR*       eventhdlrlinconsbound; /**< event handler for bound change events on linear constraint */
    SCIP_EVENTHDLR*       eventhdlrrestart;   /**< event handler for performing restarts */
+   SCIP_Bool             boundhaschanged;    /**< whether a bound of a binvar/slackvar of some indicator constraint has changed */
+   SCIP_Bool             linconsevents;      /**< whether bound change events are added to variables of linear constraints */
+   SCIP_Bool             linconsboundschanged; /**< whether bounds of variables of linear constraints changed */
    SCIP_Bool             removable;          /**< whether the separated cuts should be removable */
    SCIP_Bool             scaled;             /**< if first row of alt. LP has been scaled */
    SCIP_Bool             objindicatoronly;   /**< whether the objective is nonzero only for indicator variables */
@@ -355,6 +368,7 @@ struct SCIP_ConshdlrData
    SCIP_HASHMAP*         ubhash;             /**< hash map from variable to index of upper bound column in alternative LP */
    SCIP_HASHMAP*         slackhash;          /**< hash map from slack variable to row index in alternative LP */
    SCIP_HASHMAP*         binvarhash;         /**< hash map from binary indicator variable to indicator constraint */
+   SCIP_HASHMAP*         binslackvarhash;    /**< hash map from binary indicator variable to slack variables */
    int                   nslackvars;         /**< # slack variables */
    int                   niiscutsgen;        /**< number of IIS-cuts generated */
    int                   nperspcutsgen;      /**< number of cuts based on perspective formulation generated */
@@ -402,6 +416,7 @@ struct SCIP_ConshdlrData
    SCIP_Bool             trysolfromcover;    /**< Try to construct a feasible solution from a cover? */
    SCIP_Bool             upgradelinear;      /**< Try to upgrade linear constraints to indicator constraints? */
    char                  normtype;           /**< norm type for cut computation */
+   SCIP_Bool             usesameslackvar;    /**< Use same slack variable for indicator constraints with common binary variable? */
    /* parameters that should not be changed after problem stage: */
    SCIP_Bool             sepaalternativelp;  /**< Separate using the alternative LP? */
    SCIP_Bool             sepaalternativelp_; /**< used to store the sepaalternativelp parameter */
@@ -447,6 +462,142 @@ typedef enum SCIP_enfosepatype SCIP_ENFOSEPATYPE;
 while ( FALSE )
 
 
+/** adds symmetry information of constraint to a symmetry detection graph */
+static
+SCIP_RETCODE addSymmetryInformation(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries that need to be added */
+   SCIP_CONS*            cons,               /**< constraint */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether symmetry information could be added */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   SCIP_CONS* lincons;
+   SCIP_VAR** vars;
+   SCIP_Real* vals;
+   SCIP_Real constant;
+   SCIP_Real lhs;
+   SCIP_Real rhs;
+   int slacknodeidx;
+   int consnodeidx;
+   int eqnodeidx;
+   int opnodeidx;
+   int nodeidx;
+   int nvarslincons;
+   int nlocvars;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+   assert(graph != NULL);
+   assert(success != NULL);
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+
+   lincons = consdata->lincons;
+   assert(lincons != NULL);
+
+   /* get information about linear constraint */
+   lhs = SCIPgetLhsLinear(scip, lincons);
+   rhs = SCIPgetRhsLinear(scip, lincons);
+   nvarslincons = SCIPgetNVarsLinear(scip, lincons);
+
+   nlocvars = MAX3(1, nvarslincons, SCIPgetNVars(scip));  /*lint !e666*/
+   SCIP_CALL( SCIPallocBufferArray(scip, &vars, nlocvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &vals, nlocvars) );
+   BMScopyMemoryArray(vars, SCIPgetVarsLinear(scip, lincons), nvarslincons);
+   BMScopyMemoryArray(vals, SCIPgetValsLinear(scip, lincons), nvarslincons);
+
+   constant = 0.0;
+   nlocvars = nvarslincons;
+   SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+
+   /* update lhs/rhs due to possible variable aggregation */
+   lhs -= constant;
+   rhs -= constant;
+
+   /* create nodes and edges */
+   SCIP_CALL( SCIPaddSymgraphConsnode(scip, graph, cons, lhs, rhs, &consnodeidx) );
+   SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_SUM, &opnodeidx) ); /*lint !e641*/
+   SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, opnodeidx, FALSE, 0.0) );
+
+   /* add nodes/edes for variables in linear constraint */
+   SCIP_CALL( SCIPaddSymgraphVarAggregation(scip, graph, opnodeidx, vars, vals, nlocvars, 0.0) );
+
+   /* create nodes and edges for activation of constraint */
+   SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_EQ, &eqnodeidx) ); /*lint !e641*/
+   SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, eqnodeidx, FALSE, 0.0) );
+
+   /* create nodes and edges for (possibly aggregated) activation variable */
+   vars[0] = consdata->binvar;
+   vals[0] = 1.0;
+   constant = 0.0;
+   nlocvars = 1;
+
+   SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+
+   if( nlocvars > 1 || !SCIPisEQ(scip, vals[0], 1.0) || !SCIPisZero(scip, constant) )
+   {
+      /* encode aggregation by a sum-expression and connect it to indicator node */
+      SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_SUM, &opnodeidx) ); /*lint !e641*/
+      SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, eqnodeidx, opnodeidx, TRUE, 1.0) );
+
+      /* add nodes and edges for variables in aggregation */
+      SCIP_CALL( SCIPaddSymgraphVarAggregation(scip, graph, opnodeidx, vars, vals, nlocvars, constant) );
+   }
+   else if( nlocvars == 1 )
+   {
+      if( symtype == SYM_SYMTYPE_SIGNPERM )
+      {
+         nodeidx = SCIPgetSymgraphVarnodeidx(scip, graph, vars[0]);
+         SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, eqnodeidx, nodeidx, TRUE, 1.0) );
+
+         nodeidx = SCIPgetSymgraphNegatedVarnodeidx(scip, graph, vars[0]);
+         SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, eqnodeidx, nodeidx, TRUE, -1.0) );
+      }
+      else
+      {
+         nodeidx = SCIPgetSymgraphVarnodeidx(scip, graph, vars[0]);
+         SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, eqnodeidx, nodeidx, TRUE, 1.0) );
+      }
+   }
+
+   SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_SLACK, &slacknodeidx) ); /*lint !e641*/
+   SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, slacknodeidx, FALSE, 0.0) );
+
+   /* create nodes and edges for (possibly aggregated) slack variable */
+   vars[0] = consdata->slackvar;
+   vals[0] = 1.0;
+   constant = 0.0;
+   nlocvars = 1;
+
+   SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+
+   if( nlocvars > 1 || !SCIPisEQ(scip, vals[0], 1.0) || !SCIPisZero(scip, constant) )
+   {
+      /* encode aggregation by a sum-expression and connect it to root node */
+      SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_SUM, &opnodeidx) ); /*lint !e641*/
+      SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, slacknodeidx, opnodeidx, FALSE, 0.0) );
+
+      /* add nodes and edges for variables in aggregation */
+      SCIP_CALL( SCIPaddSymgraphVarAggregation(scip, graph, opnodeidx, vars, vals, nlocvars, constant) );
+   }
+   else if( nlocvars == 1 )
+   {
+      nodeidx = SCIPgetSymgraphVarnodeidx(scip, graph, vars[0]);
+      SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, slacknodeidx, nodeidx, FALSE, 0.0) );
+   }
+
+   SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
+
+   *success = TRUE;
+
+   return SCIP_OKAY;
+}
+
+
 /* ---------------- Callback methods of event handlers ---------------- */
 
 /** execute the event handler for getting variable bound changes
@@ -456,20 +607,31 @@ while ( FALSE )
 static
 SCIP_DECL_EVENTEXEC(eventExecIndicatorBound)
 {
+   SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_EVENTTYPE eventtype;
    SCIP_CONSDATA* consdata;
+   SCIP_CONSHDLR* conshdlr;
+   SCIP_CONS* cons;
    SCIP_Real oldbound;
    SCIP_Real newbound;
 
    assert( eventhdlr != NULL );
    assert( eventdata != NULL );
-   assert( strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_BOUND_NAME) == 0 );
    assert( event != NULL );
 
-   consdata = (SCIP_CONSDATA*)eventdata;
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_BOUND_NAME, SCIP_INVALIDCALL );
+
+   cons = (SCIP_CONS*)eventdata;
+   assert( cons != NULL );
+   consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
    assert( 0 <= consdata->nfixednonzero && consdata->nfixednonzero <= 2 );
    assert( consdata->linconsactive );
+
+   conshdlr = SCIPconsGetHdlr(cons);
+   assert( conshdlr != NULL );
+   conshdlrdata = SCIPconshdlrGetData(conshdlr);
+   assert( conshdlrdata != NULL );
 
    oldbound = SCIPeventGetOldbound(event);
    newbound = SCIPeventGetNewbound(event);
@@ -480,41 +642,49 @@ SCIP_DECL_EVENTEXEC(eventExecIndicatorBound)
    case SCIP_EVENTTYPE_LBTIGHTENED:
       /* if variable is now fixed to be positive */
       if ( ! SCIPisFeasPositive(scip, oldbound) && SCIPisFeasPositive(scip, newbound) )
+      {
          ++(consdata->nfixednonzero);
 #ifdef SCIP_MORE_DEBUG
-      SCIPdebugMsg(scip, "Changed lower bound of variable <%s> from %g to %g (nfixednonzero: %d).\n",
-         SCIPvarGetName(SCIPeventGetVar(event)), oldbound, newbound, consdata->nfixednonzero);
+         SCIPdebugMsg(scip, "Changed lower bound of variable <%s> from %g to %g (nfixednonzero: %d).\n",
+            SCIPvarGetName(SCIPeventGetVar(event)), oldbound, newbound, consdata->nfixednonzero);
 #endif
+      }
       break;
 
    case SCIP_EVENTTYPE_UBTIGHTENED:
       /* if variable is now fixed to be negative */
       if ( ! SCIPisFeasNegative(scip, oldbound) && SCIPisFeasNegative(scip, newbound) )
+      {
          ++(consdata->nfixednonzero);
 #ifdef SCIP_MORE_DEBUG
-      SCIPdebugMsg(scip, "Changed upper bound of variable <%s> from %g to %g (nfixednonzero: %d).\n",
-         SCIPvarGetName(SCIPeventGetVar(event)), oldbound, newbound, consdata->nfixednonzero);
+         SCIPdebugMsg(scip, "Changed upper bound of variable <%s> from %g to %g (nfixednonzero: %d).\n",
+            SCIPvarGetName(SCIPeventGetVar(event)), oldbound, newbound, consdata->nfixednonzero);
 #endif
+      }
       break;
 
    case SCIP_EVENTTYPE_LBRELAXED:
       /* if variable is not fixed to be positive anymore */
       if ( SCIPisFeasPositive(scip, oldbound) && ! SCIPisFeasPositive(scip, newbound) )
+      {
          --(consdata->nfixednonzero);
 #ifdef SCIP_MORE_DEBUG
-      SCIPdebugMsg(scip, "Changed lower bound of variable <%s> from %g to %g (nfixednonzero: %d).\n",
-         SCIPvarGetName(SCIPeventGetVar(event)), oldbound, newbound, consdata->nfixednonzero);
+         SCIPdebugMsg(scip, "Changed lower bound of variable <%s> from %g to %g (nfixednonzero: %d).\n",
+            SCIPvarGetName(SCIPeventGetVar(event)), oldbound, newbound, consdata->nfixednonzero);
 #endif
+      }
       break;
 
    case SCIP_EVENTTYPE_UBRELAXED:
       /* if variable is not fixed to be negative anymore */
       if ( SCIPisFeasNegative(scip, oldbound) && ! SCIPisFeasNegative(scip, newbound) )
+      {
          --(consdata->nfixednonzero);
 #ifdef SCIP_MORE_DEBUG
-      SCIPdebugMsg(scip, "Changed upper bound of variable <%s> from %g to %g (nfixednonzero: %d).\n",
-         SCIPvarGetName(SCIPeventGetVar(event)), oldbound, newbound, consdata->nfixednonzero);
+         SCIPdebugMsg(scip, "Changed upper bound of variable <%s> from %g to %g (nfixednonzero: %d).\n",
+            SCIPvarGetName(SCIPeventGetVar(event)), oldbound, newbound, consdata->nfixednonzero);
 #endif
+      }
       break;
 
    default:
@@ -524,9 +694,40 @@ SCIP_DECL_EVENTEXEC(eventExecIndicatorBound)
    }
    assert( 0 <= consdata->nfixednonzero && consdata->nfixednonzero <= 2 );
 
+   /* mark that some variable has changed */
+   conshdlrdata->boundhaschanged = TRUE;
+
    return SCIP_OKAY;
 }
 
+/** execute the event handler for getting variable bound changes on variables of linear constraint
+ *
+ * used for propagation of max activity of lincons to upper bound of slackvar; only important bounds for this purpose are catched
+ */
+static
+SCIP_DECL_EVENTEXEC(eventExecIndicatorLinconsBound)
+{
+   SCIP_CONSHDLRDATA* conshdlrdata;
+
+   assert( eventhdlr != NULL );
+   assert( eventdata != NULL );
+   assert( event != NULL );
+   assert( SCIPeventGetType(event) == SCIP_EVENTTYPE_UBTIGHTENED || SCIPeventGetType(event) == SCIP_EVENTTYPE_LBTIGHTENED );
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_LINCONSBOUND_NAME, SCIP_INVALIDCALL );
+
+#ifdef SCIP_MORE_DEBUG
+   SCIPdebugMsg(scip, "Changed upper bound of variable <%s> from %g to %g.\n",
+            SCIPvarGetName(SCIPeventGetVar(event)), SCIPeventGetOldbound(event), SCIPeventGetNewbound(event));
+#endif
+
+   /* mark that some variable has changed */
+   conshdlrdata = (SCIP_CONSHDLRDATA*)eventdata;
+   assert( conshdlrdata != NULL );
+   conshdlrdata->linconsboundschanged = TRUE;
+
+   return SCIP_OKAY;
+}
 
 /** exec the event handler for forcing a restart
  *
@@ -546,8 +747,9 @@ SCIP_DECL_EVENTEXEC(eventExecIndicatorRestart)
    assert( scip != NULL );
    assert( eventhdlr != NULL );
    assert( eventdata != NULL );
-   assert( strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_RESTART_NAME) == 0 );
    assert( event != NULL );
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_RESTART_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = (SCIP_CONSHDLRDATA*)eventdata;
    assert( conshdlrdata != NULL );
@@ -563,7 +765,8 @@ SCIP_DECL_EVENTEXEC(eventExecIndicatorRestart)
       SCIP_Real oldbound;
       SCIP_Real newbound;
 
-      assert( SCIPvarGetType(SCIPeventGetVar(event)) == SCIP_VARTYPE_BINARY );
+      assert( SCIPvarIsBinary(SCIPeventGetVar(event)) );
+      assert( !SCIPvarIsImpliedIntegral(SCIPeventGetVar(event)) );
       oldbound = SCIPeventGetOldbound(event);
       newbound = SCIPeventGetNewbound(event);
       assert( SCIPisIntegral(scip, oldbound) );
@@ -650,7 +853,8 @@ SCIP_DECL_CONFLICTFREE(conflictFreeIndicator)
 
    assert( scip != NULL );
    assert( conflicthdlr != NULL );
-   assert( strcmp(SCIPconflicthdlrGetName(conflicthdlr), CONFLICTHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconflicthdlrGetName(conflicthdlr), CONFLICTHDLR_NAME, SCIP_INVALIDCALL );
 
    conflicthdlrdata = SCIPconflicthdlrGetData(conflicthdlr);
    SCIPfreeBlockMemory(scip, &conflicthdlrdata);
@@ -675,9 +879,10 @@ SCIP_DECL_CONFLICTEXEC(conflictExecIndicator)
    int i;
 
    assert( conflicthdlr != NULL );
-   assert( strcmp(SCIPconflicthdlrGetName(conflicthdlr), CONFLICTHDLR_NAME) == 0 );
    assert( bdchginfos != NULL || nbdchginfos == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconflicthdlrGetName(conflicthdlr), CONFLICTHDLR_NAME, SCIP_INVALIDCALL );
 
    /* don't process already resolved conflicts */
    if ( resolved )
@@ -706,23 +911,19 @@ SCIP_DECL_CONFLICTEXEC(conflictExecIndicator)
 
       var = SCIPbdchginfoGetVar(bdchginfos[i]);
 
-      /* quick check for slack variable that is implicitly integral or continuous */
-      if ( SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT || SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS )
+      /* check string for slack variable */
+      if ( strstr(SCIPvarGetName(var), "indslack") != NULL )
       {
-         /* check string */
-         if ( strstr(SCIPvarGetName(var), "indslack") != NULL )
-         {
-            /* make sure that the slack variable occurs with its lower bound */
-            if ( SCIPboundtypeOpposite(SCIPbdchginfoGetBoundtype(bdchginfos[i])) != SCIP_BOUNDTYPE_LOWER )
-               break;
+         /* make sure that the slack variable occurs with its lower bound */
+         if ( SCIPboundtypeOpposite(SCIPbdchginfoGetBoundtype(bdchginfos[i])) != SCIP_BOUNDTYPE_LOWER )
+            break;
 
-            /* make sure that the lower bound is 0 */
-            if ( ! SCIPisFeasZero(scip, SCIPbdchginfoGetNewbound(bdchginfos[i])) )
-               break;
+         /* make sure that the lower bound is 0 */
+         if ( ! SCIPisFeasZero(scip, SCIPbdchginfoGetNewbound(bdchginfos[i])) )
+            break;
 
-            haveslack = TRUE;
-            continue;
-         }
+         haveslack = TRUE;
+         continue;
       }
 
       /* we only treat binary variables (other than slack variables) */
@@ -741,7 +942,8 @@ SCIP_DECL_CONFLICTEXEC(conflictExecIndicator)
       SCIPdebugMsg(scip, "Found conflict involving slack variables that can be remodelled.\n");
 
       assert( conflicthdlrdata->conshdlr != NULL );
-      assert( strcmp(SCIPconshdlrGetName(conflicthdlrdata->conshdlr), CONSHDLR_NAME) == 0 );
+
+      SCIP_STRINGEQ( SCIPconshdlrGetName(conflicthdlrdata->conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
       nconss = SCIPconshdlrGetNConss(conflicthdlrdata->conshdlr);
       conss = SCIPconshdlrGetConss(conflicthdlrdata->conshdlr);
@@ -758,8 +960,8 @@ SCIP_DECL_CONFLICTEXEC(conflictExecIndicator)
          SCIPdebugMsg(scip, " <%s> %s %g\n", SCIPvarGetName(var), SCIPbdchginfoGetBoundtype(bdchginfos[i]) == SCIP_BOUNDTYPE_LOWER ? ">=" : "<=",
             SCIPbdchginfoGetNewbound(bdchginfos[i]));
 
-         /* quick check for slack variable that is implicitly integral or continuous */
-         if ( (SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT || SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS) && strstr(SCIPvarGetName(var), "indslack") != NULL )
+         /* check string for slack variable */
+         if ( strstr(SCIPvarGetName(var), "indslack") != NULL )
          {
             SCIP_VAR* slackvar;
 
@@ -817,7 +1019,7 @@ SCIP_DECL_CONFLICTEXEC(conflictExecIndicator)
 #endif
 
          /* add constraint to SCIP */
-         SCIP_CALL( SCIPaddConflict(scip, node, cons, validnode, conftype, cutoffinvolved) );
+         SCIP_CALL( SCIPaddConflict(scip, node, &cons, validnode, conftype, cutoffinvolved) );
 
          *result = SCIP_CONSADDED;
       }
@@ -1330,7 +1532,8 @@ SCIP_RETCODE consdataEnsureAddLinConsSize(
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -1370,7 +1573,8 @@ SCIP_RETCODE initAlternativeLP(
    SCIP_Real rhs = -1.0;
 
    assert( scip != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -2299,7 +2503,8 @@ SCIP_RETCODE addAltLPConstraint(
    assert( conshdlr != NULL );
    assert( lincons != NULL );
    assert( colindex != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *colindex = -1;
 
@@ -2401,7 +2606,8 @@ SCIP_RETCODE addAltLPRow(
    assert( conshdlr != NULL );
    assert( row != NULL );
    assert( colindex != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* initialize data */
    *colindex = -1;
@@ -2468,7 +2674,8 @@ SCIP_RETCODE addObjcut(
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -2534,7 +2741,8 @@ SCIP_RETCODE deleteAltLPConstraint(
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -3111,7 +3319,7 @@ SCIP_RETCODE extendToCover(
             /* add cuts to pool if they are globally valid */
             if ( ! isLocal )
                SCIP_CALL( SCIPaddPoolCut(scip, row) );
-            SCIP_CALL( SCIPreleaseRow(scip, &row));
+            SCIP_CALL( SCIPreleaseRow(scip, &row) );
             ++(*nGen);
          }
          nnonviolated = 0;
@@ -3143,8 +3351,7 @@ SCIP_RETCODE consdataCreate(
    SCIP_CONSHDLR*        conshdlr,           /**< constraint handler */
    SCIP_CONSHDLRDATA*    conshdlrdata,       /**< constraint handler data */
    const char*           consname,           /**< name of constraint (or NULL) */
-   SCIP_CONSDATA**       consdata,           /**< pointer to linear constraint data */
-   SCIP_EVENTHDLR*       eventhdlrbound,     /**< event handler for bound change events */
+   SCIP_CONSDATA**       consdata,           /**< pointer to store constraint data */
    SCIP_EVENTHDLR*       eventhdlrrestart,   /**< event handler for handling restarts */
    SCIP_VAR*             binvar,             /**< binary variable (or NULL) */
    SCIP_Bool             activeone,          /**< whether the constraint is active on 1 or not */
@@ -3161,17 +3368,15 @@ SCIP_RETCODE consdataCreate(
    assert( conshdlrdata != NULL );
    assert( consdata != NULL );
    assert( slackvar != NULL );
-   assert( eventhdlrbound != NULL );
    assert( eventhdlrrestart != NULL );
 
-   /* if active on 0, the binary variable is reversed */
-   if ( activeone )
-   {
+   /* if active on 0, a provided binary variable is negated */
+   if ( activeone || binvar == NULL )
       binvarinternal = binvar;
-   }
    else
    {
-      SCIP_CALL ( SCIPgetNegatedVar(scip, binvar, &binvarinternal) );
+      assert( SCIPvarIsBinary(binvar) );
+      SCIP_CALL( SCIPgetNegatedVar(scip, binvar, &binvarinternal) );
    }
 
    /* create constraint data */
@@ -3186,6 +3391,9 @@ SCIP_RETCODE consdataCreate(
    (*consdata)->lincons = lincons;
    (*consdata)->implicationadded = FALSE;
    (*consdata)->slacktypechecked = FALSE;
+   (*consdata)->varswithevents = NULL;
+   (*consdata)->eventtypes = NULL;
+   (*consdata)->nevents = 0;
 
    /* if we are transformed, obtain transformed variables and catch events */
    if ( SCIPisTransformed(scip) )
@@ -3200,7 +3408,7 @@ SCIP_RETCODE consdataCreate(
          (*consdata)->binvar = var;
 
          /* check type */
-         if ( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY )
+         if ( !SCIPvarIsBinary(var) || SCIPvarIsImpliedIntegral(var) )
          {
             SCIPerrorMessage("Indicator variable <%s> is not binary %d.\n", SCIPvarGetName(var), SCIPvarGetType(var));
             return SCIP_ERROR;
@@ -3210,12 +3418,6 @@ SCIP_RETCODE consdataCreate(
           * to tighten its bounds, which is not allowed for multi-aggregated variables
           */
          SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, var) );
-
-         /* catch local bound change events on binary variable */
-         if ( linconsactive )
-         {
-            SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_BOUNDCHANGED, eventhdlrbound, (SCIP_EVENTDATA*)*consdata, NULL) );
-         }
 
          /* catch global bound change events on binary variable */
          if ( conshdlrdata->forcerestart )
@@ -3237,8 +3439,6 @@ SCIP_RETCODE consdataCreate(
       /* catch bound change events on slack variable and adjust nfixednonzero */
       if ( linconsactive )
       {
-         SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_BOUNDCHANGED, eventhdlrbound, (SCIP_EVENTDATA*)*consdata, NULL) );
-
          /* if slack variable is fixed to be nonzero */
          if ( SCIPisFeasPositive(scip, SCIPvarGetLbLocal(var)) )
             ++((*consdata)->nfixednonzero);
@@ -3281,7 +3481,7 @@ SCIP_RETCODE createVarUbs(
    int*                  ngen                /**< number of successful operations */
    )
 {
-   char name[50];
+   char name[50] = "";
    int c;
 
    assert( scip != NULL );
@@ -3309,8 +3509,6 @@ SCIP_RETCODE createVarUbs(
 
 #ifndef NDEBUG
          (void) SCIPsnprintf(name, 50, "couple%d", c);
-#else
-         name[0] = '\0';
 #endif
 
          SCIPdebugMsg(scip, "Insert coupling varbound constraint for indicator constraint <%s> (coeff: %f).\n", SCIPconsGetName(conss[c]), ub);
@@ -3332,14 +3530,6 @@ SCIP_RETCODE createVarUbs(
          {
             SCIPdebugMsg(scip, "Removing indicator constraint <%s>.\n", SCIPconsGetName(conss[c]));
             assert( ! SCIPconsIsModifiable(conss[c]) );
-
-            /* mark linear constraint to be upgrade-able */
-            if ( SCIPconsIsActive(consdata->lincons) )
-            {
-               SCIPconsAddUpgradeLocks(consdata->lincons, -1);
-               assert( SCIPconsGetNUpgradeLocks(consdata->lincons) == 0 );
-            }
-
             SCIP_CALL( SCIPdelCons(scip, conss[c]) );
          }
 
@@ -3361,8 +3551,8 @@ SCIP_RETCODE presolRoundIndicator(
    SCIP_Bool             dualreductions,     /**< should dual reductions be performed? */
    SCIP_Bool*            cutoff,             /**< whether a cutoff happened */
    SCIP_Bool*            success,            /**< whether we performed a successful reduction */
-   int*                  ndelconss,          /**< number of deleted constraints */
-   int*                  nfixedvars          /**< number of fixed variables */
+   int*                  ndelconss,          /**< pointer to store the number of deleted constraints */
+   int*                  nfixedvars          /**< pointer to store the number of fixed variables */
    )
 {
    SCIP_Bool infeasible;
@@ -3401,13 +3591,6 @@ SCIP_RETCODE presolRoundIndicator(
       if ( fixed )
          ++(*nfixedvars);
 
-      /* mark linear constraint to be update-able */
-      if ( SCIPconsIsActive(consdata->lincons) )
-      {
-         SCIPconsAddUpgradeLocks(consdata->lincons, -1);
-         assert( SCIPconsGetNUpgradeLocks(consdata->lincons) == 0 );
-      }
-
       /* delete indicator constraint (leave linear constraint) */
       assert( ! SCIPconsIsModifiable(cons) );
       SCIP_CALL( SCIPdelCons(scip, cons) );
@@ -3420,13 +3603,6 @@ SCIP_RETCODE presolRoundIndicator(
    if ( SCIPvarGetUbLocal(consdata->binvar) < 0.5 )
    {
       SCIPdebugMsg(scip, "Presolving <%s>: Binary variable <%s> fixed to 0, deleting indicator constraint.\n", SCIPconsGetName(cons), SCIPvarGetName(consdata->binvar));
-
-      /* mark linear constraint to be update-able */
-      if ( SCIPconsIsActive(consdata->lincons) )
-      {
-         SCIPconsAddUpgradeLocks(consdata->lincons, -1);
-         assert( SCIPconsGetNUpgradeLocks(consdata->lincons) == 0 );
-      }
 
       /* delete indicator constraint */
       assert( ! SCIPconsIsModifiable(cons) );
@@ -3456,13 +3632,6 @@ SCIP_RETCODE presolRoundIndicator(
       if ( fixed )
          ++(*nfixedvars);
 
-      /* mark linear constraint to be update-able */
-      if ( SCIPconsIsActive(consdata->lincons) )
-      {
-         SCIPconsAddUpgradeLocks(consdata->lincons, -1);
-         assert( SCIPconsGetNUpgradeLocks(consdata->lincons) == 0 );
-      }
-
       /* delete constraint */
       assert( ! SCIPconsIsModifiable(cons) );
       SCIP_CALL( SCIPdelCons(scip, cons) );
@@ -3488,9 +3657,9 @@ SCIP_RETCODE presolRoundIndicator(
          if ( obj <= 0.0 )
          {
             /* In this case we would like to fix the binary variable to 1, if it is not locked up
-               except by this indicator constraint. If more than one indicator constraint is
-               effected, we have to hope that they are all fulfilled - in this case the last
-               constraint will fix the binary variable to 1. */
+             * except by this indicator constraint. If more than one indicator constraint is
+             * affected, we have to hope that they are all fulfilled - in this case the last
+             * constraint will fix the binary variable to 1. */
             if ( SCIPvarGetNLocksUpType(binvar, SCIP_LOCKTYPE_MODEL) <= 1 )
             {
                if ( SCIPvarGetUbGlobal(binvar) > 0.5 )
@@ -3505,10 +3674,11 @@ SCIP_RETCODE presolRoundIndicator(
                }
             }
          }
+
          if ( obj >= 0.0 )
          {
             /* In this case we would like to fix the binary variable to 0, if it is not locked down
-               (should also have been performed by other dual reductions). */
+             * (should also have been performed by other dual reductions). */
             if ( SCIPvarGetNLocksDownType(binvar, SCIP_LOCKTYPE_MODEL) == 0 )
             {
                if ( SCIPvarGetLbGlobal(binvar) < 0.5 )
@@ -3524,13 +3694,6 @@ SCIP_RETCODE presolRoundIndicator(
       }
 
       SCIPdebugMsg(scip, "Presolving <%s>: Slack variable fixed to zero, delete redundant indicator constraint.\n", SCIPconsGetName(cons));
-
-      /* mark linear constraint to be upgrade-able */
-      if ( SCIPconsIsActive(consdata->lincons) )
-      {
-         SCIPconsAddUpgradeLocks(consdata->lincons, -1);
-         assert( SCIPconsGetNUpgradeLocks(consdata->lincons) == 0 );
-      }
 
       /* delete constraint */
       assert( ! SCIPconsIsModifiable(cons) );
@@ -3558,8 +3721,8 @@ SCIP_RETCODE presolRoundIndicator(
 
          /* we need to update the events and locks */
          assert( conshdlrdata->eventhdlrbound != NULL );
-         SCIP_CALL( SCIPdropVarEvent(scip, consdata->binvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) consdata, -1) );
-         SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) consdata, NULL) );
+         SCIP_CALL( SCIPdropVarEvent(scip, consdata->binvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) cons, -1) );
+         SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) cons, NULL) );
 
          /* We also need to update the events and locks if restart is forced, since global bound change events on binary
           * variables are also caught in this case. If it would not be updated and forcerestart = TRUE, then an event
@@ -3576,7 +3739,9 @@ SCIP_RETCODE presolRoundIndicator(
          SCIP_CALL( SCIPaddVarLocksType(scip, consdata->binvar, SCIP_LOCKTYPE_MODEL, 0, -1) );
          SCIP_CALL( SCIPaddVarLocksType(scip, var, SCIP_LOCKTYPE_MODEL, 0, 1) );
 
-         /* change binvary variable */
+         /* change binary variable */
+         SCIP_CALL( SCIPcaptureVar(scip, var) );
+         SCIP_CALL( SCIPreleaseVar(scip, &consdata->binvar) );
          consdata->binvar = var;
       }
    }
@@ -3621,8 +3786,8 @@ SCIP_RETCODE presolRoundIndicator(
 
          /* we need to update the events, locks, and captures */
          assert( conshdlrdata->eventhdlrbound != NULL );
-         SCIP_CALL( SCIPdropVarEvent(scip, consdata->slackvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) consdata, -1) );
-         SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) consdata, NULL) );
+         SCIP_CALL( SCIPdropVarEvent(scip, consdata->slackvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) cons, -1) );
+         SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) cons, NULL) );
 
          SCIP_CALL( SCIPunlockVarCons(scip, consdata->slackvar, cons, FALSE, TRUE) );
          SCIP_CALL( SCIPlockVarCons(scip, var, cons, FALSE, TRUE) );
@@ -3690,6 +3855,7 @@ SCIP_RETCODE propIndicator(
    SCIP*                 scip,               /**< SCIP pointer */
    SCIP_CONS*            cons,               /**< constraint */
    SCIP_CONSDATA*        consdata,           /**< constraint data */
+   SCIP_CONSHDLRDATA*    conshdlrdata,       /**< constraint handler data */
    SCIP_Bool             dualreductions,     /**< should dual reductions be performed? */
    SCIP_Bool             addopposite,        /**< add opposite inequalities if binary var = 0? */
    SCIP_Bool*            cutoff,             /**< whether a cutoff happened */
@@ -3715,6 +3881,12 @@ SCIP_RETCODE propIndicator(
    assert( consdata->slackvar != NULL );
    assert( consdata->binvar != NULL );
    assert( SCIPisFeasGE(scip, SCIPvarGetLbLocal(consdata->slackvar), 0.0) );
+
+   /* increase age of constraint; age will be reset to zero, if a conflict or a propagation was found */
+   if ( ! SCIPinRepropagation(scip) )
+   {
+      SCIP_CALL( SCIPincConsAge(scip, cons) );
+   }
 
    /* if both slackvar and binvar are fixed to be nonzero */
    if ( consdata->nfixednonzero > 1 )
@@ -3746,10 +3918,6 @@ SCIP_RETCODE propIndicator(
    /* if exactly one of the variables is fixed to be nonzero */
    if ( consdata->nfixednonzero == 1 )
    {
-      /* increase age of constraint; age is reset to zero, if a conflict or a propagation was found */
-      if ( ! SCIPinRepropagation(scip) )
-         SCIP_CALL( SCIPincConsAge(scip, cons) );
-
       /* if binvar is fixed to be nonzero */
       if ( SCIPvarGetLbLocal(consdata->binvar) > 0.5 )
       {
@@ -3786,20 +3954,9 @@ SCIP_RETCODE propIndicator(
          }
       }
 
-      /* reset constraint age counter */
-      if ( *nGen > 0 )
-         SCIP_CALL( SCIPresetConsAge(scip, cons) );
-
       /* remove constraint if we are not in probing */
       if ( ! SCIPinProbing(scip) )
       {
-         /* mark linear constraint to be update-able */
-         if ( SCIPgetStage(scip) == SCIP_STAGE_PRESOLVING && SCIPconsIsActive(consdata->lincons) )
-         {
-            SCIPconsAddUpgradeLocks(consdata->lincons, -1);
-            assert( SCIPconsGetNUpgradeLocks(consdata->lincons) == 0 );
-         }
-
          /* delete constraint locally */
          assert( ! SCIPconsIsModifiable(cons) );
          SCIP_CALL( SCIPdelConsLocal(scip, cons) );
@@ -3894,11 +4051,16 @@ SCIP_RETCODE propIndicator(
             }
          }
 
-         SCIP_CALL( SCIPdelConsLocal(scip, cons) );
+         /* remove constraint if we are not in probing */
+         if ( ! SCIPinProbing(scip) )
+         {
+            /* delete constraint locally */
+            assert( ! SCIPconsIsModifiable(cons) );
+            SCIP_CALL( SCIPdelConsLocal(scip, cons) );
+         }
       }
-
       /* if the slack variable is fixed to zero */
-      if ( SCIPisFeasZero(scip, SCIPvarGetUbLocal(consdata->slackvar)) )
+      else if ( SCIPisFeasZero(scip, SCIPvarGetUbLocal(consdata->slackvar)) )
       {
          /* perform dual reduction - if required */
          if ( dualreductions )
@@ -3914,9 +4076,9 @@ SCIP_RETCODE propIndicator(
             if ( obj <= 0.0 )
             {
                /* In this case we would like to fix the binary variable to 1, if it is not locked up
-                  except by this indicator constraint. If more than one indicator constraint is
-                  affected, we have to hope that they are all fulfilled - in this case the last
-                  constraint will fix the binary variable to 1. */
+                * except by this indicator constraint. If more than one indicator constraint is
+                * affected, we have to hope that they are all fulfilled - in this case the last
+                * constraint will fix the binary variable to 1. */
                if ( SCIPvarGetNLocksUpType(binvar, SCIP_LOCKTYPE_MODEL) <= 1 )
                {
                   if ( SCIPvarGetUbLocal(binvar) > 0.5 )
@@ -3931,10 +4093,11 @@ SCIP_RETCODE propIndicator(
                   }
                }
             }
+
             if ( obj >= 0.0 )
             {
                /* In this case we would like to fix the binary variable to 0, if it is not locked down
-                  (should also have been performed by other dual reductions). */
+                * (should also have been performed by other dual reductions). */
                if ( SCIPvarGetNLocksDownType(binvar, SCIP_LOCKTYPE_MODEL) == 0 )
                {
                   if ( SCIPvarGetLbLocal(binvar) < 0.5 )
@@ -3957,22 +4120,111 @@ SCIP_RETCODE propIndicator(
          /* remove constraint if we are not in probing */
          if ( ! SCIPinProbing(scip) )
          {
-            /* mark linear constraint to be update-able */
-            if ( SCIPgetStage(scip) == SCIP_STAGE_PRESOLVING && SCIPconsIsActive(consdata->lincons) )
-            {
-               SCIPconsAddUpgradeLocks(consdata->lincons, -1);
-               assert( SCIPconsGetNUpgradeLocks(consdata->lincons) == 0 );
-            }
-
             SCIP_CALL( SCIPdelConsLocal(scip, cons) );
          }
-         SCIP_CALL( SCIPresetConsAge(scip, cons) );
       }
 
       /* Note that because of possible multi-aggregation we cannot simply remove the indicator
        * constraint if the linear constraint is not active or disabled - see the note in @ref
        * PREPROC and consPresolIndicator(). Moreover, it would drastically increase memory
        * consumption, because the linear constraints have to be stored in each node. */
+   }
+
+   /* propagate maximal activity of linear constraint to upper bound of slack variable
+    *
+    * It is especially worth to tighten the upper bound if it is greater than maxcouplingvalue or sepacouplingvalue.
+    * But do not tighten it if slackvar is locked down by other constraints,
+    * or if it has a nonzero coefficient in the objective function.
+    *
+    * ax - c * s <= rhs  ->  s <= (maxActivity(ax) - rhs) / c;
+    */
+   if ( (SCIPvarGetUbLocal(consdata->slackvar) > conshdlrdata->maxcouplingvalue
+         || SCIPvarGetUbLocal(consdata->slackvar) > conshdlrdata->sepacouplingvalue)
+      && SCIPvarGetNLocksDownType(consdata->slackvar, SCIP_LOCKTYPE_MODEL) <= 1
+      && SCIPvarGetObj(consdata->slackvar) == 0.0 && SCIPconsIsActive(consdata->lincons) )
+   {
+      SCIP_VAR** linconsvars;
+      SCIP_Real* linconsvals;
+      SCIP_Real maxactivity = 0.0;
+      SCIP_Real coeffslack = SCIP_INVALID;   /* -c */
+      SCIP_Real newub;
+      SCIP_Real rhs;
+      int nlinconsvars;
+      int j;
+
+      nlinconsvars = SCIPgetNVarsLinear(scip, consdata->lincons);
+      linconsvars = SCIPgetVarsLinear(scip, consdata->lincons);
+      linconsvals = SCIPgetValsLinear(scip, consdata->lincons);
+
+      /* calculate maximal activity of linear constraint without slackvar */
+      for (j = 0; j < nlinconsvars; ++j)
+      {
+         SCIP_VAR* var;
+         SCIP_Real val;
+         SCIP_Real bound;
+
+         val = linconsvals[j];
+         assert( ! SCIPisZero(scip, val) );
+
+         var = linconsvars[j];
+         assert( var != NULL );
+
+         /* store slackvar coefficient */
+         if ( var == consdata->slackvar )
+         {
+            coeffslack = val;
+            continue;
+         }
+
+         if ( val > 0.0 )
+            bound = SCIPvarGetUbLocal(var);
+         else
+            bound = SCIPvarGetLbLocal(var);
+
+         if ( SCIPisInfinity(scip, REALABS(bound)) )
+         {
+            maxactivity = SCIPinfinity(scip);
+            break;
+         }
+         else
+            maxactivity += val * bound;
+      }
+
+      /* continue only if maxactivity is not infinity */
+      if ( !SCIPisInfinity(scip, maxactivity) && coeffslack != SCIP_INVALID && coeffslack < 0.0 )  /*lint !e777*/
+      {
+         rhs = SCIPgetRhsLinear(scip, consdata->lincons);
+
+         /* continue if rhs is not finite; happens, e.g., if variables are multiaggregated; we would need the minimal activity in this case */
+         if ( !SCIPisInfinity(scip, rhs) )
+         {
+            /* divide by coeff of slackvar */
+            newub = (maxactivity - rhs) / (-1.0 * coeffslack);
+            assert( !SCIPisInfinity(scip, newub) );
+
+            /* adjust bound if slackvar is (implicit) integer */
+            newub = SCIPadjustedVarUb(scip, consdata->slackvar, newub);
+
+            if ( SCIPisFeasLT(scip, newub, SCIPvarGetUbLocal(consdata->slackvar))
+               && newub > SCIPvarGetLbLocal(consdata->slackvar) )
+            {
+               SCIPdebugMsg(scip, "Adjusting upper bound of slack variable <%s> to %g for indicator constraint <%s>.\n",
+                  SCIPvarGetName(consdata->slackvar), newub, SCIPconsGetName(cons));
+
+               /* propagate bound */
+               SCIP_CALL( SCIPinferVarUbCons(scip, consdata->slackvar, newub, cons, 3, FALSE, &infeasible, &tightened) );
+               assert( !infeasible );
+               if ( tightened )
+                  ++(*nGen);
+            }
+         }
+      }
+   }
+
+   /* reset constraint age counter */
+   if ( *nGen > 0 )
+   {
+      SCIP_CALL( SCIPresetConsAge(scip, cons) );
    }
 
    return SCIP_OKAY;
@@ -4107,8 +4359,8 @@ SCIP_RETCODE enforceIndicators(
    SCIP_RESULT*          result              /**< result */
    )
 {
-   SCIP_CONSDATA* consdata;
    SCIP_CONSHDLRDATA* conshdlrdata;
+   SCIP_CONSDATA* consdata;
    SCIP_NODE* node1;
    SCIP_NODE* node2;
    SCIP_VAR* slackvar;
@@ -4116,6 +4368,7 @@ SCIP_RETCODE enforceIndicators(
    SCIP_CONS* branchCons = NULL;
    SCIP_Real maxSlack = -1.0;
    SCIP_Bool someLinconsNotActive = FALSE;
+   SCIP_Bool dualreductions;
    int c;
 
    assert( scip != NULL );
@@ -4131,9 +4384,7 @@ SCIP_RETCODE enforceIndicators(
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 
-#ifdef SCIP_OUTPUT
-   SCIP_CALL( SCIPwriteTransProblem(scip, "ind.cip", "cip", FALSE) );
-#endif
+   dualreductions = conshdlrdata->dualreductions && SCIPallowStrongDualReds(scip);
 
    /* check each constraint */
    for (c = 0; c < nconss; ++c)
@@ -4155,9 +4406,7 @@ SCIP_RETCODE enforceIndicators(
       }
 
       /* first perform propagation (it might happen that standard propagation is turned off) */
-      SCIP_CALL( propIndicator(scip, conss[c], consdata,
-            conshdlrdata->dualreductions && SCIPallowStrongDualReds(scip), conshdlrdata->addopposite,
-            &cutoff, &cnt) );
+      SCIP_CALL( propIndicator(scip, conss[c], consdata, conshdlrdata, dualreductions, conshdlrdata->addopposite, &cutoff, &cnt) );
       if ( cutoff )
       {
          SCIPdebugMsg(scip, "Propagation in enforcing <%s> detected cutoff.\n", SCIPconsGetName(conss[c]));
@@ -4389,11 +4638,8 @@ SCIP_RETCODE separateIISRounding(
 
          /* check whether complementary (negated) variable is present as well */
          binvarneg = SCIPvarGetNegatedVar(consdata->binvar);
-         assert( binvarneg != NULL );
-
-         /* negated variable is present as well */
          assert( conshdlrdata->binvarhash != NULL );
-         if ( SCIPhashmapExists(conshdlrdata->binvarhash, (void*) binvarneg) )
+         if ( binvarneg != NULL && SCIPhashmapExists(conshdlrdata->binvarhash, (void*) binvarneg) )
          {
             SCIP_Real binvarnegval = SCIPgetVarSol(scip, binvarneg);
 
@@ -4677,7 +4923,7 @@ SCIP_RETCODE separatePerspective(
 #endif
             SCIP_CALL( SCIPaddRow(scip, row, FALSE, &infeasible) );
             assert( ! infeasible );
-            SCIP_CALL( SCIPreleaseRow(scip, &row));
+            SCIP_CALL( SCIPreleaseRow(scip, &row) );
             SCIP_CALL( SCIPresetConsAge(scip, conss[c]) );
             ++(*nGen);
          }
@@ -4797,7 +5043,7 @@ SCIP_RETCODE separateIndicators(
 #endif
                SCIP_CALL( SCIPaddRow(scip, row, FALSE, &infeasible) );
                assert( ! infeasible );
-               SCIP_CALL( SCIPreleaseRow(scip, &row));
+               SCIP_CALL( SCIPreleaseRow(scip, &row) );
 
                SCIP_CALL( SCIPresetConsAge(scip, conss[c]) );
                *result = SCIP_SEPARATED;
@@ -4876,6 +5122,9 @@ void initConshdlrData(
 {
    assert( conshdlrdata != NULL );
 
+   conshdlrdata->linconsevents = FALSE;
+   conshdlrdata->linconsboundschanged = TRUE;
+   conshdlrdata->boundhaschanged = TRUE;
    conshdlrdata->removable = TRUE;
    conshdlrdata->scaled = FALSE;
    conshdlrdata->altlp = NULL;
@@ -4933,8 +5182,9 @@ SCIP_DECL_LINCONSUPGD(linconsUpgdIndicator)
 
    assert( scip != NULL );
    assert( upgdcons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "linear") == 0 );
    assert( ! SCIPconsIsModifiable(cons) );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "linear", SCIP_INVALIDCALL );
 
    /* do not upgrade if there are at most 2 variables (2 variables should be upgraded to a varbound constraint) */
    if ( nvars <= 2 )
@@ -5153,8 +5403,9 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyIndicator)
 {  /*lint --e{715}*/
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( valid != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrIndicator(scip) );
@@ -5173,7 +5424,8 @@ SCIP_DECL_CONSINIT(consInitIndicator)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -5195,15 +5447,46 @@ static
 SCIP_DECL_CONSEXIT(consExitIndicator)
 {  /*lint --e{715}*/
    SCIP_CONSHDLRDATA* conshdlrdata;
+   SCIP_CONSDATA* consdata;
+   int i;
+   int j;
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
 
    if ( conshdlrdata->binvarhash != NULL )
       SCIPhashmapFree(&conshdlrdata->binvarhash);
+
+   if ( conshdlrdata->binslackvarhash != NULL )
+      SCIPhashmapFree(&conshdlrdata->binslackvarhash);
+
+   /* drop bound change events on variables of linear constraints */
+   for (i = 0; i < nconss; i++)
+   {
+      consdata = SCIPconsGetData(conss[i]);
+      assert( consdata != NULL );
+
+      if ( consdata->varswithevents != NULL )
+      {
+         assert( consdata->eventtypes != NULL );
+         assert( consdata->lincons != NULL );
+
+         for (j = 0; j < consdata->nevents; ++j)
+         {
+            SCIP_CALL( SCIPdropVarEvent(scip, consdata->varswithevents[j], consdata->eventtypes[j], conshdlrdata->eventhdlrlinconsbound, (SCIP_EVENTDATA*) conshdlrdata, -1) );
+         }
+         SCIPfreeBlockMemoryArray(scip, &consdata->varswithevents, consdata->nevents);
+         SCIPfreeBlockMemoryArray(scip, &consdata->eventtypes, consdata->nevents);
+
+         consdata->nevents = 0;
+         assert( consdata->varswithevents == NULL );
+         assert( consdata->eventtypes == NULL );
+      }
+   }
 
    SCIPfreeBlockMemoryArrayNull(scip, &conshdlrdata->addlincons, conshdlrdata->maxaddlincons);
    conshdlrdata->maxaddlincons = 0;
@@ -5222,7 +5505,8 @@ SCIP_DECL_CONSFREE(consFreeIndicator)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -5256,7 +5540,8 @@ SCIP_DECL_CONSINITSOL(consInitsolIndicator)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    if ( SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL || SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE ||
         SCIPgetStatus(scip) == SCIP_STATUS_UNBOUNDED || SCIPgetStatus(scip) == SCIP_STATUS_INFORUNBD )
@@ -5267,6 +5552,8 @@ SCIP_DECL_CONSINITSOL(consInitsolIndicator)
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
    assert( conshdlrdata->slackhash == NULL );
+
+   conshdlrdata->boundhaschanged = TRUE;  /* make sure that we propagate at the beginning */
 
    SCIP_CALL( SCIPgetCharParam(scip, "separating/efficacynorm", &conshdlrdata->normtype) );
 
@@ -5572,7 +5859,8 @@ SCIP_DECL_CONSEXITSOL(consExitsolIndicator)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -5643,11 +5931,27 @@ SCIP_DECL_CONSDELETE(consDeleteIndicator)
    assert( conshdlr != NULL );
    assert( cons != NULL );
    assert( consdata != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
 #ifdef SCIP_MORE_DEBUG
    SCIPdebugMsg(scip, "Deleting indicator constraint <%s>.\n", SCIPconsGetName(cons) );
 #endif
+
+   /* Make sure that the hash for binary variables is freed. If we read a problem and then another problem without
+    * solving (transforming) between, then no callback of constraint handlers are called. Thus, we cannot easily free the
+    * hash map there. */
+   if ( SCIPconshdlrGetNConss(conshdlr) == 0 )
+   {
+      SCIP_CONSHDLRDATA* conshdlrdata;
+
+      /* get constraint handler data */
+      conshdlrdata = SCIPconshdlrGetData(conshdlr);
+      assert( conshdlrdata != NULL );
+
+      if ( conshdlrdata->binslackvarhash != NULL )
+         SCIPhashmapFree(&conshdlrdata->binslackvarhash);
+   }
 
    /* drop events on transformed variables */
    if ( SCIPconsIsTransformed(cons) )
@@ -5673,9 +5977,9 @@ SCIP_DECL_CONSDELETE(consDeleteIndicator)
          {
             assert( conshdlrdata->eventhdlrbound != NULL );
             SCIP_CALL( SCIPdropVarEvent(scip, (*consdata)->binvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound,
-                  (SCIP_EVENTDATA*)*consdata, -1) );
+                  (SCIP_EVENTDATA*) cons, -1) );
             SCIP_CALL( SCIPdropVarEvent(scip, (*consdata)->slackvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound,
-                  (SCIP_EVENTDATA*)*consdata, -1) );
+                  (SCIP_EVENTDATA*) cons, -1) );
          }
          if ( conshdlrdata->forcerestart )
          {
@@ -5683,13 +5987,45 @@ SCIP_DECL_CONSDELETE(consDeleteIndicator)
             SCIP_CALL( SCIPdropVarEvent(scip, (*consdata)->binvar, SCIP_EVENTTYPE_GBDCHANGED, conshdlrdata->eventhdlrrestart,
                   (SCIP_EVENTDATA*) conshdlrdata, -1) );
          }
+
+         /* drop bound change events on variables of linear constraints */
+         if ( conshdlrdata->linconsevents && (*consdata)->linconsactive && (*consdata)->varswithevents != NULL )
+         {
+            int j;
+            assert( cons != NULL );
+            assert( (*consdata)->eventtypes != NULL );
+            assert( (*consdata)->lincons != NULL );
+
+            for (j = 0; j < (*consdata)->nevents; ++j)
+            {
+               assert( !SCIPvarIsDeleted((*consdata)->varswithevents[j]) );
+               SCIP_CALL( SCIPdropVarEvent(scip, (*consdata)->varswithevents[j], (*consdata)->eventtypes[j], conshdlrdata->eventhdlrlinconsbound, (SCIP_EVENTDATA*) conshdlrdata, -1) );
+            }
+            SCIPfreeBlockMemoryArray(scip, &(*consdata)->varswithevents, (*consdata)->nevents);
+            SCIPfreeBlockMemoryArray(scip, &(*consdata)->eventtypes, (*consdata)->nevents);
+
+            (*consdata)->nevents = 0;
+            assert( (*consdata)->varswithevents == NULL );
+            assert( (*consdata)->eventtypes == NULL );
+         }
       }
    }
 
    /* Can there be cases where lincons is NULL, e.g., if presolve found the problem infeasible? */
    assert( (*consdata)->lincons != NULL );
 
-   /* release linear constraint and slack variable */
+   /* mark linear constraint to be upgrade-able */
+   if ( SCIPconsIsActive((*consdata)->lincons) )
+   {
+      SCIPconsAddUpgradeLocks((*consdata)->lincons, -1);
+      assert( SCIPconsGetNUpgradeLocks((*consdata)->lincons) == 0 );
+   }
+
+   /* release binary variable, slack variable, and linear constraint */
+   if( (*consdata)->binvar != NULL )
+   {
+      SCIP_CALL( SCIPreleaseVar(scip, &(*consdata)->binvar) );
+   }
    SCIP_CALL( SCIPreleaseVar(scip, &(*consdata)->slackvar) );
    SCIP_CALL( SCIPreleaseCons(scip, &(*consdata)->lincons) );
 
@@ -5710,9 +6046,10 @@ SCIP_DECL_CONSTRANS(consTransIndicator)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( sourcecons != NULL );
    assert( targetcons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* get constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -5738,7 +6075,7 @@ SCIP_DECL_CONSTRANS(consTransIndicator)
    /* check for linear constraint */
    if ( sourcedata->lincons == NULL )
    {
-      SCIPerrorMessage("The indicator constraint <%s> needs a linear constraint variable.\n", SCIPconsGetName(sourcecons));
+      SCIPerrorMessage("The indicator constraint <%s> needs a linear constraint.\n", SCIPconsGetName(sourcecons));
       return SCIP_INVALIDDATA;
    }
    assert( sourcedata->lincons != NULL );
@@ -5747,12 +6084,13 @@ SCIP_DECL_CONSTRANS(consTransIndicator)
    /* create constraint data */
    consdata = NULL;
    /* Note that the constraint has activeone = TRUE, since the binary variable has been negated already if needed. */
-   SCIP_CALL( consdataCreate(scip, conshdlr, conshdlrdata, SCIPconsGetName(sourcecons), &consdata, conshdlrdata->eventhdlrbound,
-         conshdlrdata->eventhdlrrestart, sourcedata->binvar, TRUE, sourcedata->lessthanineq, sourcedata->slackvar, sourcedata->lincons, sourcedata->linconsactive) );
+   SCIP_CALL( consdataCreate(scip, conshdlr, conshdlrdata, SCIPconsGetName(sourcecons), &consdata, conshdlrdata->eventhdlrrestart,
+         sourcedata->binvar, TRUE, sourcedata->lessthanineq, sourcedata->slackvar, sourcedata->lincons, sourcedata->linconsactive) );
    consdata->activeone = sourcedata->activeone;
    assert( consdata != NULL );
 
-   /* capture slack variable and linear constraint */
+   /* capture binary variable, slack variable, and linear constraint */
+   SCIP_CALL( SCIPcaptureVar(scip, consdata->binvar) );
    SCIP_CALL( SCIPcaptureVar(scip, consdata->slackvar) );
    SCIP_CALL( SCIPcaptureCons(scip, consdata->lincons) );
 
@@ -5764,6 +6102,14 @@ SCIP_DECL_CONSTRANS(consTransIndicator)
          SCIPconsIsPropagated(sourcecons), SCIPconsIsLocal(sourcecons),
          SCIPconsIsModifiable(sourcecons), SCIPconsIsDynamic(sourcecons),
          SCIPconsIsRemovable(sourcecons), SCIPconsIsStickingAtNode(sourcecons)) );
+
+   /* catch local bound change events on binary variable */
+   if ( sourcedata->linconsactive )
+   {
+      assert( SCIPisTransformed(scip) );
+      SCIP_CALL( SCIPcatchVarEvent(scip, consdata->binvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) *targetcons, NULL) );
+      SCIP_CALL( SCIPcatchVarEvent(scip, consdata->slackvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) *targetcons, NULL) );
+   }
 
    /* make sure that binary variable hash exists */
    if ( conshdlrdata->sepaalternativelp )
@@ -5794,7 +6140,8 @@ SCIP_DECL_CONSINITPRE(consInitpreIndicator)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    if ( SCIPgetStatus(scip) != SCIP_STATUS_UNKNOWN )
       return SCIP_OKAY;
@@ -5815,7 +6162,8 @@ SCIP_DECL_CONSINITPRE(consInitpreIndicator)
 
       /* if not happened already, get transformed linear constraint */
       assert( consdata->lincons != NULL );
-      assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(consdata->lincons)), "linear") == 0 );
+
+      SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(consdata->lincons)), "linear", SCIP_INVALIDCALL );
 
       /* in a restart the linear constraint might already be transformed */
       if ( ! SCIPconsIsTransformed(consdata->lincons) )
@@ -5863,10 +6211,12 @@ SCIP_DECL_CONSPRESOL(consPresolIndicator)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
 
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
    *result = SCIP_DIDNOTRUN;
+
    /* get constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -5904,8 +6254,9 @@ SCIP_DECL_CONSPRESOL(consPresolIndicator)
 
          assert( consdata->lincons != NULL );
          assert( consdata->slackvar != NULL );
-         assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(consdata->lincons)), "linear") == 0 );
          assert( SCIPconsIsTransformed(consdata->lincons) );
+
+         SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(consdata->lincons)), "linear", SCIP_INVALIDCALL );
 
          /* add implications if not yet done */
          if ( ! consdata->implicationadded )
@@ -5925,12 +6276,11 @@ SCIP_DECL_CONSPRESOL(consPresolIndicator)
             }
          }
 
-         /* check type of slack variable if not yet done */
-         if ( ! consdata->slacktypechecked )
+         /* determine integrality of slack variable if not yet done */
+         if ( !consdata->slacktypechecked )
          {
             consdata->slacktypechecked = TRUE;
-            /* check if slack variable can be made implicit integer. */
-            if ( SCIPvarGetType(consdata->slackvar) == SCIP_VARTYPE_CONTINUOUS )
+            if ( !SCIPvarIsImpliedIntegral(consdata->slackvar) )
             {
                SCIP_Real* vals;
                SCIP_VAR** vars;
@@ -5959,7 +6309,6 @@ SCIP_DECL_CONSPRESOL(consPresolIndicator)
                /* something is strange if the slack variable does not appear in the linear constraint (possibly because it is an artificial constraint) */
                if ( j == nvars && foundslackvar )
                {
-                  SCIP_Bool infeasible;
                   SCIP_Real lb;
                   SCIP_Real ub;
 
@@ -5967,15 +6316,17 @@ SCIP_DECL_CONSPRESOL(consPresolIndicator)
                   ub = SCIPvarGetUbGlobal(consdata->slackvar);
                   if ( (SCIPisInfinity(scip, -lb) || SCIPisIntegral(scip, lb)) && (SCIPisInfinity(scip, ub) || SCIPisIntegral(scip, ub)) )
                   {
-                     SCIP_CALL( SCIPchgVarType(scip, consdata->slackvar, SCIP_VARTYPE_IMPLINT, &infeasible) );
+                     SCIP_Bool infeasible;
+
+                     SCIP_CALL( SCIPchgVarImplType(scip, consdata->slackvar, SCIP_IMPLINTTYPE_WEAK, &infeasible) );
                      /* don't assert feasibility here because the presolver should detect infeasibility */
                   }
                   else
                   {
-                     /* It can happen that the bounds of the slack variable have been changed to be non-integral in
+                     /* it can happen that the bounds of the slack variable have been changed to be non-integral in
                       * previous presolving steps. We then might get a problem with tightening the bounds. In this case,
-                      * we just leave the slack variable to be continuous. */
-                     SCIPdebugMsg(scip, "Cannot change type of slack variable (<%s>) to IMPLINT, since global bound is non-integral: (%g, %g).\n",
+                      * we just leave the slack variable to be continuous */
+                     SCIPdebugMsg(scip, "Cannot declare slack variable (<%s>) weakly implied integral, since global bound is non-integral: (%g, %g).\n",
                         SCIPvarGetName(consdata->slackvar), SCIPvarGetLbGlobal(consdata->slackvar), SCIPvarGetUbGlobal(consdata->slackvar));
                   }
                }
@@ -6039,7 +6390,8 @@ SCIP_DECL_CONSINITLP(consInitlpIndicator)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -6117,7 +6469,7 @@ SCIP_DECL_CONSINITLP(consInitlpIndicator)
             SCIP_CALL( SCIPprintRow(scip, row, NULL) );
 #endif
             SCIP_CALL( SCIPaddRow(scip, row, FALSE, infeasible) );
-            SCIP_CALL( SCIPreleaseRow(scip, &row));
+            SCIP_CALL( SCIPreleaseRow(scip, &row) );
          }
       }
    }
@@ -6133,8 +6485,9 @@ SCIP_DECL_CONSSEPALP(consSepalpIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* perform separation */
    SCIP_CALL( separateIndicators(scip, conshdlr, nconss, nusefulconss, conss, NULL, SCIP_TYPE_SEPALP, result) );
@@ -6150,8 +6503,9 @@ SCIP_DECL_CONSSEPASOL(consSepasolIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* perform separation */
    SCIP_CALL( separateIndicators(scip, conshdlr, nconss, nusefulconss, conss, sol, SCIP_TYPE_SEPASOL, result) );
@@ -6169,8 +6523,9 @@ SCIP_DECL_CONSENFOLP(consEnfolpIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    if ( solinfeasible )
    {
@@ -6197,8 +6552,9 @@ SCIP_DECL_CONSENFORELAX(consEnforelaxIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    if ( solinfeasible )
    {
@@ -6223,8 +6579,9 @@ SCIP_DECL_CONSENFOPS(consEnfopsIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    if ( solinfeasible )
    {
@@ -6257,8 +6614,9 @@ SCIP_DECL_CONSCHECK(consCheckIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Checking %d indicator constraints <%s>.\n", nconss, SCIPconshdlrGetName(conshdlr) );
 
@@ -6302,6 +6660,7 @@ SCIP_DECL_CONSCHECK(consCheckIndicator)
       {
          SCIP_Real absviol = REALABS(SCIPgetSolVal(scip, sol, consdata->slackvar));
          SCIP_Real relviol = SCIPrelDiff(absviol, 0.0);
+
          if( sol != NULL )
             SCIPupdateSolConsViolation(scip, sol, absviol, relviol);
 
@@ -6327,7 +6686,7 @@ SCIP_DECL_CONSCHECK(consCheckIndicator)
          {
             SCIPdebugMsg(scip, "Indicator constraint %s is not feasible.\n", SCIPconsGetName(conss[c]));
 
-            if( !completely )
+            if ( ! completely )
                return SCIP_OKAY;
          }
       }
@@ -6448,24 +6807,103 @@ static
 SCIP_DECL_CONSPROP(consPropIndicator)
 {  /*lint --e{715}*/
    SCIP_CONSHDLRDATA* conshdlrdata;
-   int ngen;
+   SCIP_Bool dualreductions;
+   int ngen = 0;
    int c;
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
    *result = SCIP_DIDNOTRUN;
 
    assert( SCIPisTransformed(scip) );
 
    SCIPdebugMsg(scip, "Start propagation of constraint handler <%s>.\n", SCIPconshdlrGetName(conshdlr));
-   ngen = 0;
 
    /* get constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
+
+   /* avoid propagation if no bound has changed */
+   if ( ! conshdlrdata->boundhaschanged && ! SCIPinRepropagation(scip) && ! conshdlrdata->linconsboundschanged )
+   {
+      *result = SCIP_DIDNOTFIND;
+      return SCIP_OKAY;
+   }
+
+   /* if first time called, add events on variables of linear constraint */
+   if ( !conshdlrdata->linconsevents )
+   {
+      for (c = 0; c < nconss; ++c)
+      {
+         SCIP_CONSDATA* consdata;
+         SCIP_VAR** vars;
+         SCIP_Real* vals;
+         int nvars;
+         int j;
+         assert( conss[c] != NULL );
+
+         consdata = SCIPconsGetData(conss[c]);
+         assert( consdata != NULL );
+
+         /* if the linear constraint is not present, we continue */
+         if ( ! consdata->linconsactive )
+            continue;
+
+         /* do not add events if upper bound of slackvar is already small */
+         if ( SCIPvarGetUbLocal(consdata->slackvar) <= conshdlrdata->maxcouplingvalue )
+            continue;
+
+         /* do not add events if it is not a <= inequality; we do not propagate in this case */
+         if ( SCIPisInfinity(scip, SCIPgetRhsLinear(scip, consdata->lincons) ) )
+            continue;
+
+         assert( consdata->lincons != NULL );
+         vars = SCIPgetVarsLinear(scip, consdata->lincons);
+         vals = SCIPgetValsLinear(scip, consdata->lincons);
+         nvars = SCIPgetNVarsLinear(scip, consdata->lincons);
+         assert( consdata->slackvar != NULL );
+         assert( nvars != 0 );
+
+         /* alloc memory to store events on variables of linear constraint; otherwise we can not drop the events when the cons is deleted */
+         SCIP_CALL( SCIPallocBlockMemoryArray(scip, &consdata->varswithevents, nvars - 1) );
+         SCIP_CALL( SCIPallocBlockMemoryArray(scip, &consdata->eventtypes, nvars - 1) );
+
+         for (j = 0; j < nvars; ++j)
+         {
+            if ( vars[j] == consdata->slackvar )
+               continue;
+
+            /* catch only bound changes which are important for propagation of max activity to upper bound of slackvar */
+            if ( vals[j] > 0.0 )
+            {
+               SCIP_CALL( SCIPcatchVarEvent(scip, vars[j], SCIP_EVENTTYPE_UBTIGHTENED, conshdlrdata->eventhdlrlinconsbound, (SCIP_EVENTDATA*) conshdlrdata, NULL) );
+               consdata->varswithevents[consdata->nevents] = vars[j];
+               consdata->eventtypes[consdata->nevents] = SCIP_EVENTTYPE_UBTIGHTENED;
+               consdata->nevents++;
+            }
+            else
+            {
+               SCIP_CALL( SCIPcatchVarEvent(scip, vars[j], SCIP_EVENTTYPE_LBTIGHTENED, conshdlrdata->eventhdlrlinconsbound, (SCIP_EVENTDATA*) conshdlrdata, NULL) );
+               consdata->varswithevents[consdata->nevents] = vars[j];
+               consdata->eventtypes[consdata->nevents] = SCIP_EVENTTYPE_LBTIGHTENED;
+               consdata->nevents++;
+            }
+         }
+         assert( consdata->nevents == nvars - 1 );
+      }
+      conshdlrdata->linconsevents = TRUE;
+   }
+
+   /* already mark that no bound has changed */
+   conshdlrdata->boundhaschanged = FALSE;
+   conshdlrdata->linconsboundschanged = FALSE;
+
+   dualreductions = conshdlrdata->dualreductions && SCIPallowStrongDualReds(scip);
 
    /* check each constraint */
    for (c = 0; c < nconss; ++c)
@@ -6476,6 +6914,7 @@ SCIP_DECL_CONSPROP(consPropIndicator)
       int cnt;
 
       *result = SCIP_DIDNOTFIND;
+
       assert( conss[c] != NULL );
       cons = conss[c];
       consdata = SCIPconsGetData(cons);
@@ -6485,10 +6924,7 @@ SCIP_DECL_CONSPROP(consPropIndicator)
       SCIPdebugMsg(scip, "Propagating indicator constraint <%s>.\n", SCIPconsGetName(cons) );
 #endif
 
-      *result = SCIP_DIDNOTFIND;
-
-      SCIP_CALL( propIndicator(scip, cons, consdata, conshdlrdata->dualreductions && SCIPallowStrongDualReds(scip),
-            conshdlrdata->addopposite, &cutoff, &cnt) );
+      SCIP_CALL( propIndicator(scip, cons, consdata, conshdlrdata, dualreductions, conshdlrdata->addopposite, &cutoff, &cnt) );
 
       if ( cutoff )
       {
@@ -6497,6 +6933,7 @@ SCIP_DECL_CONSPROP(consPropIndicator)
       }
       ngen += cnt;
    }
+
    SCIPdebugMsg(scip, "Propagated %d domains in constraint handler <%s>.\n", ngen, SCIPconshdlrGetName(conshdlr));
    if ( ngen > 0 )
       *result = SCIP_REDUCEDDOM;
@@ -6518,17 +6955,18 @@ SCIP_DECL_CONSRESPROP(consRespropIndicator)
 
    assert( scip != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( infervar != NULL );
    assert( bdchgidx != NULL );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTFIND;
    SCIPdebugMsg(scip, "Propagation resolution method of indicator constraint <%s>.\n", SCIPconsGetName(cons));
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
-   assert( inferinfo == 0 || inferinfo == 1 || inferinfo == 2 );
+   assert( inferinfo == 0 || inferinfo == 1 || inferinfo == 2 || inferinfo == 3 );
    assert( consdata->linconsactive );
 
    /* if the binary variable was the reason */
@@ -6543,18 +6981,46 @@ SCIP_DECL_CONSRESPROP(consRespropIndicator)
    {
       /* if the slack variable fixed to a positive value was the reason */
       assert( infervar != consdata->slackvar );
-      /* Use a weaker comparison to SCIPvarGetLbAtIndex here (i.e., SCIPisPositive instead of SCIPisFeasPositive),
-       * because SCIPvarGetLbAtIndex might differ from the local bound at time bdchgidx by epsilon. */
+      /* Use a weaker comparison to SCIPgetVarLbAtIndex here (i.e., SCIPisPositive instead of SCIPisFeasPositive),
+       * because SCIPgetVarLbAtIndex might differ from the local bound at time bdchgidx by epsilon. */
       assert( SCIPisPositive(scip, SCIPgetVarLbAtIndex(scip, consdata->slackvar, bdchgidx, FALSE)) );
       SCIP_CALL( SCIPaddConflictLb(scip, consdata->slackvar, bdchgidx) );
    }
-   else
+   else if ( inferinfo == 2 )
    {
-      assert( inferinfo == 2 );
       assert( SCIPisFeasZero(scip, SCIPgetVarUbAtIndex(scip, consdata->slackvar, bdchgidx, FALSE)) );
       assert( SCIPconshdlrGetData(conshdlr)->dualreductions && SCIPallowStrongDualReds(scip) && SCIPallowWeakDualReds(scip) );
       SCIP_CALL( SCIPaddConflictUb(scip, consdata->slackvar, bdchgidx) );
    }
+   else
+   {
+      SCIP_VAR** linconsvars;
+      SCIP_Real* linconsvals;
+      int nlinconsvars;
+      int j;
+
+      assert( inferinfo == 3 );
+
+      /* mark variables in linear constraint */
+      nlinconsvars = SCIPgetNVarsLinear(scip, consdata->lincons);
+      linconsvars = SCIPgetVarsLinear(scip, consdata->lincons);
+      linconsvals = SCIPgetValsLinear(scip, consdata->lincons);
+
+      for (j = 0; j < nlinconsvars; ++j)
+      {
+         if ( linconsvals[j] > 0.0 )
+         {
+            assert( ! SCIPisInfinity(scip, SCIPgetVarUbAtIndex(scip, linconsvars[j], bdchgidx, FALSE)) );
+            SCIP_CALL( SCIPaddConflictUb(scip, linconsvars[j], bdchgidx) );
+         }
+         else
+         {
+            assert( ! SCIPisInfinity(scip, -SCIPgetVarLbAtIndex(scip, linconsvars[j], bdchgidx, FALSE)) );
+            SCIP_CALL( SCIPaddConflictLb(scip, linconsvars[j], bdchgidx) );
+         }
+      }
+   }
+
    *result = SCIP_SUCCESS;
 
    return SCIP_OKAY;
@@ -6575,7 +7041,9 @@ SCIP_DECL_CONSLOCK(consLockIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
    assert( consdata->binvar != NULL );
@@ -6653,7 +7121,8 @@ SCIP_DECL_CONSPRINT(consPrintIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -6692,7 +7161,8 @@ SCIP_DECL_CONSCOPY(consCopyIndicator)
    assert( scip != NULL );
    assert( sourcescip != NULL );
    assert( sourcecons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(sourcecons)), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(sourcecons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *valid = TRUE;
 
@@ -6736,7 +7206,7 @@ SCIP_DECL_CONSCOPY(consCopyIndicator)
 
       /* if copying scip after transforming the original instance before presolving, we need to correct the linear
        * constraint pointer */
-      if ( SCIPisTransformed(sourcescip) && ! SCIPconsIsTransformed(sourcelincons) )
+      if ( SCIPconsIsTransformed(sourcecons) && ! SCIPconsIsTransformed(sourcelincons) )
       {
          SCIP_CONS* translincons;
 
@@ -6946,7 +7416,8 @@ SCIP_DECL_CONSENABLE(consEnableIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
 #ifdef SCIP_MORE_DEBUG
    SCIPdebugMsg(scip, "Enabling constraint <%s>.\n", SCIPconsGetName(cons));
@@ -6981,7 +7452,8 @@ SCIP_DECL_CONSDISABLE(consDisableIndicator)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
 #ifdef SCIP_MORE_DEBUG
    SCIPdebugMsg(scip, "Disabling constraint <%s>.\n", SCIPconsGetName(cons));
@@ -7067,7 +7539,7 @@ SCIP_DECL_CONSGETNVARS(consGetNVarsIndicator)
    assert( nvars != NULL );
    assert( success != NULL );
 
-   (*success) = TRUE;
+   *success = TRUE;
    *nvars = 0;
 
    /* if indicator constraint is already deleted */
@@ -7112,10 +7584,11 @@ SCIP_DECL_CONSGETDIVEBDCHGS(consGetDiveBdChgsIndicator)
 
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(diveset != NULL);
    assert(success != NULL);
    assert(infeasible != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *success = FALSE;
    *infeasible = FALSE;
@@ -7123,11 +7596,11 @@ SCIP_DECL_CONSGETDIVEBDCHGS(consGetDiveBdChgsIndicator)
    indconss = SCIPconshdlrGetConss(conshdlr);
    nindconss = SCIPconshdlrGetNConss(conshdlr);
 
-   /* loop over indicator constraints and score indicator variables with already integral solution value  */
+   /* loop over indicator constraints and score indicator variables with already integral solution value */
    for (c = 0; c < nindconss; ++c)
    {
       /* check whether constraint is violated */
-      if( SCIPisViolatedIndicator(scip, indconss[c], sol) )
+      if ( SCIPisViolatedIndicator(scip, indconss[c], sol) )
       {
          SCIP_VAR* binvar;
          SCIP_Real solval;
@@ -7136,7 +7609,7 @@ SCIP_DECL_CONSGETDIVEBDCHGS(consGetDiveBdChgsIndicator)
          solval = SCIPgetSolVal(scip, sol, binvar);
 
          /* we only treat indicator variables with integral solution values that are not yet fixed */
-         if( SCIPisFeasIntegral(scip, solval) && SCIPvarGetLbLocal(binvar) < SCIPvarGetUbLocal(binvar) - 0.5 )
+         if ( SCIPisFeasIntegral(scip, solval) && SCIPvarGetLbLocal(binvar) < SCIPvarGetUbLocal(binvar) - 0.5 )
          {
             SCIP_Real score;
             SCIP_Bool roundup;
@@ -7145,7 +7618,7 @@ SCIP_DECL_CONSGETDIVEBDCHGS(consGetDiveBdChgsIndicator)
                   &score, &roundup) );
 
             /* best candidate maximizes the score */
-            if( score > bestscore )
+            if ( score > bestscore )
             {
                bestscore = score;
                *success = TRUE;
@@ -7158,12 +7631,30 @@ SCIP_DECL_CONSGETDIVEBDCHGS(consGetDiveBdChgsIndicator)
 
    assert(! *success || bestvar != NULL);
 
-   if( *success )
+   if ( *success )
    {
       /* if the diving score voted for fixing the best variable to 1.0, we add this as the preferred bound change */
       SCIP_CALL( SCIPaddDiveBoundChange(scip, bestvar, SCIP_BRANCHDIR_UPWARDS, 1.0, bestvarroundup) );
       SCIP_CALL( SCIPaddDiveBoundChange(scip, bestvar, SCIP_BRANCHDIR_DOWNWARDS, 0.0, ! bestvarroundup) );
    }
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETPERMSYMGRAPH(consGetPermsymGraphIndicator)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_PERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the signed permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(consGetSignedPermsymGraphIndicator)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_SIGNPERM, cons, graph, success) );
 
    return SCIP_OKAY;
 }
@@ -7189,6 +7680,12 @@ SCIP_RETCODE SCIPincludeConshdlrIndicator(
          eventExecIndicatorBound, NULL) );
    assert(conshdlrdata->eventhdlrbound != NULL);
 
+   /* create event handler for bound change events on linear constraint */
+   conshdlrdata->eventhdlrlinconsbound = NULL;
+   SCIP_CALL( SCIPincludeEventhdlrBasic(scip, &(conshdlrdata->eventhdlrlinconsbound),  EVENTHDLR_LINCONSBOUND_NAME, EVENTHDLR_LINCONSBOUND_DESC,
+         eventExecIndicatorLinconsBound, NULL) );
+   assert(conshdlrdata->eventhdlrlinconsbound != NULL);
+
    /* create event handler for restart events */
    conshdlrdata->eventhdlrrestart = NULL;
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip, &(conshdlrdata->eventhdlrrestart), EVENTHDLR_RESTART_NAME, EVENTHDLR_RESTART_DESC,
@@ -7200,6 +7697,7 @@ SCIP_RETCODE SCIPincludeConshdlrIndicator(
    conshdlrdata->nolinconscont = DEFAULT_NOLINCONSCONT;
    conshdlrdata->forcerestart = DEFAULT_FORCERESTART;
    conshdlrdata->binvarhash = NULL;
+   conshdlrdata->binslackvarhash = NULL;
 
    /* initialize constraint handler data */
    initConshdlrData(scip, conshdlrdata);
@@ -7244,6 +7742,8 @@ SCIP_RETCODE SCIPincludeConshdlrIndicator(
          CONSHDLR_SEPAPRIORITY, CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransIndicator) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxIndicator) );
+   SCIP_CALL( SCIPsetConshdlrGetPermsymGraph(scip, conshdlr, consGetPermsymGraphIndicator) );
+   SCIP_CALL( SCIPsetConshdlrGetSignedPermsymGraph(scip, conshdlr, consGetSignedPermsymGraphIndicator) );
 
    /* add upgrading method */
    if ( SCIPfindConshdlr(scip, "linear") != NULL )
@@ -7405,6 +7905,11 @@ SCIP_RETCODE SCIPincludeConshdlrIndicator(
          "Try to upgrade linear constraints to indicator constraints?",
          &conshdlrdata->upgradelinear, TRUE, DEFAULT_UPGRADELINEAR, NULL, NULL) );
 
+   SCIP_CALL( SCIPaddBoolParam(scip,
+         "constraints/indicator/usesameslackvar",
+         "Use same slack variable for indicator constraints with common binary variable?",
+         &conshdlrdata->usesameslackvar, TRUE, DEFAULT_USESAMESLACKVAR, NULL, NULL) );
+
    /* parameters that should not be changed after problem stage: */
    SCIP_CALL( SCIPaddBoolParam(scip,
          "constraints/indicator/sepaalternativelp",
@@ -7462,7 +7967,7 @@ SCIP_RETCODE SCIPcreateConsIndicator(
    )
 {
    return SCIPcreateConsIndicatorGeneric(scip, cons, name, binvar, nvars, vars, vals, rhs, TRUE, TRUE, initial,
-                                         separate, enforce, check, propagate, local, dynamic, removable, stickingatnode);
+      separate, enforce, check, propagate, local, dynamic, removable, stickingatnode);
 }
 
 /** creates and captures a indicator constraint in a more generic version.
@@ -7506,16 +8011,17 @@ SCIP_RETCODE SCIPcreateConsIndicatorGeneric(
 {
    SCIP_CONSHDLR* conshdlr;
    SCIP_CONSHDLRDATA* conshdlrdata;
-   SCIP_CONSDATA* consdata;
+   SCIP_CONSDATA* consdata = NULL;
    SCIP_CONS* lincons;
-   SCIP_VAR* slackvar;
+   SCIP_VAR* slackvar = NULL;
+   SCIP_VAR* binvarinternal;
    SCIP_Bool modifiable = FALSE;
    SCIP_Bool linconsactive;
-   SCIP_VARTYPE slackvartype;
+   SCIP_Bool integral = TRUE;
+   SCIP_Real* valscopy;
    SCIP_Real absvalsum = 0.0;
    char s[SCIP_MAXSTRLEN];
-   SCIP_Real* valscopy;
-   int j;
+   int v;
 
    if ( nvars < 0 )
    {
@@ -7553,60 +8059,107 @@ SCIP_RETCODE SCIPcreateConsIndicatorGeneric(
    {
       /* flip coefficients and RHS of indicator */
       SCIP_CALL( SCIPallocBufferArray(scip, &valscopy, nvars) );
-      for (j = 0; j < nvars; ++j)
-         valscopy[j] = -vals[j];
+      for ( v = 0; v < nvars; ++v )
+         valscopy[v] = -vals[v];
       rhs = -rhs;
    }
    assert( nvars == 0 || valscopy != NULL );
 
-   /* check if slack variable can be made implicit integer */
-   slackvartype = SCIP_VARTYPE_IMPLINT;
-   for (j = 0; j < nvars; ++j)
+   /* determine integrality of slack variable and whether problem is decomposed if no variables are integral */
+   linconsactive = !conshdlrdata->nolinconscont;
+   for ( v = 0; v < nvars; ++v )
    {
       if ( conshdlrdata->scaleslackvar )
-         absvalsum += REALABS(valscopy[j]);
-      if ( ! SCIPvarIsIntegral(vars[j]) || ! SCIPisIntegral(scip, valscopy[j]) )
+         absvalsum += REALABS(valscopy[v]);
+      if ( SCIPvarIsIntegral(vars[v]) )
       {
-         slackvartype = SCIP_VARTYPE_CONTINUOUS;
-         if ( ! conshdlrdata->scaleslackvar )
+         linconsactive = TRUE;
+         if ( !conshdlrdata->scaleslackvar && !integral )
             break;
-      }
-   }
-
-   /* create slack variable */
-   (void) SCIPsnprintf(s, SCIP_MAXSTRLEN, "indslack_%s", name);
-   SCIP_CALL( SCIPcreateVar(scip, &slackvar, s, 0.0, SCIPinfinity(scip), 0.0, slackvartype, TRUE, FALSE,
-         NULL, NULL, NULL, NULL, NULL) );
-
-   SCIP_CALL( SCIPaddVar(scip, slackvar) );
-
-   /* mark slack variable not to be multi-aggregated */
-   SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, slackvar) );
-
-   /* if the problem should be decomposed if only non-integer variables are present */
-   linconsactive = TRUE;
-   if ( conshdlrdata->nolinconscont )
-   {
-      SCIP_Bool onlyCont = TRUE;
-
-      assert( ! conshdlrdata->generatebilinear );
-
-      /* check whether call variables are non-integer */
-      for (j = 0; j < nvars; ++j)
-      {
-         SCIP_VARTYPE vartype;
-
-         vartype = SCIPvarGetType(vars[j]);
-         if ( vartype != SCIP_VARTYPE_CONTINUOUS && vartype != SCIP_VARTYPE_IMPLINT )
+         if ( !SCIPisIntegral(scip, valscopy[v]) )
          {
-            onlyCont = FALSE;
-            break;
+            integral = FALSE;
+            if ( !conshdlrdata->scaleslackvar )
+               break;
          }
       }
-
-      if ( onlyCont )
-         linconsactive = FALSE;
+      else
+      {
+         integral = FALSE;
+         if ( !conshdlrdata->scaleslackvar && linconsactive )
+            break;
+      }
    }
+
+   /* if active on 0, a provided binary variable is negated */
+   if ( activeone || binvar == NULL )
+      binvarinternal = binvar;
+   else
+   {
+      assert( SCIPvarIsBinary(binvar) );
+      SCIP_CALL( SCIPgetNegatedVar(scip, binvar, &binvarinternal) );
+   }
+
+   /* Check whether the same slack variable should be use for constraints with a common binary variable. This can
+    * reduce the size of the problem, because only one coupling constraint is needed. However, it is less tight. */
+   if ( binvarinternal != NULL )
+   {
+      /* make sure that the hashmap exists if we want to use the same slack variable */
+      if ( conshdlrdata->usesameslackvar && conshdlrdata->binslackvarhash == NULL )
+      {
+         SCIP_CALL( SCIPhashmapCreate(&conshdlrdata->binslackvarhash, SCIPblkmem(scip), SCIPgetNOrigVars(scip)) );
+      }
+
+      if ( conshdlrdata->binslackvarhash != NULL && SCIPhashmapExists(conshdlrdata->binslackvarhash, (void*) binvarinternal) )
+      {
+         slackvar = (SCIP_VAR*) SCIPhashmapGetImage(conshdlrdata->binslackvarhash, (void*) binvarinternal);
+
+         /* make sure that the type of the slack is as general as necessary */
+         if ( !integral && SCIPvarIsIntegral(slackvar) )
+         {
+            SCIP_Bool infeasible;
+
+            SCIP_CALL( SCIPchgVarType(scip, slackvar, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
+            assert( !infeasible );
+            SCIP_CALL( SCIPchgVarImplType(scip, slackvar, SCIP_IMPLINTTYPE_NONE, &infeasible) );
+            assert( !infeasible );
+         }
+
+         SCIP_CALL( SCIPcaptureVar(scip, slackvar) );
+      }
+      else
+      {
+         /* create slack variable */
+         (void) SCIPsnprintf(s, SCIP_MAXSTRLEN, "indslack_%s", name);
+         SCIP_CALL( SCIPcreateVarImpl(scip, &slackvar, s, 0.0, SCIPinfinity(scip), 0.0,
+               SCIP_VARTYPE_CONTINUOUS, integral ? SCIP_IMPLINTTYPE_WEAK : SCIP_IMPLINTTYPE_NONE,
+               TRUE, FALSE, NULL, NULL, NULL, NULL, NULL) );
+
+         SCIP_CALL( SCIPaddVar(scip, slackvar) );
+
+         /* mark slack variable not to be multi-aggregated */
+         SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, slackvar) );
+
+         if ( conshdlrdata->binslackvarhash != NULL )
+         {
+            SCIP_CALL( SCIPhashmapInsert(conshdlrdata->binslackvarhash, (void*) binvarinternal, (void*) slackvar) );
+         }
+      }
+   }
+   else
+   {
+      /* create slack variable */
+      (void) SCIPsnprintf(s, SCIP_MAXSTRLEN, "indslack_%s", name);
+      SCIP_CALL( SCIPcreateVarImpl(scip, &slackvar, s, 0.0, SCIPinfinity(scip), 0.0,
+            SCIP_VARTYPE_CONTINUOUS, integral ? SCIP_IMPLINTTYPE_WEAK : SCIP_IMPLINTTYPE_NONE,
+            TRUE, FALSE, NULL, NULL, NULL, NULL, NULL) );
+
+      SCIP_CALL( SCIPaddVar(scip, slackvar) );
+
+      /* mark slack variable not to be multi-aggregated */
+      SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, slackvar) );
+   }
+   assert( slackvar != NULL );
 
    /* create linear constraint */
    (void) SCIPsnprintf(s, SCIP_MAXSTRLEN, "indlin_%s", name);
@@ -7636,7 +8189,7 @@ SCIP_RETCODE SCIPcreateConsIndicatorGeneric(
    if ( conshdlrdata->scaleslackvar && nvars > 0 )
    {
       absvalsum = absvalsum/((SCIP_Real) nvars);
-      if ( slackvartype == SCIP_VARTYPE_IMPLINT )
+      if ( integral )
          absvalsum = SCIPceil(scip, absvalsum);
       if ( SCIPisZero(scip, absvalsum) )
          absvalsum = 1.0;
@@ -7651,16 +8204,9 @@ SCIP_RETCODE SCIPcreateConsIndicatorGeneric(
    /* check whether we should generate a bilinear constraint instead of an indicator constraint */
    if ( conshdlrdata->generatebilinear )
    {
-      SCIP_Real val = 1.0;
-      SCIP_VAR* binvarinternal;
+      assert( linconsactive );
 
-      /* if active on 0, the binary variable is reversed */
-      if ( activeone )
-         binvarinternal = binvar;
-      else
-      {
-         SCIP_CALL ( SCIPgetNegatedVar(scip, binvar, &binvarinternal) );
-      }
+      SCIP_Real val = 1.0;
 
       /* create a quadratic constraint with a single bilinear term - note that cons is used */
       SCIP_CALL( SCIPcreateConsQuadraticNonlinear(scip, cons, name, 0, NULL, NULL, 1, &binvarinternal, &slackvar, &val, 0.0, 0.0,
@@ -7669,11 +8215,15 @@ SCIP_RETCODE SCIPcreateConsIndicatorGeneric(
    else
    {
       /* create constraint data */
-      consdata = NULL;
-      SCIP_CALL( consdataCreate(scip, conshdlr, conshdlrdata, name, &consdata, conshdlrdata->eventhdlrbound, conshdlrdata->eventhdlrrestart,
+      SCIP_CALL( consdataCreate(scip, conshdlr, conshdlrdata, name, &consdata, conshdlrdata->eventhdlrrestart,
             binvar, activeone, lessthanineq, slackvar, lincons, linconsactive) );
       assert( consdata != NULL );
+
       /* do not need to capture slack variable and linear constraint here */
+      if( consdata->binvar != NULL )
+      {
+         SCIP_CALL( SCIPcaptureVar(scip, consdata->binvar) );
+      }
 
       /* create constraint */
       SCIP_CALL( SCIPcreateCons(scip, cons, name, conshdlr, consdata, initial, separate, enforce, check, propagate,
@@ -7681,22 +8231,19 @@ SCIP_RETCODE SCIPcreateConsIndicatorGeneric(
 
       if ( SCIPisTransformed(scip) )
       {
+         /* catch local bound change events on binary variable */
+         if ( linconsactive )
+         {
+            SCIP_CALL( SCIPcatchVarEvent(scip, consdata->binvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) *cons, NULL) );
+            SCIP_CALL( SCIPcatchVarEvent(scip, consdata->slackvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) *cons, NULL) );
+         }
+
          /* make sure that binary variable hash exists */
          if ( conshdlrdata->sepaalternativelp )
          {
-            SCIP_VAR* binvarinternal;
-
             if ( conshdlrdata->binvarhash == NULL )
             {
                SCIP_CALL( SCIPhashmapCreate(&conshdlrdata->binvarhash, SCIPblkmem(scip), SCIPgetNOrigVars(scip)) );
-            }
-
-            /* if active on 0, the binary variable is reversed */
-            if ( activeone )
-               binvarinternal = binvar;
-            else
-            {
-               SCIP_CALL ( SCIPgetNegatedVar(scip, binvar, &binvarinternal) );
             }
 
             /* check whether binary variable is present: note that a binary variable might appear several times, but this seldomly happens. */
@@ -7740,7 +8287,7 @@ SCIP_RETCODE SCIPcreateConsBasicIndicator(
 }
 
 /** creates and captures an indicator constraint with given linear constraint and slack variable
- *  in a generic version, i. e., with a flag activeone indicating whether the constraint is active on
+ *  in a generic version, i.e., with a flag activeone indicating whether the constraint is active on
  *  value 1 or 0 of the binary variable.
 
  *  @note @a binvar is checked to be binary only later. This enables a change of the type in
@@ -7757,7 +8304,7 @@ SCIP_RETCODE SCIPcreateConsIndicatorGenericLinCons(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_CONS**           cons,               /**< pointer to hold the created constraint */
    const char*           name,               /**< name of constraint */
-   SCIP_VAR*             binvar,             /**< binary indicator variable (or NULL) */
+   SCIP_VAR*             binvar,             /**< binary indicator variable */
    SCIP_CONS*            lincons,            /**< linear constraint */
    SCIP_VAR*             slackvar,           /**< slack variable */
    SCIP_Bool             activeone,          /**< is the constraint active when the binary is 1? */
@@ -7785,20 +8332,21 @@ SCIP_RETCODE SCIPcreateConsIndicatorGenericLinCons(
    SCIP_CONSHDLR* conshdlr;
    SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_CONSDATA* consdata = NULL;
+   SCIP_VAR** vars;
    SCIP_Bool modifiable = FALSE;
-   SCIP_Bool linconsactive = TRUE;
+   SCIP_Bool linconsactive;
+   int nvars;
+   int v;
 
    assert( scip != NULL );
    assert( lincons != NULL );
+   assert( binvar != NULL );
    assert( slackvar != NULL );
 
    /* check whether lincons is really a linear constraint */
    conshdlr = SCIPconsGetHdlr(lincons);
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), "linear") != 0 )
-   {
-      SCIPerrorMessage("Lincons constraint is not linear.\n");
-      return SCIP_INVALIDDATA;
-   }
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), "linear", SCIP_INVALIDDATA );
 
    /* find the indicator constraint handler */
    conshdlr = SCIPfindConshdlr(scip, CONSHDLR_NAME);
@@ -7817,36 +8365,24 @@ SCIP_RETCODE SCIPcreateConsIndicatorGenericLinCons(
       return SCIP_INVALIDDATA;
    }
 
+   /* determine whether the linear constraint needs to be active */
+   nvars = SCIPgetNVarsLinear(scip, lincons);
+   vars = SCIPgetVarsLinear(scip, lincons);
+   linconsactive = ! conshdlrdata->nolinconscont;
+   for ( v = 0; v < nvars && ! linconsactive; ++v )
+   {
+      if ( vars[v] == slackvar )
+         continue;
+
+      if ( SCIPvarIsIntegral(vars[v]) )
+         linconsactive = TRUE;
+   }
+
+   /* Note that we do not change the type of the slackvariable here, because it might appear in other constraints and
+    * the locks are note yet set up if we are copying. */
+
    /* mark slack variable not to be multi-aggregated */
    SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, slackvar) );
-
-   /* if the problem should be decomposed (only if all variables are continuous) */
-   if ( conshdlrdata->nolinconscont )
-   {
-      SCIP_Bool onlyCont = TRUE;
-      int v;
-      int nvars;
-      SCIP_VAR** vars;
-
-      nvars = SCIPgetNVarsLinear(scip, lincons);
-      vars = SCIPgetVarsLinear(scip, lincons);
-
-      /* check whether call variables are non-integer */
-      for (v = 0; v < nvars; ++v)
-      {
-         SCIP_VARTYPE vartype;
-
-         vartype = SCIPvarGetType(vars[v]);
-         if ( vartype != SCIP_VARTYPE_CONTINUOUS && vartype != SCIP_VARTYPE_IMPLINT )
-         {
-            onlyCont = FALSE;
-            break;
-         }
-      }
-
-      if ( onlyCont )
-         linconsactive = FALSE;
-   }
 
    /* mark linear constraint not to be upgraded - otherwise we loose control over it */
    SCIPconsAddUpgradeLocks(lincons, 1);
@@ -7855,17 +8391,18 @@ SCIP_RETCODE SCIPcreateConsIndicatorGenericLinCons(
    /* check whether we should generate a bilinear constraint instead of an indicator constraint */
    if ( conshdlrdata->generatebilinear )
    {
+      assert( linconsactive );
+
       SCIP_Real val = 1.0;
 
-      /* if active on 0, the binary variable is reversed */
+      /* if active on 0, the binary variable is negated */
       SCIP_VAR* binvarinternal;
       if ( activeone )
-      {
          binvarinternal = binvar;
-      }
       else
       {
-         SCIP_CALL ( SCIPgetNegatedVar(scip, binvar, &binvarinternal) );
+         assert( SCIPvarIsBinary(binvar) );
+         SCIP_CALL( SCIPgetNegatedVar(scip, binvar, &binvarinternal) );
       }
 
       /* create a quadratic constraint with a single bilinear term - note that cons is used */
@@ -7875,16 +8412,27 @@ SCIP_RETCODE SCIPcreateConsIndicatorGenericLinCons(
    else
    {
       /* create constraint data */
-      SCIP_CALL( consdataCreate(scip, conshdlr, conshdlrdata, name, &consdata, conshdlrdata->eventhdlrbound, conshdlrdata->eventhdlrrestart,
+      SCIP_CALL( consdataCreate(scip, conshdlr, conshdlrdata, name, &consdata, conshdlrdata->eventhdlrrestart,
             binvar, activeone, TRUE, slackvar, lincons, linconsactive) );
       assert( consdata != NULL );
 
       /* create constraint */
       SCIP_CALL( SCIPcreateCons(scip, cons, name, conshdlr, consdata, initial, separate, enforce, check, propagate,
             local, modifiable, dynamic, removable, stickingatnode) );
+
+      /* catch local bound change events on binary variable */
+      if ( consdata->linconsactive && SCIPisTransformed(scip) )
+      {
+         SCIP_CALL( SCIPcatchVarEvent(scip, consdata->binvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) *cons, NULL) );
+         SCIP_CALL( SCIPcatchVarEvent(scip, consdata->slackvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) *cons, NULL) );
+      }
    }
 
-   /* capture slack variable and linear constraint */
+   /* capture binary variable, slack variable, and linear constraint */
+   if( consdata != NULL )
+   {
+      SCIP_CALL( SCIPcaptureVar(scip, consdata->binvar) );
+   }
    SCIP_CALL( SCIPcaptureVar(scip, slackvar) );
    SCIP_CALL( SCIPcaptureCons(scip, lincons) );
 
@@ -7905,7 +8453,7 @@ SCIP_RETCODE SCIPcreateConsIndicatorLinCons(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_CONS**           cons,               /**< pointer to hold the created constraint */
    const char*           name,               /**< name of constraint */
-   SCIP_VAR*             binvar,             /**< binary indicator variable (or NULL) */
+   SCIP_VAR*             binvar,             /**< binary indicator variable */
    SCIP_CONS*            lincons,            /**< linear constraint */
    SCIP_VAR*             slackvar,           /**< slack variable */
    SCIP_Bool             initial,            /**< should the LP relaxation of constraint be in the initial LP? Usually set to TRUE. */
@@ -7930,7 +8478,7 @@ SCIP_RETCODE SCIPcreateConsIndicatorLinCons(
    )
 {
    return SCIPcreateConsIndicatorGenericLinCons(scip, cons, name, binvar, lincons, slackvar, TRUE, initial, separate,
-                                         enforce, check, propagate, local, dynamic, removable, stickingatnode);
+      enforce, check, propagate, local, dynamic, removable, stickingatnode);
 }
 
 
@@ -7954,7 +8502,7 @@ SCIP_RETCODE SCIPcreateConsBasicIndicatorLinCons(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_CONS**           cons,               /**< pointer to hold the created constraint */
    const char*           name,               /**< name of constraint */
-   SCIP_VAR*             binvar,             /**< binary indicator variable (or NULL) */
+   SCIP_VAR*             binvar,             /**< binary indicator variable */
    SCIP_CONS*            lincons,            /**< linear constraint */
    SCIP_VAR*             slackvar            /**< slack variable */
    )
@@ -7965,6 +8513,275 @@ SCIP_RETCODE SCIPcreateConsBasicIndicatorLinCons(
          TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE) );
 
    return SCIP_OKAY;
+}
+
+
+/** creates and captures an indicator constraint with given linear constraint in a generic version, i. e., with a flag
+ *  activeone indicating whether the constraint is active on value 1 or 0 of the binary variable; no slack variable is
+ *  given
+
+ *  @note @a binvar is checked to be binary only later. This enables a change of the type in
+ *  procedures reading an instance.
+ *
+ *  @note The linear constraint must be single-sided, i.e., either rhs or lhs have to be infinite.
+ *
+ *  @note the constraint gets captured, hence at one point you have to release it using the method SCIPreleaseCons()
+ *
+ *  @see SCIPcreateConsIndicatorLinCons() for information about the basic constraint flag configuration
+ */
+SCIP_RETCODE SCIPcreateConsIndicatorGenericLinConsPure(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS**           cons,               /**< pointer to hold the created constraint */
+   const char*           name,               /**< name of constraint */
+   SCIP_VAR*             binvar,             /**< binary indicator variable */
+   SCIP_CONS*            lincons,            /**< linear constraint */
+   SCIP_Bool             activeone,          /**< is the constraint active when the binary is 1? */
+   SCIP_Bool             initial,            /**< should the LP relaxation of constraint be in the initial LP? Usually set to TRUE. */
+   SCIP_Bool             separate,           /**< should the constraint be separated during LP processing?
+                                              *   Usually set to TRUE. */
+   SCIP_Bool             enforce,            /**< should the constraint be enforced during node processing?
+                                              *   TRUE for model constraints, FALSE for additional, redundant constraints. */
+   SCIP_Bool             check,              /**< should the constraint be checked for feasibility?
+                                              *   TRUE for model constraints, FALSE for additional, redundant constraints. */
+   SCIP_Bool             propagate,          /**< should the constraint be propagated during node processing?
+                                              *   Usually set to TRUE. */
+   SCIP_Bool             local,              /**< is constraint only valid locally?
+                                              *   Usually set to FALSE. Has to be set to TRUE, e.g., for branching constraints. */
+   SCIP_Bool             dynamic,            /**< is constraint subject to aging?
+                                              *   Usually set to FALSE. Set to TRUE for own cuts which
+                                              *   are separated as constraints. */
+   SCIP_Bool             removable,          /**< should the relaxation be removed from the LP due to aging or cleanup?
+                                              *   Usually set to FALSE. Set to TRUE for 'lazy constraints' and 'user cuts'. */
+   SCIP_Bool             stickingatnode      /**< should the constraint always be kept at the node where it was added, even
+                                              *   if it may be moved to a more global node?
+                                              *   Usually set to FALSE. Set to TRUE to for constraints that represent node data. */
+   )
+{
+   char s[SCIP_MAXSTRLEN];
+   SCIP_CONSHDLR* conshdlr;
+   SCIP_CONSHDLRDATA* conshdlrdata;
+   SCIP_CONSDATA* consdata = NULL;
+   SCIP_VAR** vars;
+   SCIP_VAR* binvarinternal;
+   SCIP_VAR* slackvar = NULL;
+   SCIP_Bool modifiable = FALSE;
+   SCIP_Bool linconsactive;
+   SCIP_Bool integral = TRUE;
+   SCIP_Real* vals;
+   SCIP_Real sign;
+   SCIP_Real lhs;
+   SCIP_Real rhs;
+   int nvars;
+   int v;
+
+   assert( scip != NULL );
+   assert( lincons != NULL );
+   assert( binvar != NULL );
+
+   /* check whether lincons is really a linear constraint */
+   conshdlr = SCIPconsGetHdlr(lincons);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), "linear", SCIP_INVALIDDATA );
+
+   /* find the indicator constraint handler */
+   conshdlr = SCIPfindConshdlr(scip, CONSHDLR_NAME);
+   if ( conshdlr == NULL )
+   {
+      SCIPerrorMessage("<%s> constraint handler not found.\n", CONSHDLR_NAME);
+      return SCIP_PLUGINNOTFOUND;
+   }
+
+   conshdlrdata = SCIPconshdlrGetData(conshdlr);
+   assert( conshdlrdata != NULL );
+
+   if ( conshdlrdata->nolinconscont && ! conshdlrdata->sepaalternativelp )
+   {
+      SCIPerrorMessage("constraint handler <%s>: need parameter <sepaalternativelp> to be true if parameter <nolinconscont> is true.\n", CONSHDLR_NAME);
+      return SCIP_INVALIDDATA;
+   }
+
+   lhs = SCIPgetLhsLinear(scip, lincons);
+   rhs = SCIPgetRhsLinear(scip, lincons);
+   if ( ! SCIPisInfinity(scip, -lhs) && ! SCIPisInfinity(scip, rhs) )
+   {
+      SCIPerrorMessage("Lincons constraint has finite lhs and rhs.\n");
+      return SCIP_INVALIDDATA;
+   }
+
+   /* determine integrality of slack variable and whether problem is decomposed if no variables are integral */
+   nvars = SCIPgetNVarsLinear(scip, lincons);
+   vars = SCIPgetVarsLinear(scip, lincons);
+   vals = SCIPgetValsLinear(scip, lincons);
+   linconsactive = !conshdlrdata->nolinconscont;
+   for ( v = 0; v < nvars; ++v )
+   {
+      if ( SCIPvarIsIntegral(vars[v]) )
+      {
+         linconsactive = TRUE;
+         if ( !SCIPisIntegral(scip, vals[v]) )
+            integral = FALSE;
+      }
+      else
+         integral = FALSE;
+
+      /* check whether variable is marked to not be multi-aggregated: this should only be the case for slack variables
+       * added by the indicator constraint handler */
+      if ( SCIPdoNotMultaggrVar(scip, vars[v]) )
+      {
+         /* double check name */
+         if ( strncmp(SCIPvarGetName(vars[v]), "indslack", 8) == 0 )
+         {
+            SCIPerrorMessage("Linear constraint <%s> already used in an indicator constraint.\n", SCIPconsGetName(lincons));
+            return SCIP_INVALIDDATA;
+         }
+      }
+   }
+
+   /* if active on 0, the binary variable is negated */
+   if ( activeone )
+      binvarinternal = binvar;
+   else
+   {
+      assert( SCIPvarIsBinary(binvar) );
+      SCIP_CALL( SCIPgetNegatedVar(scip, binvar, &binvarinternal) );
+   }
+
+   /* Check whether the same slack variable should be use for constraints with a common binary variable. This can
+    * reduce the size of the problem, because only one coupling constraint is needed. However, it is less tight. */
+   if ( conshdlrdata->usesameslackvar && conshdlrdata->binslackvarhash == NULL )
+   {
+      SCIP_CALL( SCIPhashmapCreate(&conshdlrdata->binslackvarhash, SCIPblkmem(scip), SCIPgetNOrigVars(scip)) );
+   }
+
+   if ( conshdlrdata->binslackvarhash != NULL && SCIPhashmapExists(conshdlrdata->binslackvarhash, (void*) binvarinternal) )
+   {
+      /* determine slack variable */
+      slackvar = (SCIP_VAR*) SCIPhashmapGetImage(conshdlrdata->binslackvarhash, (void*) binvarinternal);
+
+      /* make sure that the type of the slack is as general as necessary */
+      if ( !integral && SCIPvarIsIntegral(slackvar) )
+      {
+         SCIP_Bool infeasible;
+
+         SCIP_CALL( SCIPchgVarType(scip, slackvar, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
+         assert( !infeasible );
+         SCIP_CALL( SCIPchgVarImplType(scip, slackvar, SCIP_IMPLINTTYPE_NONE, &infeasible) );
+         assert( !infeasible );
+      }
+
+      SCIP_CALL( SCIPcaptureVar(scip, slackvar) );
+   }
+   else
+   {
+      /* create slack variable */
+      (void) SCIPsnprintf(s, SCIP_MAXSTRLEN, "indslack_%s", name);
+      SCIP_CALL( SCIPcreateVarImpl(scip, &slackvar, s, 0.0, SCIPinfinity(scip), 0.0,
+            SCIP_VARTYPE_CONTINUOUS, integral ? SCIP_IMPLINTTYPE_WEAK : SCIP_IMPLINTTYPE_NONE,
+            TRUE, FALSE, NULL, NULL, NULL, NULL, NULL) );
+
+      SCIP_CALL( SCIPaddVar(scip, slackvar) );
+
+      /* mark slack variable not to be multi-aggregated */
+      SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, slackvar) );
+
+      if ( conshdlrdata->binslackvarhash != NULL )
+      {
+         SCIP_CALL( SCIPhashmapInsert(conshdlrdata->binslackvarhash, (void*) binvarinternal, (void*) slackvar) );
+      }
+   }
+   assert( slackvar != NULL );
+
+   /* determine sign of slack variable */
+   sign = -1.0;
+   if ( SCIPisInfinity(scip, rhs) )
+      sign = 1.0;
+
+   /* add slack variable */
+   SCIP_CALL( SCIPaddCoefLinear(scip, lincons, slackvar, sign) );
+
+   /* mark linear constraint not to be upgraded - otherwise we loose control over it */
+   SCIPconsAddUpgradeLocks(lincons, 1);
+   assert( SCIPconsGetNUpgradeLocks(lincons) > 0 );
+
+   /* check whether we should generate a bilinear constraint instead of an indicator constraint */
+   if ( conshdlrdata->generatebilinear )
+   {
+      assert( linconsactive );
+
+      SCIP_Real val = 1.0;
+
+      /* create a quadratic constraint with a single bilinear term - note that cons is used */
+      SCIP_CALL( SCIPcreateConsQuadraticNonlinear(scip, cons, name, 0, NULL, NULL, 1, &binvarinternal, &slackvar, &val, 0.0, 0.0,
+            TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE) );
+   }
+   else
+   {
+      /* create constraint data */
+      SCIP_CALL( consdataCreate(scip, conshdlr, conshdlrdata, name, &consdata, conshdlrdata->eventhdlrrestart,
+            binvar, activeone, TRUE, slackvar, lincons, linconsactive) );
+      assert( consdata != NULL );
+
+      /* create constraint */
+      SCIP_CALL( SCIPcreateCons(scip, cons, name, conshdlr, consdata, initial, separate, enforce, check, propagate,
+            local, modifiable, dynamic, removable, stickingatnode) );
+
+      /* catch local bound change events on binary variable */
+      if ( consdata->linconsactive && SCIPisTransformed(scip) )
+      {
+         SCIP_CALL( SCIPcatchVarEvent(scip, consdata->binvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) *cons, NULL) );
+         SCIP_CALL( SCIPcatchVarEvent(scip, consdata->slackvar, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) *cons, NULL) );
+      }
+   }
+
+   /* capture binary variable and linear constraint */
+   if( consdata != NULL )
+   {
+      SCIP_CALL( SCIPcaptureVar(scip, consdata->binvar) );
+   }
+   SCIP_CALL( SCIPcaptureCons(scip, lincons) );
+
+   return SCIP_OKAY;
+}
+
+
+/** creates and captures an indicator constraint with given linear constraint; no slack variable is specified
+ *
+ *  @note @a binvar is checked to be binary only later. This enables a change of the type in
+ *  procedures reading an instance.
+ *
+ *  @note The linear constraint has to be single sided only, i.e., either rhs or lhs have to be infinite.
+ *
+ *  @note the constraint gets captured, hence at one point you have to release it using the method SCIPreleaseCons()
+ */
+SCIP_RETCODE SCIPcreateConsIndicatorLinConsPure(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS**           cons,               /**< pointer to hold the created constraint */
+   const char*           name,               /**< name of constraint */
+   SCIP_VAR*             binvar,             /**< binary indicator variable */
+   SCIP_CONS*            lincons,            /**< linear constraint */
+   SCIP_Bool             initial,            /**< should the LP relaxation of constraint be in the initial LP? Usually set to TRUE. */
+   SCIP_Bool             separate,           /**< should the constraint be separated during LP processing?
+                                              *   Usually set to TRUE. */
+   SCIP_Bool             enforce,            /**< should the constraint be enforced during node processing?
+                                              *   TRUE for model constraints, FALSE for additional, redundant constraints. */
+   SCIP_Bool             check,              /**< should the constraint be checked for feasibility?
+                                              *   TRUE for model constraints, FALSE for additional, redundant constraints. */
+   SCIP_Bool             propagate,          /**< should the constraint be propagated during node processing?
+                                              *   Usually set to TRUE. */
+   SCIP_Bool             local,              /**< is constraint only valid locally?
+                                              *   Usually set to FALSE. Has to be set to TRUE, e.g., for branching constraints. */
+   SCIP_Bool             dynamic,            /**< is constraint subject to aging?
+                                              *   Usually set to FALSE. Set to TRUE for own cuts which
+                                              *   are separated as constraints. */
+   SCIP_Bool             removable,          /**< should the relaxation be removed from the LP due to aging or cleanup?
+                                              *   Usually set to FALSE. Set to TRUE for 'lazy constraints' and 'user cuts'. */
+   SCIP_Bool             stickingatnode      /**< should the constraint always be kept at the node where it was added, even
+                                              *   if it may be moved to a more global node?
+                                              *   Usually set to FALSE. Set to TRUE to for constraints that represent node data. */
+   )
+{
+   return SCIPcreateConsIndicatorGenericLinConsPure(scip, cons, name, binvar, lincons, TRUE, initial, separate,
+      enforce, check, propagate, local, dynamic, removable, stickingatnode);
 }
 
 
@@ -7979,7 +8796,8 @@ SCIP_RETCODE SCIPaddVarIndicator(
    SCIP_CONSDATA* consdata;
 
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -7990,13 +8808,15 @@ SCIP_RETCODE SCIPaddVarIndicator(
 
    SCIP_CALL( SCIPaddCoefLinear(scip, consdata->lincons, var, val) );
 
-   /* possibly adapt variable type */
-   if ( SCIPvarGetType(consdata->slackvar) != SCIP_VARTYPE_CONTINUOUS && (! SCIPvarIsIntegral(var) || ! SCIPisIntegral(scip, val) ) )
+   /* make sure that the type of the slack is as general as necessary */
+   if ( ( !SCIPvarIsIntegral(var) || !SCIPisIntegral(scip, val) ) && SCIPvarIsIntegral(consdata->slackvar) )
    {
       SCIP_Bool infeasible;
 
       SCIP_CALL( SCIPchgVarType(scip, consdata->slackvar, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
-      assert( ! infeasible );
+      assert( !infeasible );
+      SCIP_CALL( SCIPchgVarImplType(scip, consdata->slackvar, SCIP_IMPLINTTYPE_NONE, &infeasible) );
+      assert( !infeasible );
    }
 
    return SCIP_OKAY;
@@ -8011,7 +8831,8 @@ SCIP_CONS* SCIPgetLinearConsIndicator(
    SCIP_CONSDATA* consdata;
 
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -8040,7 +8861,8 @@ SCIP_RETCODE SCIPsetLinearConsIndicator(
    assert( cons != NULL );
    conshdlr = SCIPconsGetHdlr(cons);
 
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 
@@ -8054,37 +8876,24 @@ SCIP_RETCODE SCIPsetLinearConsIndicator(
 
    assert( lincons != NULL );
    consdata->lincons = lincons;
-   consdata->linconsactive = TRUE;
+   consdata->linconsactive = !conshdlrdata->nolinconscont;
    SCIP_CALL( SCIPcaptureCons(scip, lincons) );
 
-   /* if the problem should be decomposed if only non-integer variables are present */
-   if ( conshdlrdata->nolinconscont )
+   /* determine whether problem is decomposed if no variables are integral */
+   if ( !consdata->linconsactive )
    {
-      SCIP_Bool onlyCont;
+      SCIP_VAR** vars = SCIPgetVarsLinear(scip, lincons);
+      int nvars = SCIPgetNVarsLinear(scip, lincons);
       int v;
-      int nvars;
-      SCIP_VAR** vars;
 
-      onlyCont = TRUE;
-      nvars = SCIPgetNVarsLinear(scip, lincons);
-      vars = SCIPgetVarsLinear(scip, lincons);
-      assert( vars != NULL );
-
-      /* check whether call variables are non-integer */
-      for (v = 0; v < nvars; ++v)
+      for ( v = 0; v < nvars; ++v )
       {
-         SCIP_VARTYPE vartype;
-
-         vartype = SCIPvarGetType(vars[v]);
-         if ( vartype != SCIP_VARTYPE_CONTINUOUS && vartype != SCIP_VARTYPE_IMPLINT )
+         if ( SCIPvarIsIntegral(vars[v]) )
          {
-            onlyCont = FALSE;
+            consdata->linconsactive = TRUE;
             break;
          }
       }
-
-      if ( onlyCont )
-         consdata->linconsactive = FALSE;
    }
 
    return SCIP_OKAY;
@@ -8098,7 +8907,8 @@ SCIP_Bool SCIPgetActiveOnIndicator(
    SCIP_CONSDATA* consdata;
 
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, FALSE );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -8115,7 +8925,8 @@ SCIP_VAR* SCIPgetBinaryVarIndicator(
    SCIP_CONSDATA* consdata;
 
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -8132,7 +8943,8 @@ SCIP_VAR* SCIPgetBinaryVarIndicatorGeneric(
    SCIP_VAR* binvar;
 
    assert(cons != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -8156,13 +8968,14 @@ SCIP_RETCODE SCIPsetBinaryVarIndicator(
 
    assert( cons != NULL );
    assert( binvar != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
 
    /* check type */
-   if ( SCIPvarGetType(binvar) != SCIP_VARTYPE_BINARY )
+   if ( !SCIPvarIsBinary(binvar) || SCIPvarIsImpliedIntegral(binvar) )
    {
       SCIPerrorMessage("Indicator variable <%s> is not binary %d.\n", SCIPvarGetName(binvar), SCIPvarGetType(binvar));
       return SCIP_ERROR;
@@ -8190,11 +9003,14 @@ SCIP_RETCODE SCIPsetBinaryVarIndicator(
       if ( ! consdata->activeone )
          SCIP_CALL( SCIPgetNegatedVar(scip, var, &var) );
 
+      SCIP_CALL( SCIPcaptureVar(scip, var) );
       consdata->binvar = var;
 
       conshdlr = SCIPconsGetHdlr(cons);
       assert( conshdlr != NULL );
-      assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+      SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
       conshdlrdata = SCIPconshdlrGetData(conshdlr);
       assert( conshdlrdata != NULL );
       assert( conshdlrdata->eventhdlrbound != NULL );
@@ -8203,7 +9019,7 @@ SCIP_RETCODE SCIPsetBinaryVarIndicator(
       /* catch local bound change events on binary variable */
       if ( consdata->linconsactive )
       {
-         SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) consdata, NULL) );
+         SCIP_CALL( SCIPcatchVarEvent(scip, var, SCIP_EVENTTYPE_BOUNDCHANGED, conshdlrdata->eventhdlrbound, (SCIP_EVENTDATA*) cons, NULL) );
       }
 
       /* catch global bound change events on binary variable */
@@ -8220,6 +9036,8 @@ SCIP_RETCODE SCIPsetBinaryVarIndicator(
    {
       if ( ! consdata->activeone )
          SCIP_CALL( SCIPgetNegatedVar(scip, binvar, &binvar) );
+
+      SCIP_CALL( SCIPcaptureVar(scip, binvar) );
       consdata->binvar = binvar;
    }
 
@@ -8234,7 +9052,8 @@ SCIP_VAR* SCIPgetSlackVarIndicator(
    SCIP_CONSDATA* consdata;
 
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -8262,7 +9081,8 @@ SCIP_RETCODE SCIPsetSlackVarUb(
 
    assert( scip != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -8354,9 +9174,10 @@ SCIP_RETCODE SCIPmakeIndicatorFeasible(
    int v;
 
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0 );
    assert( sol != NULL );
    assert( changed != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *changed = FALSE;
 
@@ -8520,9 +9341,10 @@ SCIP_RETCODE SCIPmakeIndicatorsFeasible(
    int c;
 
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( sol != NULL );
    assert( changed != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *changed = FALSE;
 
@@ -8562,8 +9384,9 @@ SCIP_RETCODE SCIPaddLinearConsIndicator(
    )
 {
    assert( scip != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( lincons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* do not add locally valid constraints (this would require much more bookkeeping) */
    if ( ! SCIPconsIsLocal(lincons) && ! SCIPconsIsModifiable(lincons) )
@@ -8594,8 +9417,9 @@ SCIP_RETCODE SCIPaddRowIndicator(
    )
 {
    assert( scip != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( row != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* skip local cuts (local cuts would require to dynamically add and remove columns from the alternative polyhedron */
    if ( ! SCIProwIsLocal(row) )

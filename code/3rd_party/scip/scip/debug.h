@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -51,6 +51,7 @@
 #include "scip/type_var.h"
 #endif
 
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -70,6 +71,11 @@ SCIP_RETCODE SCIPdebugFreeSol(
    SCIP_SET*             set
    );
 
+/** clears the debug solution */
+SCIP_RETCODE SCIPdebugClearSol(
+   SCIP*                 scip                /**< SCIP data structure */
+   );
+
 /** resets the data structure after restart */
 SCIP_RETCODE SCIPdebugReset(
    SCIP_SET*             set
@@ -85,7 +91,14 @@ SCIP_RETCODE SCIPdebugFree(
    SCIP_SET*             set                 /**< global SCIP settings */
    );
 
-/** checks for validity of the debugging solution in given constraints */
+/** checks for validity of the debugging solution in given active constraints */
+SCIP_RETCODE SCIPdebugCheckActiveConss(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS**           conss,              /**< constraints to check for validity */
+   int                   nconss              /**< number of given constraints */
+   );
+
+/** checks for validity of the debugging solution for any globally valid constraints. */
 SCIP_RETCODE SCIPdebugCheckConss(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_CONS**           conss,              /**< constraints to check for validity */
@@ -280,6 +293,7 @@ SCIP_Bool SCIPwithDebugSol(void);
 #define SCIPdebugReset(set) SCIP_OKAY
 #define SCIPdebugFreeDebugData(set) SCIP_OKAY
 #define SCIPdebugFree(set) SCIP_OKAY
+#define SCIPdebugCheckActiveConss(scip,conss,nconss) SCIP_OKAY
 #define SCIPdebugCheckConss(scip,conss,nconss) SCIP_OKAY
 #define SCIPdebugCheckRow(set,row) SCIP_OKAY
 #define SCIPdebugCheckLbGlobal(scip,var,lb) SCIP_OKAY
@@ -306,10 +320,10 @@ SCIP_Bool SCIPwithDebugSol(void);
 #endif
 
 
-/* 
- * debug method for LP interface, to check if the LP interface works correct 
+/*
+ * debug method for LP interface, to check if the LP interface works correct
  */
-#ifdef SCIP_DEBUG_LP_INTERFACE 
+#ifdef SCIP_DEBUG_LP_INTERFACE
 
 /* check if the coef is the r-th line of the inverse matrix B^-1; this is
  * the case if (coef * B) is the r-th unit vector */
@@ -325,8 +339,8 @@ SCIP_RETCODE SCIPdebugCheckBInvRow(
 
 #endif
 
-/** checks, if SCIP is in one of the feasible stages */
-#ifndef NDEBUG
+/** checks if SCIP is in one of the feasible stages */
+#ifdef SCIP_CHECK_STAGE
 
 SCIP_RETCODE SCIPcheckStage(
    SCIP*                 scip,               /**< SCIP data structure */

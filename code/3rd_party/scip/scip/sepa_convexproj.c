@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -33,9 +33,6 @@
  */
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <assert.h>
-#include <string.h>
-
 #include "blockmemshell/memory.h"
 #include "scip/scip_expr.h"
 #include "scip/scip_nlpi.h"
@@ -62,7 +59,6 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/sepa_convexproj.h"
-#include <string.h>
 
 
 #define SEPA_NAME              "convexproj"
@@ -438,6 +434,10 @@ SCIP_RETCODE separateCuts(
             /* check for currently active constraints at projected point */
             SCIP_CALL( SCIPgetNlRowSolActivity(scip, nlrow, projection, &activity) );
 
+            /* if row cannot be evaluated, then skip it */
+            if( activity == SCIP_INVALID )  /*lint !e777*/
+               continue;
+
             SCIPdebugMsg(scip, "NlRow activity at nlpi solution: %g <= %g <= %g\n", SCIPnlrowGetLhs(nlrow), activity,
                   SCIPnlrowGetRhs(nlrow) );
 
@@ -581,6 +581,12 @@ SCIP_RETCODE computeMaxViolation(
       /* get activity of nlrow */
       SCIP_CALL( SCIPgetNlRowSolActivity(scip, nlrow, sol, &activity) );
 
+      if( activity == SCIP_INVALID )  /*lint !e777*/
+      {
+         *maxviolation = SCIP_INVALID;
+         break;
+      }
+
       /* violation = max{activity - rhs, 0.0} when convex and max{lhs - activity, 0.0} when concave */
       if( sepadata->convexsides[i] == RHS )
       {
@@ -662,11 +668,24 @@ SCIP_RETCODE storeNonlinearConvexNlrows(
    return SCIP_OKAY;
 }
 
-
 /*
  * Callback methods of separator
  */
 
+/** copy method for separator plugins (called when SCIP copies plugins) */
+static
+SCIP_DECL_SEPACOPY(sepaCopyConvexproj)
+{  /*lint --e{715}*/
+   assert(scip != NULL);
+   assert(sepa != NULL);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
+
+   /* call inclusion method of separator */
+   SCIP_CALL( SCIPincludeSepaConvexproj(scip) );
+
+   return SCIP_OKAY;
+}
 
 /** destructor of separator to free user data (called when SCIP is exiting) */
 static
@@ -674,7 +693,7 @@ SCIP_DECL_SEPAFREE(sepaFreeConvexproj)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* sepadata;
 
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* free separator data */
    sepadata = SCIPsepaGetData(sepa);
@@ -806,8 +825,14 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpConvexproj)
    /* get current sol: LP or pseudo solution if LP sol is not available */
    SCIP_CALL( SCIPcreateCurrentSol(scip, &lpsol, NULL) );
 
-   /* do not run if current solution's violation is small */
+   /* do not run if current solution cannot be evaluated or the violation is small */
    SCIP_CALL( computeMaxViolation(scip, sepadata, lpsol, &maxviolation) );
+   if( maxviolation == SCIP_INVALID )  /*lint !e777*/
+   {
+      SCIPdebugMsg(scip, "constraints cannot be evaluated at solution, do not separate\n");
+      SCIP_CALL( SCIPfreeSol(scip, &lpsol) );
+      return SCIP_OKAY;
+   }
    if( maxviolation < VIOLATIONFAC * SCIPfeastol(scip) )
    {
       SCIPdebugMsg(scip, "solution doesn't violate constraints enough, do not separate\n");
@@ -854,6 +879,7 @@ SCIP_RETCODE SCIPincludeSepaConvexproj(
    assert(sepa != NULL);
 
    /* set non fundamental callbacks via setter functions */
+   SCIP_CALL( SCIPsetSepaCopy(scip, sepa, sepaCopyConvexproj) );
    SCIP_CALL( SCIPsetSepaFree(scip, sepa, sepaFreeConvexproj) );
    SCIP_CALL( SCIPsetSepaExitsol(scip, sepa, sepaExitsolConvexproj) );
 

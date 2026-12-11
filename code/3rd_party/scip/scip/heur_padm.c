@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -23,11 +23,13 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /**@file   heur_padm.c
- * @brief  PADM primal heuristic based on ideas published in the paper
- *         "A Decomposition Heuristic for Mixed-Integer Supply Chain Problems"
- *         by Martin Schmidt, Lars Schewe, and Dieter Weninger
+ * @brief  PADM primal heuristic
  * @author Dieter Weninger
  * @author Katrin Halbig
+ *
+ * Primal heuristic based on ideas published in the papers
+ * "A Decomposition Heuristic for Mixed-Integer Supply Chain Problems" by Martin Schmidt, Lars Schewe, and Dieter Weninger,
+ * and "Exploiting user-supplied Decompositions inside Heuristics" by Katrin Halbig, Adrian Göß and Dieter Weninger.
  *
  * The penalty alternating direction method (PADM) heuristic is a construction heuristic which additionally needs a
  * user decomposition with linking variables only.
@@ -39,9 +41,6 @@
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-
-#include <assert.h>
-#include <string.h>
 
 #include "blockmemshell/memory.h"
 #include "scip/cons_linear.h"
@@ -964,7 +963,8 @@ SCIP_DECL_HEURCOPY(heurCopyPADM)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurPADM(scip) );
@@ -1266,6 +1266,8 @@ static SCIP_DECL_HEUREXEC(heurExecPADM)
       SCIP_VAR* var;
       const char* vname;
 
+      assert(linkvartoblocks[i].indexes != NULL);
+
       vname = SCIPvarGetName(linkvars[i]);
       k = 0;
       for( b = 0; b < problem->nblocks; b++ )
@@ -1443,7 +1445,7 @@ static SCIP_DECL_HEUREXEC(heurExecPADM)
                   SCIP_Real initval;
 
                   initval = SCIPvarGetLPSol(linkvars[linkvaridx]);
-                  if( SCIPvarGetType(binfo->linkvar) != SCIP_VARTYPE_CONTINUOUS )
+                  if( SCIPvarIsIntegral(binfo->linkvar) )
                      initval = SCIPround(scip, initval);
 
                   SCIP_CALL( SCIPcreateConsBasicLinear((problem->blocks[b]).subscip, &((problem->blocks[b]).couplingcons[j]),
@@ -2045,15 +2047,14 @@ SCIP_RETCODE SCIPincludeHeurPADM(
    SCIP_CALL( SCIPallocBlockMemory(scip, &heurdata) );
 
    /* include primal heuristic */
-
-   /* use SCIPincludeHeurBasic() plus setter functions if you want to set callbacks one-by-one and your code should
-    * compile independent of new callbacks being added in future SCIP versions
-    */
    SCIP_CALL( SCIPincludeHeurBasic(scip, &heur,
                HEUR_NAME, HEUR_DESC, HEUR_DISPCHAR, HEUR_PRIORITY, HEUR_FREQ, HEUR_FREQOFS,
                HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecPADM, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non fundamental callbacks via setter functions */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyPADM) );

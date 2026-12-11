@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -30,7 +30,10 @@
 
 #include "scip/heuristics.h"
 #include "scip/cons_linear.h"
+#include "scip/scip_exact.h"
 #include "scip/scipdefplugins.h"
+#include "scip/stat.h"
+#include "scip/struct_scip.h"
 
 #include "scip/pub_heur.h"
 
@@ -179,8 +182,8 @@ SCIP_Longint getDivesetIterLimit(
    )
 {
    SCIP_Longint iterlimit;
-   /*todo another factor of 10, REALLY? */
-   iterlimit = (SCIP_Longint)((1.0 + 10*(SCIPdivesetGetNSols(diveset, divecontext)+1.0)/(SCIPdivesetGetNCalls(diveset, divecontext)+1.0)) * SCIPdivesetGetMaxLPIterQuot(diveset) * SCIPgetNNodeLPIterations(scip));
+
+   iterlimit = (SCIP_Longint)(SCIPdivesetGetMaxLPIterQuot(diveset) * (SCIPdivesetGetSolSuccess(diveset, divecontext)+1.0)/(SCIPdivesetGetNCalls(diveset, divecontext)+1.0) * SCIPgetNNodeLPIterations(scip));
    iterlimit += SCIPdivesetGetMaxLPIterOffset(diveset);
    iterlimit -= SCIPdivesetGetNLPIterations(diveset, divecontext);
 
@@ -223,6 +226,9 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
    SCIP_RESULT*          result,             /**< SCIP result pointer */
    SCIP_Bool             nodeinfeasible,     /**< is the current node known to be infeasible? */
    SCIP_Longint          iterlim,            /**< nonnegative iteration limit for the LP solves, or -1 for dynamic setting */
+   int                   nodelimit,          /**< nonnegative probing node limit or -1 if no limit should be used */
+   SCIP_Real             lpresolvedomchgquot,/**< percentage of immediate domain changes during probing to trigger LP resolve or -1
+                                              *   if diveset specific default should be used */
    SCIP_DIVECONTEXT      divecontext         /**< context for diving statistics */
    )
 {
@@ -284,17 +290,21 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
    if( !SCIPhasCurrentNodeLP(scip) || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL )
       return SCIP_OKAY;
 
-   /* only call heuristic, if the LP objective value is smaller than the cutoff bound */
-   if( SCIPisGE(scip, SCIPgetLPObjval(scip), SCIPgetCutoffbound(scip)) )
-      return SCIP_OKAY;
-
    /* only call heuristic, if the LP solution is basic (which allows fast resolve in diving) */
    if( !SCIPisLPSolBasic(scip) )
       return SCIP_OKAY;
 
-   /* don't dive two times at the same node */
-   if( SCIPgetLastDivenode(scip) == SCIPgetNNodes(scip) && SCIPgetDepth(scip) > 0 )
-      return SCIP_OKAY;
+   /* when heuristic was called by scheduler, be less restrictive */
+   if( divecontext != SCIP_DIVECONTEXT_SCHEDULER )
+   {
+      /* don't dive two times at the same node */
+      if( SCIPgetLastDivenode(scip) == SCIPgetNNodes(scip) && SCIPgetDepth(scip) > 0 )
+         return SCIP_OKAY;
+
+      /* only call heuristic, if the LP objective value is smaller than the cutoff bound */
+      if( SCIPisGE(scip, SCIPgetLPObjval(scip), SCIPgetCutoffbound(scip)) )
+         return SCIP_OKAY;
+   }
 
    *result = SCIP_DIDNOTRUN;
 
@@ -302,8 +312,11 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
    depth = SCIPgetDepth(scip);
    maxdepth = SCIPgetMaxDepth(scip);
    maxdepth = MAX(maxdepth, 30);
-   if( depth < SCIPdivesetGetMinRelDepth(diveset) * maxdepth || depth > SCIPdivesetGetMaxRelDepth(diveset) * maxdepth )
+   if( divecontext != SCIP_DIVECONTEXT_SCHEDULER &&
+      (depth < SCIPdivesetGetMinRelDepth(diveset) * maxdepth || depth > SCIPdivesetGetMaxRelDepth(diveset) * maxdepth) )
+   {
       return SCIP_OKAY;
+   }
 
    /* calculate the maximal number of LP iterations */
    if( iterlim < 0 )
@@ -361,12 +374,18 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
    if( SCIPisObjIntegral(scip) )
       searchbound = SCIPceil(scip, searchbound);
 
-   /* calculate the maximal diving depth: 10 * min{number of integer variables, max depth} */
-   maxdivedepth = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip);
+   /* calculate the maximal diving depth: 10 * min{number of integer variables, max depth}*/
+   maxdivedepth = SCIPgetNVars(scip) - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+   assert(maxdivedepth >= 0);
    if ( sos1conshdlr != NULL )
       maxdivedepth += SCIPgetNSOS1Vars(sos1conshdlr);
    maxdivedepth = MIN(maxdivedepth, maxdepth);
    maxdivedepth *= 10;
+
+   /* if lpresolvedomchgquot is not explicitly given (so -1), then use the default for the current diveset */
+   if( lpresolvedomchgquot < 0 )
+      lpresolvedomchgquot = SCIPdivesetGetLPResolveDomChgQuot(diveset);
+   assert(lpresolvedomchgquot > 0.0 && lpresolvedomchgquot <= 1.0);
 
    *result = SCIP_DIDNOTFIND;
 
@@ -423,6 +442,7 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
     * - if the number of fractional variables decreased at least with 1 variable per 2 dive depths, we continue diving
     */
    while( !lperror && !cutoff && SCIPgetLPSolstat(scip) == SCIP_LPSOLSTAT_OPTIMAL && enfosuccess
+      && ( nodelimit == -1 || totalnprobingnodes < nodelimit )
       && (SCIPgetProbingDepth(scip) < 10
          || nlpcands <= startndivecands - SCIPgetProbingDepth(scip) / 2
          || (SCIPgetProbingDepth(scip) < maxdivedepth && SCIPdivesetGetNLPIterations(diveset, divecontext) < maxnlpiterations && SCIPgetLPObjval(scip) < searchbound))
@@ -484,6 +504,7 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
             }
 
             success = FALSE;
+
             /* try to add solution to SCIP */
             SCIP_CALL( SCIPtrySol(scip, worksol, FALSE, FALSE, FALSE, FALSE, changed, &success) );
 
@@ -549,7 +570,7 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
       {
          SCIP_VAR* bdchgvar;
          SCIP_Real bdchgvalue;
-         SCIP_Longint localdomreds;
+         SCIP_Longint localdomreds = 0;
          SCIP_BRANCHDIR bdchgdir;
          int nbdchanges;
 
@@ -580,6 +601,13 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
             if( SCIP_MAXTREEDEPTH <= SCIPgetDepth(scip) )
             {
                SCIPdebugMsg(scip, "depth limit reached, we stop diving immediately.\n");
+               goto TERMINATE;
+            }
+
+            /* return if we reached the node limit */
+            if( nodelimit != -1 && totalnprobingnodes >= nodelimit )
+            {
+               SCIPdebugMsg(scip, "node limit reached, we stop diving immediately.\n");
                goto TERMINATE;
             }
 
@@ -662,7 +690,7 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
                      return SCIP_INVALIDDATA; /*lint !e527*/
                }
                /* if the variable domain has been shrunk in the meantime, numerical troubles may have
-                * occured or variable was fixed by propagation while backtracking => Abort diving!
+                * occurred or variable was fixed by propagation while backtracking => Abort diving!
                 */
                if( infeasbdchange )
                {
@@ -720,7 +748,7 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
          while( backtrack );
 
          /* we add the domain reductions from the last evaluated node */
-         domreds += localdomreds; /*lint !e771 lint thinks localdomreds has not been initialized */
+         domreds += localdomreds;
 
          /* store candidate for pseudo cost update and choose next candidate only if no cutoff was detected */
          if( ! cutoff )
@@ -788,7 +816,7 @@ SCIP_RETCODE SCIPperformGenericDivingAlgorithm(
 
          SCIP_CALL( SCIPgetLPBranchCands(scip, &lpcands, &lpcandssol, NULL, &nlpcands, NULL, NULL) );
 
-         SCIPdebugMsg(scip, "   -> lpsolstat=%d, objval=%g/%g, nfrac=%d\n", SCIPgetLPSolstat(scip), SCIPgetLPObjval(scip), searchbound, nlpcands);
+         SCIPdebugMsg(scip, "   -> lpsolstat=%d, objval=%g/%g, nlpcands=%d\n", SCIPgetLPSolstat(scip), SCIPgetLPObjval(scip), searchbound, nlpcands);
          /* distribute the gain equally over all variables that we rounded since the last LP */
          gain = SCIPgetLPObjval(scip) - lastlpobjval;
          gain = MAX(gain, 0.0);
@@ -945,10 +973,24 @@ SCIP_RETCODE SCIPcopyLargeNeighborhoodSearch(
 
    if( uselprows )
    {
+      SCIP_Bool msghdlrquiet;
       char probname[SCIP_MAXSTRLEN];
 
       /* copy all plugins */
       SCIP_CALL( SCIPincludeDefaultPlugins(subscip) );
+
+      /* store the quiet state of the message handler and explicitly suppress output when copying parameters */
+      msghdlrquiet = SCIPmessagehdlrIsQuiet(subscip->messagehdlr);
+      SCIPsetMessagehdlrQuiet(subscip, TRUE);
+      SCIP_CALL( SCIPcopyParamSettings(sourcescip, subscip) );
+
+      /* even when solving exactly, sub-SCIP heuristics should be run in floating-point mode, since the exactsol constraint
+       * handler is in place to perform a final repair step
+       */
+      SCIP_CALL( SCIPenableExactSolving(subscip, FALSE) );
+
+      /* restore original quiet state */
+      SCIPsetMessagehdlrQuiet(subscip, msghdlrquiet);
 
       /* set name to the original problem name and possibly add a suffix */
       (void) SCIPsnprintf(probname, SCIP_MAXSTRLEN, "%s_%s", SCIPgetProbName(sourcescip), suffix);
@@ -958,9 +1000,6 @@ SCIP_RETCODE SCIPcopyLargeNeighborhoodSearch(
 
       /* copy all variables */
       SCIP_CALL( SCIPcopyVars(sourcescip, subscip, varmap, NULL, fixedvars, fixedvals, nfixedvars, TRUE) );
-
-      /* copy parameter settings */
-      SCIP_CALL( SCIPcopyParamSettings(sourcescip, subscip) );
 
       /* create linear constraints from LP rows of the source problem */
       SCIP_CALL( createRows(sourcescip, subscip, varmap) );
@@ -976,6 +1015,10 @@ SCIP_RETCODE SCIPcopyLargeNeighborhoodSearch(
          SCIP_CALL( SCIPcopyCuts(sourcescip, subscip, varmap, NULL, TRUE, NULL) );
       }
    }
+
+   /* disable bound limits in subscip since objective might be changed */
+   SCIP_CALL( SCIPsetRealParam(subscip, "limits/primal", SCIP_INVALID) );
+   SCIP_CALL( SCIPsetRealParam(subscip, "limits/dual", SCIP_INVALID) );
 
    *success = TRUE;
 
@@ -1052,7 +1095,7 @@ SCIP_RETCODE SCIPaddTrustregionNeighborhoodConstraint(
       else
          consvals[nconsvars] = 1.0;
       consvars[nconsvars] = subvars[i];
-      assert(SCIPvarGetType(consvars[nconsvars]) == SCIP_VARTYPE_BINARY);
+      assert(SCIPvarGetType(consvars[nconsvars]) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(consvars[nconsvars]));
       ++nconsvars;
    }
 

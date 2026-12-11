@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -47,6 +47,7 @@
 #include "scip/pub_tree.h"
 #include "scip/pub_var.h"
 #include "scip/scip_branch.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_lp.h"
 #include "scip/scip_mem.h"
@@ -59,7 +60,6 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
 
 
 #define BRANCHRULE_NAME            "cloud"
@@ -106,6 +106,21 @@ struct SCIP_BranchruleData
 /*
  * Callback methods of branching rule
  */
+
+/** copy method for branchrule plugins (called when SCIP copies plugins) */
+static
+SCIP_DECL_BRANCHCOPY(branchCopyCloud)
+{  /*lint --e{715}*/
+   assert(scip != NULL);
+   assert(branchrule != NULL);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
+
+   /* call inclusion method of branchrule */
+   SCIP_CALL( SCIPincludeBranchruleCloud(scip) );
+
+   return SCIP_OKAY;
+}
 
 /** destructor of branching rule to free user data (called when SCIP is exiting) */
 static
@@ -214,9 +229,10 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpCloud)
    int ndiscvars;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    if( !SCIPisLPSolBasic(scip) )
       return SCIP_OKAY;
@@ -288,7 +304,9 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpCloud)
          SCIP_CALL( SCIPchgVarLbDive(scip, vars[i], solval) );
          SCIP_CALL( SCIPchgVarUbDive(scip, vars[i], solval) );
       }
-      else if( SCIPvarGetType(vars[i]) == SCIP_VARTYPE_INTEGER && !SCIPisIntegral(scip, solval) )
+      /* for non-implied integral variables with zero cost and fractional value we only allow the next integral values */
+      else if( SCIPvarGetType(vars[i]) == SCIP_VARTYPE_INTEGER && !SCIPvarIsImpliedIntegral(vars[i])
+         && !SCIPisIntegral(scip, solval) )
       {
          SCIP_CALL( SCIPchgVarLbDive(scip, vars[i], SCIPfloor(scip, solval)) );
          SCIP_CALL( SCIPchgVarUbDive(scip, vars[i], SCIPceil(scip, solval)) );
@@ -636,7 +654,7 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpCloud)
       /* check, if we want to solve the problem exactly, meaning that strong branching information is not useful
        * for cutting off sub problems and improving lower bounds of children
        */
-      exactsolve = SCIPisExactSolve(scip);
+      exactsolve = SCIPisExact(scip);
 
       /* check, if all existing columns are in LP, and thus the strong branching results give lower bounds */
       allcolsinlp = SCIPallColsInLP(scip);
@@ -704,6 +722,7 @@ SCIP_RETCODE SCIPincludeBranchruleCloud(
    assert(branchrule != NULL);
 
    /* set non-fundamental callbacks via setter functions */
+   SCIP_CALL( SCIPsetBranchruleCopy(scip, branchrule, branchCopyCloud) );
    SCIP_CALL( SCIPsetBranchruleFree(scip, branchrule, branchFreeCloud) );
    SCIP_CALL( SCIPsetBranchruleInit(scip, branchrule, branchInitCloud) );
    SCIP_CALL( SCIPsetBranchruleExecLp(scip, branchrule, branchExeclpCloud) );

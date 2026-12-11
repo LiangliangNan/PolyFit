@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -36,9 +36,6 @@
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-
-#include <assert.h>
-#include <string.h>
 
 #include "scip/sepa_rlt.h"
 #include "scip/cons_nonlinear.h"
@@ -1647,7 +1644,7 @@ SCIP_RETCODE createSepaData(
           SCIPvarIsRelaxationOnly(bilinterms[i].y)) )
          continue;
 
-      /* coverity[forward_null] */
+      /* coverity[var_deref_model] */
       SCIP_CALL( addProductVars(scip, sepadata, bilinterms[i].x, bilinterms[i].y, varmap,
             bilinterms[i].nlockspos + bilinterms[i].nlocksneg) );
    }
@@ -1656,7 +1653,7 @@ SCIP_RETCODE createSepaData(
    {
       int oldnterms = sepadata->nbilinterms;
 
-      /* coverity[forward_null] */
+      /* coverity[var_deref_model] */
       SCIP_CALL( detectHiddenProducts(scip, sepadata, varmap) );
 
       /* update nbilinterms and bilinterms, as detectHiddenProducts might have found new terms */
@@ -2081,6 +2078,7 @@ SCIP_RETCODE addRltTerm(
    if( !SCIPisZero(scip, coefauxvar) )
    {
       assert(auxvar != NULL);
+      /* coverity[var_deref_model] */
       SCIP_CALL( SCIPaddVarToRow(scip, cut, auxvar, coefauxvar) );
    }
 
@@ -2748,10 +2746,10 @@ SCIP_RETCODE separateMcCormickImplicit(
 
          /* create an empty row */
          (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "mccormick_%sestimate_implicit_%s*%s_%" SCIP_LONGINT_FORMAT,
-                             underestimate ? "under" : "over", SCIPvarGetName(terms[i].x), SCIPvarGetName(terms[i].y),
-                             SCIPgetNLPs(scip));
+            underestimate ? "under" : "over", SCIPvarGetName(terms[i].x), SCIPvarGetName(terms[i].y),
+            SCIPgetNLPs(scip));
 
-         SCIP_CALL(SCIPcreateEmptyRowSepa(scip, &cut, sepa, name, -SCIPinfinity(scip), SCIPinfinity(scip), TRUE,
+         SCIP_CALL( SCIPcreateEmptyRowSepa(scip, &cut, sepa, name, -SCIPinfinity(scip), SCIPinfinity(scip), TRUE,
                FALSE, FALSE) );
 
          xcoef = 0.0;
@@ -3069,7 +3067,8 @@ SCIP_DECL_SEPACOPY(sepaCopyRlt)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of separator */
    SCIP_CALL( SCIPincludeSepaRlt(scip) );
@@ -3083,7 +3082,7 @@ SCIP_DECL_SEPAFREE(sepaFreeRlt)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* sepadata;
 
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    sepadata = SCIPsepaGetData(sepa);
    assert(sepadata != NULL);
@@ -3102,7 +3101,7 @@ SCIP_DECL_SEPAEXITSOL(sepaExitsolRlt)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* sepadata;
 
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    sepadata = SCIPsepaGetData(sepa);
    assert(sepadata != NULL);
@@ -3127,7 +3126,7 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpRlt)
    SCIP_HASHMAP* row_to_pos;
    RLT_SIMPLEROW* projrows;
 
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    sepadata = SCIPsepaGetData(sepa);
    *result = SCIP_DIDNOTRUN;

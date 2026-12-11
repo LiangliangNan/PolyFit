@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -71,8 +71,7 @@
 #include "scip/scip_sol.h"
 #include "scip/scip_var.h"
 #include "scip/symmetry.h"
-#include <ctype.h>
-#include <string.h>
+
 
 /* constraint handler properties */
 #define CONSHDLR_NAME          "orbisack"
@@ -144,11 +143,23 @@ SCIP_RETCODE consdataFree(
    )
 {
    int nrows;
+   int i;
 
    assert( consdata != NULL );
    assert( *consdata != NULL );
 
    nrows = (*consdata)->nrows;
+
+   /* release variables in vars1 and vars2 array */
+   for (i = 0; i < nrows; ++i)
+   {
+      assert( (*consdata)->vars1[i] != NULL );
+      SCIP_CALL( SCIPreleaseVar(scip, &(*consdata)->vars1[i] ) );
+
+      assert( (*consdata)->vars2[i] != NULL );
+      SCIP_CALL( SCIPreleaseVar(scip, &(*consdata)->vars2[i] ) );
+   }
+
    SCIPfreeBlockMemoryArrayNull(scip, &((*consdata)->vars2), nrows);
    SCIPfreeBlockMemoryArrayNull(scip, &((*consdata)->vars1), nrows);
 
@@ -204,6 +215,13 @@ SCIP_RETCODE consdataCreate(
          SCIP_CALL( SCIPgetTransformedVar(scip, (*consdata)->vars2[i], &(*consdata)->vars2[i]) );
          SCIP_CALL( SCIPmarkDoNotMultaggrVar(scip, (*consdata)->vars2[i]) );
       }
+   }
+
+   /* capture vars in vars1 and vars2 array */
+   for (i = 0; i < nrows; ++i)
+   {
+      SCIP_CALL( SCIPcaptureVar(scip, (*consdata)->vars1[i] ) );
+      SCIP_CALL( SCIPcaptureVar(scip, (*consdata)->vars2[i] ) );
    }
 
    return SCIP_OKAY;
@@ -685,7 +703,7 @@ SCIP_RETCODE checkFeasible(
    int                   start,              /**< at which row to start (assuming previous rows are equal) */
    SCIP_Bool*            infeasible,         /**< pointer to store whether infeasibility is detected in these fixings */
    int*                  infeasiblerow       /**< pointer to store at which row a (0, 1) pattern is found */
-)
+   )
 {
    SCIP_VAR* var1;
    SCIP_VAR* var2;
@@ -1001,6 +1019,74 @@ SCIP_RETCODE separateInequalities(
 }
 
 
+/** replace aggregated variables by active variables */
+static
+SCIP_RETCODE replaceAggregatedVarsOrbisack(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS*            cons                /**< constraint to be processed */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** vars1;
+   SCIP_VAR** vars2;
+   int i;
+   int nrows;
+
+   assert( scip != NULL );
+   assert( cons != NULL );
+
+   /* get data of constraint */
+   consdata = SCIPconsGetData(cons);
+   assert( consdata != NULL );
+   assert( consdata->vars1 != NULL );
+   assert( consdata->vars2 != NULL );
+   assert( consdata->nrows > 0 );
+
+   nrows = consdata->nrows;
+   vars1 = consdata->vars1;
+   vars2 = consdata->vars2;
+
+   /* loop through all variables */
+   for (i = 0; i < nrows; ++i)
+   {
+      SCIP_VAR* var;
+      SCIP_Bool negated;
+
+      /* treat first column */
+      assert( SCIPvarGetStatus(vars1[i]) != SCIP_VARSTATUS_MULTAGGR ); /* variables are marked as not to be multi-aggregated */
+
+      SCIP_CALL( SCIPgetBinvarRepresentative(scip, vars1[i], &var, &negated) );
+      SCIP_UNUSED( negated );
+      assert( SCIPvarIsActive(var) || SCIPvarGetStatus(var) == SCIP_VARSTATUS_NEGATED || SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED );
+      if ( var != vars1[i] )
+      {
+         SCIP_CALL( SCIPunlockVarCons(scip, vars1[i], cons, TRUE, FALSE) );
+         SCIP_CALL( SCIPreleaseVar(scip, &vars1[i]) );
+         vars1[i] = var;
+         SCIP_CALL( SCIPlockVarCons(scip, vars1[i], cons, TRUE, FALSE) );
+         SCIP_CALL( SCIPcaptureVar(scip, var) );
+      }
+
+      /* treat second column */
+      assert( SCIPvarGetStatus(vars2[i]) != SCIP_VARSTATUS_MULTAGGR ); /* variables are marked as not to be multi-aggregated */
+
+      SCIP_CALL( SCIPgetBinvarRepresentative(scip, vars2[i], &var, &negated) );
+      SCIP_UNUSED( negated );
+      assert( SCIPvarIsActive(var) || SCIPvarGetStatus(var) == SCIP_VARSTATUS_NEGATED || SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED );
+      if ( var != vars2[i] )
+      {
+         SCIP_CALL( SCIPunlockVarCons(scip, vars2[i], cons, FALSE, TRUE) );
+         SCIP_CALL( SCIPreleaseVar(scip, &vars2[i]) );
+         vars2[i] = var;
+         SCIP_CALL( SCIPlockVarCons(scip, vars2[i], cons, FALSE, TRUE) );
+         SCIP_CALL( SCIPcaptureVar(scip, var) );
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
+
 /*--------------------------------------------------------------------------------------------
  *--------------------------------- SCIP functions -------------------------------------------
  *--------------------------------------------------------------------------------------------*/
@@ -1011,7 +1097,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyOrbisack)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrOrbisack(scip) );
@@ -1028,7 +1115,8 @@ SCIP_DECL_CONSDELETE(consDeleteOrbisack)
    assert( scip != 0 );
    assert( conshdlr != 0 );
    assert( consdata != 0 );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( consdataFree(scip, consdata) );
 
@@ -1044,7 +1132,8 @@ SCIP_DECL_CONSFREE(consFreeOrbisack)
 
    assert( scip != 0 );
    assert( conshdlr != 0 );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -1064,9 +1153,10 @@ SCIP_DECL_CONSTRANS(consTransOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( sourcecons != NULL );
    assert( targetcons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Transforming constraint.\n");
 
@@ -1100,7 +1190,8 @@ SCIP_DECL_CONSINITLP(consInitlpOrbisack)
 
    assert( scip != 0 );
    assert( conshdlr != 0 );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* loop through constraints */
    for (c = 0; c < nconss; ++c)
@@ -1129,7 +1220,8 @@ SCIP_DECL_CONSINITSOL(consInitsolOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* determine maximum number of rows in an orbisack constraint */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -1167,8 +1259,9 @@ SCIP_DECL_CONSSEPALP(consSepalpOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Separation method for orbisack constraints.\n");
 
@@ -1229,8 +1322,9 @@ SCIP_DECL_CONSSEPASOL(consSepasolOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Separation method for orbisack constraints\n");
 
@@ -1293,8 +1387,9 @@ SCIP_DECL_CONSENFOLP(consEnfolpOrbisack)
 
    assert( scip != 0 );
    assert( conshdlr != 0 );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enfolp method for orbisack constraints\n");
 
@@ -1371,8 +1466,9 @@ SCIP_DECL_CONSENFOPS(consEnfopsOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enforcing method for orbisack constraints (pseudo solutions) ...\n");
 
@@ -1422,8 +1518,9 @@ SCIP_DECL_CONSENFORELAX(consEnforelaxOrbisack)
 
    assert( scip != 0 );
    assert( conshdlr != 0 );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enforelax method for orbisack constraints.\n");
 
@@ -1500,8 +1597,9 @@ SCIP_DECL_CONSCHECK(consCheckOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_FEASIBLE;
 
@@ -1547,8 +1645,9 @@ SCIP_DECL_CONSPROP(consPropOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -1588,8 +1687,9 @@ SCIP_DECL_CONSPRESOL(consPresolOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Presolving method of orbisack constraint handler. Propagating orbisack inequalities.\n");
 
@@ -1637,11 +1737,12 @@ SCIP_DECL_CONSRESPROP(consRespropOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( cons != NULL );
    assert( infervar != NULL );
    assert( bdchgidx != NULL );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Propagation resolution method of orbisack constraint handler.\n");
 
@@ -1691,10 +1792,10 @@ SCIP_DECL_CONSRESPROP(consRespropOrbisack)
       }
 
       /* And infrow itself is (0, 1). */
-      assert( SCIPvarGetUbAtIndex(vars1[infrow], bdchgidx, TRUE) < 0.5 );
-      assert( SCIPvarGetUbAtIndex(vars1[infrow], bdchgidx, FALSE) < 0.5 );
-      assert( SCIPvarGetLbAtIndex(vars2[infrow], bdchgidx, TRUE) > 0.5 );
-      assert( SCIPvarGetLbAtIndex(vars2[infrow], bdchgidx, FALSE) > 0.5 );
+      assert( SCIPgetVarUbAtIndex(scip, vars1[infrow], bdchgidx, TRUE) < 0.5 );
+      assert( SCIPgetVarUbAtIndex(scip, vars1[infrow], bdchgidx, FALSE) < 0.5 );
+      assert( SCIPgetVarLbAtIndex(scip, vars2[infrow], bdchgidx, TRUE) > 0.5 );
+      assert( SCIPgetVarLbAtIndex(scip, vars2[infrow], bdchgidx, FALSE) > 0.5 );
 
       SCIP_CALL( SCIPaddConflictUb(scip, vars1[infrow], bdchgidx) );
       SCIP_CALL( SCIPaddConflictLb(scip, vars2[infrow], bdchgidx) );
@@ -1708,10 +1809,10 @@ SCIP_DECL_CONSRESPROP(consRespropOrbisack)
       {
          /* We changed the lower bound of infervar to 1. This means that this fixing is due to (_, 1) */
          assert( infervar == vars1[varrow] );
-         assert( SCIPvarGetLbAtIndex(vars1[varrow], bdchgidx, FALSE) < 0.5 );
-         assert( SCIPvarGetLbAtIndex(vars1[varrow], bdchgidx, TRUE) > 0.5 );
-         assert( SCIPvarGetLbAtIndex(vars2[varrow], bdchgidx, FALSE ) > 0.5);
-         assert( SCIPvarGetUbAtIndex(vars2[varrow], bdchgidx, FALSE ) > 0.5);
+         assert( SCIPgetVarLbAtIndex(scip, vars1[varrow], bdchgidx, FALSE) < 0.5 );
+         assert( SCIPgetVarLbAtIndex(scip, vars1[varrow], bdchgidx, TRUE) > 0.5 );
+         assert( SCIPgetVarLbAtIndex(scip, vars2[varrow], bdchgidx, FALSE) > 0.5);
+         assert( SCIPgetVarUbAtIndex(scip, vars2[varrow], bdchgidx, FALSE) > 0.5);
 
          SCIP_CALL( SCIPaddConflictUb(scip, vars2[varrow], bdchgidx) );
          SCIP_CALL( SCIPaddConflictLb(scip, vars2[varrow], bdchgidx) );
@@ -1720,10 +1821,10 @@ SCIP_DECL_CONSRESPROP(consRespropOrbisack)
       {
          /* We changed the upper bound to 0. This means that this fixing is due to (0, _) */
          assert( infervar == vars2[varrow] );
-         assert( SCIPvarGetLbAtIndex(vars1[varrow], bdchgidx, FALSE ) < 0.5);
-         assert( SCIPvarGetUbAtIndex(vars1[varrow], bdchgidx, FALSE ) < 0.5);
-         assert( SCIPvarGetUbAtIndex(vars2[varrow], bdchgidx, FALSE) > 0.5 );
-         assert( SCIPvarGetUbAtIndex(vars2[varrow], bdchgidx, TRUE) < 0.5 );
+         assert( SCIPgetVarLbAtIndex(scip, vars1[varrow], bdchgidx, FALSE) < 0.5);
+         assert( SCIPgetVarUbAtIndex(scip, vars1[varrow], bdchgidx, FALSE) < 0.5);
+         assert( SCIPgetVarUbAtIndex(scip, vars2[varrow], bdchgidx, FALSE) > 0.5 );
+         assert( SCIPgetVarUbAtIndex(scip, vars2[varrow], bdchgidx, TRUE) < 0.5 );
 
          SCIP_CALL( SCIPaddConflictUb(scip, vars1[varrow], bdchgidx) );
          SCIP_CALL( SCIPaddConflictLb(scip, vars1[varrow], bdchgidx) );
@@ -1731,6 +1832,26 @@ SCIP_DECL_CONSRESPROP(consRespropOrbisack)
    }
 
    *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+
+/** presolving deinitialization method of constraint handler (called after presolving has been finished) */
+static
+SCIP_DECL_CONSEXITPRE(consExitpreOrbisack)
+{
+   int c;
+
+   assert( scip != NULL );
+   assert( conshdlr != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
+   for (c = 0; c < nconss; ++c)
+   {
+      /* replace aggregated variables by active variables */
+      SCIP_CALL( replaceAggregatedVarsOrbisack(scip, conss[c]) );
+   }
    return SCIP_OKAY;
 }
 
@@ -1755,8 +1876,9 @@ SCIP_DECL_CONSLOCK(consLockOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( cons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Locking method for orbisack constraint handler.\n");
 
@@ -1798,10 +1920,11 @@ SCIP_DECL_CONSCOPY(consCopyOrbisack)
    assert( cons != NULL );
    assert( sourcescip != NULL );
    assert( sourceconshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(sourceconshdlr), CONSHDLR_NAME) == 0 );
    assert( sourcecons != NULL );
    assert( varmap != NULL );
    assert( valid != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(sourceconshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *valid = TRUE;
 
@@ -1891,19 +2014,18 @@ SCIP_DECL_CONSPARSE(consParseOrbisack)
    s = str;
 
    /* skip white space */
-   while ( *s != '\0' && isspace((unsigned char)*s) )
-      ++s;
+   SCIP_CALL( SCIPskipSpace((char**)&s) );
 
-   if ( strncmp(s, "partOrbisack(", 13) == 0 )
+   if( strncmp(s, "partOrbisack(", 13) == 0 )
    {
       ispporbisack = TRUE;
       isparttype = TRUE;
    }
-   else if ( strncmp(s, "packOrbisack(", 13) == 0 )
+   else if( strncmp(s, "packOrbisack(", 13) == 0 )
       ispporbisack = TRUE;
    else
    {
-      if ( strncmp(s, "fullOrbisack(", 13) != 0 )
+      if( strncmp(s, "fullOrbisack(", 13) != 0 )
       {
          SCIPerrorMessage("Syntax error - expected \"fullOrbisack(\", \"partOrbisack\" or \"packOrbisacj\": %s\n", s);
          *success = FALSE;
@@ -1918,58 +2040,63 @@ SCIP_DECL_CONSPARSE(consParseOrbisack)
 
    do
    {
-      /* skip whitespace */
-      while ( *s != '\0' && isspace((unsigned char)*s) )
-         ++s;
-
       /* parse variable name */
       SCIP_CALL( SCIPparseVarName(scip, s, &var, &endptr) );
-      if ( var == NULL )
+
+      if( var == NULL )
       {
-         SCIPerrorMessage("unknown variable name at '%s'\n", str);
-         *success = FALSE;
+         endptr = strchr(endptr, ')');
 
-         SCIPfreeBufferArray(scip, &vars2);
-         SCIPfreeBufferArray(scip, &vars1);
+         if( endptr == NULL || !firstcolumn )
+         {
+            SCIPerrorMessage("variable is missing.\n");
+            *success = FALSE;
+         }
 
-         return SCIP_OKAY;
+         break;
       }
 
-      if ( firstcolumn )
-         vars1[nrows] = var;
-      else
-         vars2[nrows] = var;
       s = endptr;
       assert( s != NULL );
 
-      firstcolumn = !firstcolumn;
+      /* skip white space */
+      SCIP_CALL( SCIPskipSpace((char**)&s) );
 
-      /* skip white space and ',' */
-      while ( *s != '\0' && ( isspace((unsigned char)*s) ||  *s == ',' ) )
-         ++s;
+      if( firstcolumn == ( *s == '.' || *s == ')' ) )
+      {
+         SCIPerrorMessage("there are not two variables per row.\n");
+         *success = FALSE;
+         break;
+      }
 
       /* begin new row if required */
-      if ( *s == '.' )
+      if( firstcolumn )
       {
          ++nrows;
-         ++s;
 
-         if ( nrows >= maxnrows )
+         if( nrows > maxnrows )
          {
-            int newsize;
-
-            newsize = SCIPcalcMemGrowSize(scip, nrows + 1);
-            SCIP_CALL( SCIPreallocBufferArray(scip, &vars1, newsize) );
-            SCIP_CALL( SCIPreallocBufferArray(scip, &vars2, newsize) );
-            maxnrows = newsize;
+            maxnrows = SCIPcalcMemGrowSize(scip, nrows);
+            SCIP_CALL( SCIPreallocBufferArray(scip, &vars1, maxnrows) );
+            SCIP_CALL( SCIPreallocBufferArray(scip, &vars2, maxnrows) );
+            assert( nrows <= maxnrows );
          }
-         assert( nrows < maxnrows );
-      }
-   }
-   while ( *s != ')' );
-   ++nrows;
 
-   SCIP_CALL( SCIPcreateConsBasicOrbisack(scip, cons, name, vars1, vars2, nrows, ispporbisack, isparttype, TRUE) );
+         vars1[nrows-1] = var;
+      }
+      else
+         vars2[nrows-1] = var;
+
+      firstcolumn = !firstcolumn;
+
+      /* skip ',' or '.' */
+      if( *s == ',' || *s == '.' )
+         ++s;
+   }
+   while( *s != ')' );
+
+   if( *success )
+      SCIP_CALL( SCIPcreateConsBasicOrbisack(scip, cons, name, vars1, vars2, nrows, ispporbisack, isparttype, TRUE) );
 
    SCIPfreeBufferArray(scip, &vars2);
    SCIPfreeBufferArray(scip, &vars1);
@@ -1993,8 +2120,9 @@ SCIP_DECL_CONSPRINT(consPrintOrbisack)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( cons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -2160,6 +2288,7 @@ SCIP_RETCODE SCIPincludeConshdlrOrbisack(
    SCIP_CALL( SCIPsetConshdlrPrint(scip, conshdlr, consPrintOrbisack) );
    SCIP_CALL( SCIPsetConshdlrProp(scip, conshdlr, consPropOrbisack, CONSHDLR_PROPFREQ, CONSHDLR_DELAYPROP, CONSHDLR_PROP_TIMING) );
    SCIP_CALL( SCIPsetConshdlrResprop(scip, conshdlr, consRespropOrbisack) );
+   SCIP_CALL( SCIPsetConshdlrExitpre(scip, conshdlr, consExitpreOrbisack) );
    SCIP_CALL( SCIPsetConshdlrSepa(scip, conshdlr, consSepalpOrbisack, consSepasolOrbisack, CONSHDLR_SEPAFREQ, CONSHDLR_SEPAPRIORITY, CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransOrbisack) );
    SCIP_CALL( SCIPsetConshdlrInitlp(scip, conshdlr, consInitlpOrbisack) );
@@ -2280,7 +2409,7 @@ SCIP_RETCODE SCIPcreateConsOrbisack(
          orbitopetype = SCIP_ORBITOPETYPE_PACKING;
 
       SCIP_CALL( SCIPcreateConsOrbitope(scip, cons, "pporbisack", vars, orbitopetype, nrows,
-            2, FALSE, TRUE, TRUE, ismodelcons, initial, separate, enforce, check, propagate, local,
+            2, TRUE, ismodelcons, FALSE, initial, separate, enforce, check, propagate, local,
             modifiable, dynamic, removable, stickingatnode) );
 
       for (i = 0; i < nrows; ++i)

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -32,14 +32,17 @@
  */
 
 #include <assert.h>
+#include <string.h>
 
 #include "scip/pub_nlhdlr.h"
 #include "scip/nlhdlr.h"
 #include "scip/struct_nlhdlr.h"
+#include "scip/scip_datatree.h"
 #include "scip/scip_timing.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_param.h"
 #include "scip/scip_message.h"
+#include "scip/pub_message.h"
 #include "scip/pub_misc.h"
 
 /**@addtogroup PublicNlhdlrInterfaceMethods
@@ -54,6 +57,7 @@
 #undef SCIPnlhdlrSetInitExit
 #undef SCIPnlhdlrSetProp
 #undef SCIPnlhdlrSetSepa
+#undef SCIPnlhdlrSetSollinearize
 #undef SCIPnlhdlrGetName
 #undef SCIPnlhdlrGetDesc
 #undef SCIPnlhdlrGetDetectPriority
@@ -66,6 +70,7 @@
 #undef SCIPnlhdlrHasExitSepa
 #undef SCIPnlhdlrHasEnfo
 #undef SCIPnlhdlrHasEstimate
+#undef SCIPnlhdlrHasSollinearize
 #endif
 
 /** sets the copy handler callback of a nonlinear handler */
@@ -94,7 +99,7 @@ void SCIPnlhdlrSetFreeHdlrData(
 void SCIPnlhdlrSetFreeExprData(
    SCIP_NLHDLR*          nlhdlr,             /**< nonlinear handler */
    SCIP_DECL_NLHDLRFREEEXPRDATA((*freeexprdata)) /**< nonlinear handler expression data free callback
-                                                      (can be NULL if data does not need to be freed) */
+                                              * (can be NULL if data does not need to be freed) */
    )
 {
    assert(nlhdlr != NULL);
@@ -144,6 +149,18 @@ void SCIPnlhdlrSetSepa(
    nlhdlr->enfo = enfo;
    nlhdlr->estimate = estimate;
    nlhdlr->exitsepa = exitsepa;
+}
+
+/** sets the solution linearization callback of a nonlinear handler */
+void SCIPnlhdlrSetSollinearize(
+   SCIP_NLHDLR*          nlhdlr,             /**< nonlinear handler */
+   SCIP_DECL_NLHDLRSOLLINEARIZE((*sollinearize)) /**< solution linearization callback */
+   )
+{
+   assert(nlhdlr != NULL);
+   assert(sollinearize != NULL);
+
+   nlhdlr->sollinearize = sollinearize;
 }
 
 /** gives name of nonlinear handler */
@@ -211,6 +228,8 @@ SCIP_Bool SCIPnlhdlrHasIntEval(
    SCIP_NLHDLR*          nlhdlr              /**< nonlinear handler */
    )
 {
+   assert(nlhdlr != NULL);
+
    return nlhdlr->inteval != NULL;
 }
 
@@ -219,6 +238,8 @@ SCIP_Bool SCIPnlhdlrHasReverseProp(
    SCIP_NLHDLR*          nlhdlr              /**< nonlinear handler */
    )
 {
+   assert(nlhdlr != NULL);
+
    return nlhdlr->reverseprop != NULL;
 }
 
@@ -227,6 +248,8 @@ SCIP_Bool SCIPnlhdlrHasInitSepa(
    SCIP_NLHDLR*          nlhdlr              /**< nonlinear handler */
    )
 {
+   assert(nlhdlr != NULL);
+
    return nlhdlr->initsepa != NULL;
 }
 
@@ -235,6 +258,8 @@ SCIP_Bool SCIPnlhdlrHasExitSepa(
    SCIP_NLHDLR*          nlhdlr              /**< nonlinear handler */
    )
 {
+   assert(nlhdlr != NULL);
+
    return nlhdlr->exitsepa != NULL;
 }
 
@@ -243,6 +268,8 @@ SCIP_Bool SCIPnlhdlrHasEnfo(
    SCIP_NLHDLR*          nlhdlr              /**< nonlinear handler */
    )
 {
+   assert(nlhdlr != NULL);
+
    return nlhdlr->enfo != NULL;
 }
 
@@ -251,7 +278,19 @@ SCIP_Bool SCIPnlhdlrHasEstimate(
    SCIP_NLHDLR*          nlhdlr              /**< nonlinear handler */
    )
 {
+   assert(nlhdlr != NULL);
+
    return nlhdlr->estimate != NULL;
+}
+
+/** returns whether nonlinear handler implements the solution linearization callback */
+SCIP_Bool SCIPnlhdlrHasSollinearize(
+   SCIP_NLHDLR*          nlhdlr              /**< nonlinear handler */
+   )
+{
+   assert(nlhdlr != NULL);
+
+   return nlhdlr->sollinearize != NULL;
 }
 
 /** compares two nonlinear handlers by detection priority
@@ -606,7 +645,7 @@ SCIP_DECL_NLHDLRENFO(SCIPnlhdlrEnfo)
 
    SCIP_CALL( SCIPstartClock(scip, nlhdlr->enfotime) );
    SCIP_CALL( nlhdlr->enfo(scip, conshdlr, cons, nlhdlr, expr, nlhdlrexprdata, sol, auxvalue,
-         overestimate, allowweakcuts, separated, addbranchscores, result) );
+         overestimate, allowweakcuts, separated, addbranchscores, branchcandonly, result) );
    SCIP_CALL( SCIPstopClock(scip, nlhdlr->enfotime) );
 
    /* update statistics */
@@ -614,6 +653,7 @@ SCIP_DECL_NLHDLRENFO(SCIPnlhdlrEnfo)
    switch( *result )
    {
       case SCIP_SEPARATED :
+         assert(!branchcandonly);
          ++nlhdlr->nseparated;
          break;
       case SCIP_BRANCHED:
@@ -623,6 +663,7 @@ SCIP_DECL_NLHDLRENFO(SCIPnlhdlrEnfo)
          ++nlhdlr->ncutoffs;
          break;
       case SCIP_REDUCEDDOM:
+         assert(!branchcandonly);
          ++nlhdlr->ndomreds;
          break;
       default: ;
@@ -663,6 +704,23 @@ SCIP_DECL_NLHDLRESTIMATE(SCIPnlhdlrEstimate)
 
    /* update statistics */
    ++nlhdlr->nenfocalls;
+
+   if( addbranchscores && *addedbranchscores )
+      ++nlhdlr->nbranchscores;
+
+   return SCIP_OKAY;
+}
+
+/** call the solution notification callback of a nonlinear handler */
+SCIP_DECL_NLHDLRSOLLINEARIZE(SCIPnlhdlrSollinearize)
+{
+   assert(scip != NULL);
+   assert(nlhdlr != NULL);
+
+   if( nlhdlr->sollinearize == NULL )
+      return SCIP_OKAY;
+
+   SCIP_CALL( nlhdlr->sollinearize(scip, conshdlr, cons, nlhdlr, expr, nlhdlrexprdata, sol, solisbest, overestimate, underestimate) );
 
    return SCIP_OKAY;
 }
@@ -736,4 +794,52 @@ void SCIPnlhdlrPrintStatistics(
 
       SCIPinfoMessage(scip, file, "\n");
    }
+}
+
+/** collect statistics for nonlinear handlers */
+SCIP_RETCODE SCIPnlhdlrCollectStatistics(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_NLHDLR**         nlhdlrs,            /**< nonlinear handlers */
+   int                   nnlhdlrs,           /**< number of nonlinear handlers */
+   SCIP_DATATREE*        datatree            /**< datatree where to add statistics */
+   )
+{
+   SCIP_DATATREE* nlhdlrstree;
+   int i;
+
+   if( nnlhdlrs == 0 )
+      return SCIP_OKAY;
+
+   /* create a subtree for Nldhlr statistics */
+   SCIP_CALL( SCIPcreateDatatreeInTree(scip, datatree, &nlhdlrstree, "plugins", nnlhdlrs) );
+
+   for( i = 0; i < nnlhdlrs; ++i )
+   {
+      SCIP_DATATREE* nlhdlrstat;
+
+      /* skip disabled nlhdlr */
+      if( !nlhdlrs[i]->enabled )
+         continue;
+
+      SCIP_CALL( SCIPcreateDatatreeInTree(scip, nlhdlrstree, &nlhdlrstat, nlhdlrs[i]->name, 14) );
+      SCIP_CALL( SCIPinsertDatatreeString(scip, nlhdlrstat, "description", nlhdlrs[i]->desc) );
+
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "ndetects", nlhdlrs[i]->ndetectionslast) );
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "ndetectsall", nlhdlrs[i]->ndetections) );
+      SCIP_CALL( SCIPinsertDatatreeReal(scip, nlhdlrstat, "detecttime", SCIPgetClockTime(scip, nlhdlrs[i]->detecttime)) );
+
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "ninteval", nlhdlrs[i]->nintevalcalls) );
+      SCIP_CALL( SCIPinsertDatatreeReal(scip, nlhdlrstat, "intevaltime", SCIPgetClockTime(scip, nlhdlrs[i]->intevaltime)) );
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "nrevprop", nlhdlrs[i]->npropcalls) );
+      SCIP_CALL( SCIPinsertDatatreeReal(scip, nlhdlrstat, "revproptime", SCIPgetClockTime(scip, nlhdlrs[i]->proptime)) );
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "ndomreds", nlhdlrs[i]->ndomreds) );
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "ncutoffs", nlhdlrs[i]->ncutoffs) );
+
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "nenforce", nlhdlrs[i]->nenfocalls) );
+      SCIP_CALL( SCIPinsertDatatreeReal(scip, nlhdlrstat, "enfotime", SCIPgetClockTime(scip, nlhdlrs[i]->enfotime)) );
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "ncuts", nlhdlrs[i]->nseparated) );
+      SCIP_CALL( SCIPinsertDatatreeLong(scip, nlhdlrstat, "nbranchscores", nlhdlrs[i]->nbranchscores) );
+   }
+
+   return SCIP_OKAY;
 }

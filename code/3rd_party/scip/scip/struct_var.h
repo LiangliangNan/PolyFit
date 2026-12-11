@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -42,6 +42,9 @@
 #include "scip/type_cons.h"
 #include "scip/type_prop.h"
 #include "scip/type_lp.h"
+#include "scip/rational.h"
+#include "scip/type_lpexact.h"
+#include "scip/intervalarith.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -75,14 +78,14 @@ struct SCIP_BranchingData
    SCIP_Real             lpsolval;           /**< sol val of var in last LP prior to bound change, or SCIP_INVALID if unknown */
 };
 
-/** data for infered bound changes */
+/** data for inferred bound changes */
 struct SCIP_InferenceData
 {
    SCIP_VAR*             var;                /**< variable that was changed (parent of var, or var itself) */
    union
    {
-      SCIP_CONS*         cons;               /**< constraint that infered this bound change, or NULL */
-      SCIP_PROP*         prop;               /**< propagator that infered this bound change, or NULL */
+      SCIP_CONS*         cons;               /**< constraint that inferred this bound change, or NULL */
+      SCIP_PROP*         prop;               /**< propagator that inferred this bound change, or NULL */
    } reason;
    int                   info;               /**< user information for inference to help resolving the conflict */
 };
@@ -91,13 +94,15 @@ struct SCIP_InferenceData
 struct SCIP_BoundChg
 {
    SCIP_Real             newbound;           /**< new value for bound */
+   SCIP_RATIONAL*        newboundexact;      /**< new value for exact bound, or NULL if not needed */
    union
    {
       SCIP_BRANCHINGDATA branchingdata;      /**< data for branching decisions */
-      SCIP_INFERENCEDATA inferencedata;      /**< data for infered bound changes */
+      SCIP_INFERENCEDATA inferencedata;      /**< data for inferred bound changes */
    } data;
+   SCIP_Longint          certificateindex;   /**< line in certificate for this bound change (-1 if not used) */
    SCIP_VAR*             var;                /**< active variable to change the bounds for */
-   unsigned int          boundchgtype:2;     /**< bound change type: branching decision or infered bound change */
+   unsigned int          boundchgtype:2;     /**< bound change type: branching decision or inferred bound change */
    unsigned int          boundtype:1;        /**< type of bound for var: lower or upper bound */
    unsigned int          inferboundtype:1;   /**< type of bound for inference var (see inference data): lower or upper bound */
    unsigned int          applied:1;          /**< was this bound change applied at least once? */
@@ -116,11 +121,12 @@ struct SCIP_BdChgInfo
 {
    SCIP_Real             oldbound;           /**< old value for bound */
    SCIP_Real             newbound;           /**< new value for bound */
+   SCIP_Longint          oldcertificateindex;/**< certificate line for old bound (-1 if certificate is not used) */
    SCIP_VAR*             var;                /**< active variable that changed the bounds */
-   SCIP_INFERENCEDATA    inferencedata;      /**< data for infered bound changes */
+   SCIP_INFERENCEDATA    inferencedata;      /**< data for inferred bound changes */
    SCIP_BDCHGIDX         bdchgidx;           /**< bound change index in path from root to current node */
    unsigned int          pos:27;             /**< position in the variable domain change array */
-   unsigned int          boundchgtype:2;     /**< bound change type: branching decision or infered bound change */
+   unsigned int          boundchgtype:2;     /**< bound change type: branching decision or inferred bound change */
    unsigned int          boundtype:1;        /**< type of bound for var: lower or upper bound */
    unsigned int          inferboundtype:1;   /**< type of bound for inference var (see inference data): lower or upper bound */
    unsigned int          redundant:1;        /**< does the bound change info belong to a redundant bound change? */
@@ -172,11 +178,30 @@ struct SCIP_Dom
    SCIP_HOLELIST*        holelist;           /**< list of holes */
 };
 
+/** exact domain of a variable */
+struct SCIP_DomExact
+{
+   SCIP_RATIONAL*        lb;                 /**< exact lower bound of variables */
+   SCIP_RATIONAL*        ub;                 /**< exact upper bound of variables */
+   SCIP_Longint          lbcertificateidx;   /**< certificate index of lower bound (-1 if not set or no certificate active) */
+   SCIP_Longint          ubcertificateidx;   /**< certificate index of upper bound (-1 if not set or no certificate active) */
+};
+
 /** original variable information */
 struct SCIP_Original
 {
    SCIP_DOM              origdom;            /**< domain of variable in original problem */
    SCIP_VAR*             transvar;           /**< pointer to representing transformed variable */
+};
+
+/** loose variable information
+ *
+ * bounds on the absolute values of the coefficients with which the variable appears in aggregations (after flattening the aggregation graph)
+ */
+struct SCIP_Loose
+{
+   SCIP_Real             minaggrcoef;        /**< lower bound on absolute coefficient the variable has in aggregations */
+   SCIP_Real             maxaggrcoef;        /**< upper bound on absolute coefficient the variable has in aggregations */
 };
 
 /** aggregation information: x = a*y + c */
@@ -185,6 +210,13 @@ struct SCIP_Aggregate
    SCIP_Real             scalar;             /**< multiplier a in aggregation */
    SCIP_Real             constant;           /**< constant shift c in aggregation */
    SCIP_VAR*             var;                /**< variable y in aggregation */
+};
+
+/** exact aggregation information: x = a*y + c */
+struct SCIP_AggregateExact
+{
+   SCIP_RATIONAL*        scalar;             /**< multiplier a in aggregation */
+   SCIP_RATIONAL*        constant;           /**< constant shift c in aggregation */
 };
 
 /** multiple aggregation information: x = a_1*y_1 + ... + a_k*y_k + c */
@@ -197,10 +229,32 @@ struct SCIP_Multaggr
    int                   varssize;           /**< size of vars and scalars arrays */
 };
 
+/** multiple aggregation information: x = a_1*y_1 + ... + a_k*y_k + c */
+struct SCIP_MultaggrExact
+{
+   SCIP_RATIONAL*        constant;           /**< constant shift c in multiple aggregation */
+   SCIP_RATIONAL**       scalars;            /**< multipliers a in multiple aggregation */
+};
+
 /** negation information: x' = c - x */
 struct SCIP_Negate
 {
    SCIP_Real             constant;           /**< constant shift c in negation */
+};
+
+/** exact variable domains and further information */
+struct SCIP_VarDataExact
+{
+   SCIP_RATIONAL*        obj;                /**< exact rational objective */
+   SCIP_INTERVAL         objinterval;        /**< interval approximation of obj (for faster performance) */
+   SCIP_DOMEXACT         locdom;             /**< exact local bounds */
+   SCIP_DOMEXACT         glbdom;             /**< exact global bound */
+   SCIP_DOMEXACT         origdom;            /**< original domain */
+   SCIP_AGGREGATEEXACT   aggregate;          /**< exact aggregation data */
+   SCIP_MULTAGGREXACT    multaggr;           /**< exact aggregation data */
+   SCIP_COLEXACT*        colexact;           /**< column in exact lp */
+   SCIP_VARSTATUS        varstatusexact;     /**< status in exact lp */
+   int                   certificateindex;   /**< original probindex (needed for certificate), or -1 */
 };
 
 /** variable of the problem */
@@ -218,8 +272,8 @@ struct SCIP_Var
    SCIP_Real             primsolavg;         /**< weighted average of all values of variable in primal feasible solutions */
    SCIP_Real             conflictlb;         /**< maximal lower bound of variable in the current conflict */
    SCIP_Real             conflictub;         /**< minimal upper bound of variable in the current conflict */
-   SCIP_Real             conflictrelaxedlb;  /**< minimal relaxed lower bound of variable in the current conflict (conflictrelqxlb <= conflictlb) */
-   SCIP_Real             conflictrelaxedub;  /**< minimal release upper bound of variable in the current conflict (conflictrelqxlb <= conflictlb) */
+   SCIP_Real             conflictrelaxedlb;  /**< maximal relaxed lower bound of variable in the current conflict (conflictrelaxedlb <= conflictlb) */
+   SCIP_Real             conflictrelaxedub;  /**< minimal relaxed upper bound of variable in the current conflict (conflictrelaxedub >= conflictub) */
    SCIP_Real             lazylb;             /**< global lower bound that is ensured by constraints and has not to be added to the LP */
    SCIP_Real             lazyub;             /**< global upper bound that is ensured by constraints and has not to be added to the LP */
    SCIP_DOM              glbdom;             /**< domain of variable in global problem */
@@ -227,11 +281,13 @@ struct SCIP_Var
    union
    {
       SCIP_ORIGINAL      original;           /**< original variable information */
-      SCIP_COL*          col;                /**< LP column (for column variables) */
-      SCIP_AGGREGATE     aggregate;          /**< aggregation information (for aggregated variables) */
-      SCIP_MULTAGGR      multaggr;           /**< multiple aggregation information (for multiple aggregated variables) */
-      SCIP_NEGATE        negate;             /**< negation information (for negated variables) */
+      SCIP_LOOSE         loose;              /**< loose variable information */
+      SCIP_NEGATE        negate;             /**< negation variable information */
+      SCIP_AGGREGATE     aggregate;          /**< aggregation variable information */
+      SCIP_MULTAGGR      multaggr;           /**< multi-aggregation variable information */
+      SCIP_COL*          col;                /**< LP column for column variable */
    } data;
+   SCIP_VARDATAEXACT*    exactdata;          /**< exact variable data (obj, lb, ub, ...) */
    char*                 name;               /**< name of the variable */
    SCIP_DECL_VARCOPY     ((*varcopy));       /**< copies variable data if wanted to subscip, or NULL */
    SCIP_DECL_VARDELORIG  ((*vardelorig));    /**< frees user data of original variable */
@@ -277,7 +333,8 @@ struct SCIP_Var
    unsigned int          deleted:1;          /**< TRUE iff variable was marked for deletion from the problem */
    unsigned int          donotaggr:1;        /**< TRUE iff variable is not allowed to be aggregated */
    unsigned int          donotmultaggr:1;    /**< TRUE iff variable is not allowed to be multi-aggregated */
-   unsigned int          vartype:2;          /**< type of variable: binary, integer, implicit integer, continuous */
+   unsigned int          vartype:2;          /**< type of variable: binary, integer, continuous */
+   unsigned int          varimpltype:2;      /**< implied integral type of variable: none, weak or strong */
    unsigned int          varstatus:3;        /**< status of variable: original, loose, column, fixed, aggregated, multiaggregated, negated */
    unsigned int          pseudocostflag:2;   /**< temporary flag used in pseudo cost update */
    unsigned int          branchdirection:2;  /**< preferred branching direction of the variable (downwards, upwards, auto) */

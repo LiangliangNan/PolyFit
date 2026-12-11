@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -325,11 +325,19 @@ typedef unsigned int SCIP_NLHDLR_METHOD; /**< nlhdlr methods bitflags */
  * `allowweakcuts` = TRUE, if it didn't succeed to enforce a solution without using weak cuts.
  * If in enforcement and the nonlinear handler cannot enforce by separation or bound tightening, it should register
  * branching scores for those expressions where branching may help to compute tighter cuts in children.
+ * If `branchcandonly`, then cons_nonlinear is interested in collecting potential branching candidates only
+ * (in order to decide whether to enforce nonlinear constraints before integrality). Therefore, in this situation,
+ * the nlhdlr should not do anything if it normally (`branchcandonly`=FALSE) were to separate or tighten bounds.
+ * (Since in the normal mode it will only add branching candidates if it does no separation/tightening.)
+ * In other words, with `branchcandonly` = TRUE, the nlhdlr should follow the same logic as for
+ * `branchcandonly` = FALSE, but skip the addition of cuts or bound tightenings.
  *
  * The nonlinear handler must set `result` to \ref SCIP_SEPARATED if it added a cut,
- * to \ref SCIP_REDUCEDDOM if it added a bound change, and
+ * to \ref SCIP_REDUCEDDOM if it added a bound change,
+ * to \ref SCIP_CUTOFF if it found the current node infeasible, and
  * to \ref SCIP_BRANCHED if it added branching scores.
  * Otherwise, it may set result to \ref SCIP_DIDNOTRUN or \ref SCIP_DIDNOTFIND.
+ * If `branchcandonly`, then SCIP_SEPARATED and SCIP_REDUCEDDOM are not allowed.
  *
  * Parameter `cons` gives the constraint that is currently enforced.
  * Note that `expr` does not need to be the root of this constraint, i.e., `SCIPgetExprNonlinear(cons)==expr` may not hold.
@@ -348,6 +356,7 @@ typedef unsigned int SCIP_NLHDLR_METHOD; /**< nlhdlr methods bitflags */
  * \param[in] allowweakcuts  whether we should only look for "strong" cuts, or anything that separates is fine
  * \param[in] separated      whether another nonlinear handler already added a cut for this expression
  * \param[in] inenforcement  whether we are in enforcement, or only in separation
+ * \param[in] branchcandonly whether to generate branching candidates only (no separation or propagation; detecting infeasibility is ok)
  * \param[out] result        pointer to store the result
  */
 #define SCIP_DECL_NLHDLRENFO(x) SCIP_RETCODE x (\
@@ -363,11 +372,14 @@ typedef unsigned int SCIP_NLHDLR_METHOD; /**< nlhdlr methods bitflags */
    SCIP_Bool            allowweakcuts,   \
    SCIP_Bool            separated,       \
    SCIP_Bool            addbranchscores, \
+   SCIP_Bool            branchcandonly,  \
    SCIP_RESULT*         result)
 
 /** nonlinear handler under/overestimation callback
  *
  * The method tries to compute linear under- or overestimators of `expr` that are as tight as possible at a given point.
+ * Note that the cons_nonlinear handler adds an auxvar into a rowprep automatically after this callback.
+ * Therefore, the rowprep should only store the estimator in this callback.
  * If the value of the estimator in the solution is smaller (larger) than `targetvalue`
  * when underestimating (overestimating), then no estimator needs to be computed.
  * Note, that `targetvalue` can be infinite if any estimator will be accepted.
@@ -407,6 +419,34 @@ typedef unsigned int SCIP_NLHDLR_METHOD; /**< nlhdlr methods bitflags */
    SCIP_PTRARRAY*       rowpreps,        \
    SCIP_Bool*           success,         \
    SCIP_Bool*           addedbranchscores)
+
+/** nonlinear handler solution linearization callback
+ *
+ * The callback is called when a new feasible solution has been found.
+ * The nonlinear handler may add tight estimates on its nonlinear function to the cut pool of SCIP.
+ *
+ * \param[in] scip               SCIP main data structure
+ * \param[in] conshdlr           constraint handler
+ * \param[in] cons               a nonlinear constraint which includes expression
+ * \param[in] nlhdlr             nonlinear handler
+ * \param[in] expr               expression
+ * \param[in] nlhdlrexprdata     expression data of nonlinear handler
+ * \param[in] sol                solution that has been found
+ * \param[in] solisbest          whether solution is new best solution (incumbent)
+ * \param[in] overestimate       whether the expression needs is overestimated by the nlhdlr
+ * \param[in] underestimate      whether the expression needs is underestimated by the nlhdlr
+ */
+#define SCIP_DECL_NLHDLRSOLLINEARIZE(x) SCIP_RETCODE x (\
+   SCIP*                scip,            \
+   SCIP_CONSHDLR*       conshdlr,        \
+   SCIP_CONS*           cons,            \
+   SCIP_NLHDLR*         nlhdlr,          \
+   SCIP_EXPR*           expr,            \
+   SCIP_NLHDLREXPRDATA* nlhdlrexprdata,  \
+   SCIP_SOL*            sol,             \
+   SCIP_Bool            solisbest,       \
+   SCIP_Bool            overestimate,    \
+   SCIP_Bool            underestimate)
 
 typedef struct SCIP_Nlhdlr         SCIP_NLHDLR;          /**< nonlinear handler */
 typedef struct SCIP_NlhdlrData     SCIP_NLHDLRDATA;      /**< nonlinear handler data */

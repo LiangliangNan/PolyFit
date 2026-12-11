@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -61,7 +61,7 @@ extern "C" {
  * @{
  */
 
-/** returns, whether the LP was or is to be solved in the current node
+/** returns whether the LP was or is to be solved in the current node
  *
  *  @return whether the LP was or is to be solved in the current node.
  *
@@ -75,7 +75,7 @@ SCIP_Bool SCIPhasCurrentNodeLP(
    SCIP*                 scip                /**< SCIP data structure */
    );
 
-/** returns, whether the LP of the current node is already constructed
+/** returns whether the LP of the current node is already constructed
  *
  *  @return whether the LP of the current node is already constructed.
  *
@@ -776,7 +776,7 @@ SCIP_RETCODE SCIPcomputeLPRelIntPoint(
  *  @note calling this method in SCIP_STAGE_SOLVED is only recommended to experienced users and should only be called
  *        for pure LP instances (without presolving)
  *
- *  @note The return value of this method should be used carefully if the dual feasibility check was explictely disabled.
+ *  @note The return value of this method should be used carefully if the dual feasibility check was explicitly disabled.
  */
 SCIP_EXPORT
 SCIP_Real SCIPgetColRedcost(
@@ -821,7 +821,6 @@ void SCIPmarkColNotRemovableLocal(
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
  *
  *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
  *       - \ref SCIP_STAGE_SOLVING
  */
 SCIP_EXPORT
@@ -846,7 +845,6 @@ SCIP_RETCODE SCIPcreateRowConshdlr(
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
  *
  *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
  *       - \ref SCIP_STAGE_SOLVING
  */
 SCIP_EXPORT
@@ -871,7 +869,6 @@ SCIP_RETCODE SCIPcreateRowCons(
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
  *
  *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
  *       - \ref SCIP_STAGE_SOLVING
  */
 SCIP_EXPORT
@@ -896,39 +893,10 @@ SCIP_RETCODE SCIPcreateRowSepa(
  *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
  *
  *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
  *       - \ref SCIP_STAGE_SOLVING
  */
 SCIP_EXPORT
 SCIP_RETCODE SCIPcreateRowUnspec(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_ROW**            row,                /**< pointer to row */
-   const char*           name,               /**< name of row */
-   int                   len,                /**< number of nonzeros in the row */
-   SCIP_COL**            cols,               /**< array with columns of row entries */
-   SCIP_Real*            vals,               /**< array with coefficients of row entries */
-   SCIP_Real             lhs,                /**< left hand side of row */
-   SCIP_Real             rhs,                /**< right hand side of row */
-   SCIP_Bool             local,              /**< is row only valid locally? */
-   SCIP_Bool             modifiable,         /**< is row modifiable during node processing (subject to column generation)? */
-   SCIP_Bool             removable           /**< should the row be removed from the LP due to aging or cleanup? */
-   );
-
-/** creates and captures an LP row
- *
- *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
- *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
- *
- *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
- *       - \ref SCIP_STAGE_SOLVING
- *
- *  @deprecated Please use SCIPcreateRowConshdlr() or SCIPcreateRowSepa() when calling from a constraint handler or separator in order
- *              to facilitate correct statistics. If the call is from neither a constraint handler or separator, use SCIPcreateRowUnspec().
- */
-SCIP_EXPORT
-SCIP_DEPRECATED
-SCIP_RETCODE SCIPcreateRow(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_ROW**            row,                /**< pointer to row */
    const char*           name,               /**< name of row */
@@ -1019,31 +987,6 @@ SCIP_RETCODE SCIPcreateEmptyRowSepa(
  */
 SCIP_EXPORT
 SCIP_RETCODE SCIPcreateEmptyRowUnspec(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_ROW**            row,                /**< pointer to row */
-   const char*           name,               /**< name of row */
-   SCIP_Real             lhs,                /**< left hand side of row */
-   SCIP_Real             rhs,                /**< right hand side of row */
-   SCIP_Bool             local,              /**< is row only valid locally? */
-   SCIP_Bool             modifiable,         /**< is row modifiable during node processing (subject to column generation)? */
-   SCIP_Bool             removable           /**< should the row be removed from the LP due to aging or cleanup? */
-   );
-
-/** creates and captures an LP row without any coefficients
- *
- *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
- *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
- *
- *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
- *       - \ref SCIP_STAGE_SOLVING
- *
- *  @deprecated Please use SCIPcreateEmptyRowConshdlr() or SCIPcreateEmptyRowSepa() when calling from a constraint handler or separator in order
- *              to facilitate correct statistics. If the call is from neither a constraint handler or separator, use SCIPcreateEmptyRowUnspec().
- */
-SCIP_EXPORT
-SCIP_DEPRECATED
-SCIP_RETCODE SCIPcreateEmptyRow(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_ROW**            row,                /**< pointer to row */
    const char*           name,               /**< name of row */
@@ -1160,7 +1103,6 @@ SCIP_RETCODE SCIPflushRowExtensions(
  *  @attention If the absolute value of val is below the SCIP epsilon tolerance, the variable will not added.
  *
  *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
  *       - \ref SCIP_STAGE_SOLVING
  *
  *  @note In case calling this method in the enforcement process of an lp solution, it might be that some variables,
@@ -1170,6 +1112,9 @@ SCIP_RETCODE SCIPflushRowExtensions(
  *        creating the column, changes the solution value (variable than has status SCIP_VARSTATUS_COLUMN, and the
  *        initialization sets the lp solution value) to 0.0. (This leads to the conclusion that, if a constraint was
  *        violated, the linear relaxation might not be violated anymore.)
+ *
+ *  @note When several variables are added to a row with the use of this function, performance can be improved by
+ *        calling SCIPcacheRowExtensions() before these additions and SCIPflushRowExtensions() after.
  */
 SCIP_EXPORT
 SCIP_RETCODE SCIPaddVarToRow(
@@ -1188,7 +1133,6 @@ SCIP_RETCODE SCIPaddVarToRow(
  *  @attention If a coefficients absolute value is below the SCIP epsilon tolerance, the variable with its value is not added.
  *
  *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
  *       - \ref SCIP_STAGE_SOLVING
  */
 SCIP_EXPORT
@@ -1209,7 +1153,6 @@ SCIP_RETCODE SCIPaddVarsToRow(
  *  @attention If the absolute value of val is below the SCIP epsilon tolerance, the variables will not added.
  *
  *  @pre this method can be called in one of the following stages of the SCIP solving process:
- *       - \ref SCIP_STAGE_INITSOLVE
  *       - \ref SCIP_STAGE_SOLVING
  */
 SCIP_EXPORT
@@ -1285,6 +1228,20 @@ void SCIPmarkRowNotRemovableLocal(
  */
 SCIP_EXPORT
 int SCIPgetRowNumIntCols(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_ROW*             row                 /**< LP row */
+   );
+
+/** returns number of implied integral columns in the row
+ *
+ *  @return number of implied integral columns in the row
+ *
+ *  @pre this method can be called in one of the following stages of the SCIP solving process:
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ */
+SCIP_EXPORT
+int SCIPgetRowNumImpliedIntCols(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_ROW*             row                 /**< LP row */
    );

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -45,6 +45,7 @@
 #include "scip/cons_indicator.h"
 #include "scip/cons_knapsack.h"
 #include "scip/cons_linear.h"
+#include "scip/cons_exactlinear.h"
 #include "scip/cons_logicor.h"
 #include "scip/cons_setppc.h"
 #include "scip/cons_sos1.h"
@@ -56,8 +57,10 @@
 #include "scip/pub_misc.h"
 #include "scip/pub_reader.h"
 #include "scip/pub_var.h"
+#include "scip/rational.h"
 #include "scip/reader_lp.h"
 #include "scip/scip_cons.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_message.h"
 #include "scip/scip_numerics.h"
@@ -66,11 +69,6 @@
 #include "scip/scip_reader.h"
 #include "scip/scip_var.h"
 #include <stdlib.h>
-#include <string.h>
-
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <strings.h> /*lint --e{766}*/ /* needed for strncasecmp() */
-#endif
 
 
 #define READER_NAME             "lpreader"
@@ -274,6 +272,16 @@ SCIP_Bool isValueChar(
       *exptype = LP_EXP_UNSIGNED;
       return TRUE;
    }
+   else if( c == '/' && isdigit((unsigned char)nextc) )
+   {
+      return TRUE;
+   }
+   else if( (*exptype == LP_EXP_UNSIGNED) && isdigit((unsigned char)c) )
+   {
+      return TRUE;
+   }
+   else
+      return FALSE;
 
    return FALSE;
 }
@@ -537,7 +545,7 @@ SCIP_Bool isNewSection(
 
       while( lpinput->token[c] != '\0' )
       {
-         token[c] = toupper(lpinput->token[c]); /*lint !e734*/
+         token[c] = toupper((unsigned char)lpinput->token[c]); /*lint !e734*/
          ++c;
          assert(c < 16);
       }
@@ -569,7 +577,7 @@ SCIP_Bool isNewSection(
          swapTokenBuffer(lpinput);
          if( getNextToken(scip, lpinput) )
          {
-            if( strcasecmp(lpinput->token, "TO") == 0 )
+            if( SCIPstrcasecmp(lpinput->token, "TO") == 0 )
             {
                SCIPdebugMsg(scip, "(line %d) new section: CONSTRAINTS\n", lpinput->linenumber);
                lpinput->section = LP_CONSTRAINTS;
@@ -589,7 +597,7 @@ SCIP_Bool isNewSection(
          swapTokenBuffer(lpinput);
          if( getNextToken(scip, lpinput) )
          {
-            if( strcasecmp(lpinput->token, "THAT") == 0 )
+            if( SCIPstrcasecmp(lpinput->token, "THAT") == 0 )
             {
                SCIPdebugMsg(scip, "(line %d) new section: CONSTRAINTS\n", lpinput->linenumber);
                lpinput->section = LP_CONSTRAINTS;
@@ -620,7 +628,7 @@ SCIP_Bool isNewSection(
          swapTokenBuffer(lpinput);
          if( getNextToken(scip, lpinput) )
          {
-            if( strcasecmp(lpinput->token, "CONSTRAINTS") == 0 )
+            if( SCIPstrcasecmp(lpinput->token, "CONSTRAINTS") == 0 )
             {
                SCIPdebugMsg(scip, "(line %d) new section: CONSTRAINTS (lazy)\n", lpinput->linenumber);
                lpinput->section = LP_CONSTRAINTS;
@@ -640,7 +648,7 @@ SCIP_Bool isNewSection(
          swapTokenBuffer(lpinput);
          if( getNextToken(scip, lpinput) )
          {
-            if( strcasecmp(lpinput->token, "CUTS") == 0 )
+            if( SCIPstrcasecmp(lpinput->token, "CUTS") == 0 )
             {
                SCIPdebugMsg(scip, "(line %d) new section: CONSTRAINTS (user cuts)\n", lpinput->linenumber);
                lpinput->section = LP_CONSTRAINTS;
@@ -743,7 +751,7 @@ SCIP_Bool isValue(
    assert(lpinput != NULL);
    assert(value != NULL);
 
-   if( strcasecmp(lpinput->token, "INFINITY") == 0 || strcasecmp(lpinput->token, "INF") == 0 )
+   if( SCIPstrcasecmp(lpinput->token, "INFINITY") == 0 || SCIPstrcasecmp(lpinput->token, "INF") == 0 )
    {
       *value = SCIPinfinity(scip);
       return TRUE;
@@ -757,6 +765,36 @@ SCIP_Bool isValue(
       if( endptr != lpinput->token && *endptr == '\0' )
       {
          *value = val;
+         return TRUE;
+      }
+   }
+
+   return FALSE;
+}
+
+/** returns whether the current token is a value */
+static
+SCIP_Bool isValueRational(
+   SCIP*                 scip,               /**< SCIP data structure */
+   LPINPUT*              lpinput,            /**< LP reading data */
+   SCIP_RATIONAL*        value               /**< pointer to store the value (unchanged, if token is no value) */
+   )
+{
+   assert(lpinput != NULL);
+   assert(value != NULL);
+
+   if( SCIPstrcasecmp(lpinput->token, "INFINITY") == 0 || SCIPstrcasecmp(lpinput->token, "INF") == 0 )
+   {
+      SCIPrationalSetInfinity(value);
+      return TRUE;
+   }
+   else
+   {
+      double val;
+
+      if( isValue(scip, lpinput, &val) || SCIPrationalIsString(lpinput->token) )
+      {
+         SCIPrationalSetString(value, lpinput->token);
          return TRUE;
       }
    }
@@ -823,6 +861,10 @@ SCIP_RETCODE getVariable(
       SCIPdebugMsg(scip, "creating new variable: <%s>\n", name);
       SCIP_CALL( SCIPcreateVar(scip, &newvar, name, 0.0, SCIPinfinity(scip), 0.0, SCIP_VARTYPE_CONTINUOUS,
             initial, removable, NULL, NULL, NULL, NULL, NULL) );
+      if( SCIPisExact(scip) )
+      {
+         SCIP_CALL( SCIPaddVarExactData(scip, newvar, NULL, NULL, NULL) );
+      }
       SCIP_CALL( SCIPaddVar(scip, newvar) );
       *var = newvar;
 
@@ -1282,6 +1324,329 @@ SCIP_RETCODE readCoefficients(
    return SCIP_OKAY;
 }
 
+/** reads an objective or constraint with name and coefficients */
+static
+SCIP_RETCODE readCoefficientsRational(
+   SCIP*                 scip,               /**< SCIP data structure */
+   LPINPUT*              lpinput,            /**< LP reading data */
+   SCIP_Bool             isobjective,        /**< indicates whether we are currently reading the coefficients of the objective */
+   char*                 name,               /**< pointer to store the name of the line; must be at least of size
+                                              *   LP_MAX_LINELEN */
+   int*                  coefssize,          /**< size of vars and coefs arrays */
+   SCIP_VAR***           vars,               /**< pointer to store the array with variables (must be freed by caller) */
+   SCIP_RATIONAL***      coefs,              /**< pointer to store the array with coefficients (must be freed by caller) */
+   int*                  ncoefs,             /**< pointer to store the number of coefficients */
+   SCIP_RATIONAL*        objoffset,          /**< pointer to store an objective offset (or NULL if ! isobjective) */
+   SCIP_Bool*            newsection          /**< pointer to store whether a new section was encountered */
+   )
+{
+   SCIP_VAR* var = NULL;
+   SCIP_Bool havesign;
+   SCIP_Bool havevalue;
+   SCIP_Bool haveobjoffset = FALSE;
+   SCIP_RATIONAL* coef;
+   int coefsign;
+   SCIP_Bool inquadpart;
+   SCIP_VAR* firstquadvar;
+
+   assert(lpinput != NULL);
+   assert(name != NULL);
+   assert(coefssize != NULL);
+   assert(vars != NULL);
+   assert(coefs != NULL);
+   assert(ncoefs != NULL);
+   assert(!isobjective || objoffset != NULL);
+   assert(newsection != NULL);
+
+   *coefssize = 0;
+   *vars = NULL;
+   *coefs = NULL;
+   *name = '\0';
+   *ncoefs = 0;
+   *newsection = FALSE;
+   inquadpart = FALSE;
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &coef) );
+
+   if( isobjective )
+   {
+      assert(objoffset != NULL);
+      SCIPrationalSetReal(objoffset, 0.0);
+   }
+
+   /* read the first token, which may be the name of the line */
+   if( getNextToken(scip, lpinput) )
+   {
+      /* check if we reached a new section */
+      if( isNewSection(scip, lpinput) )
+      {
+         *newsection = TRUE;
+         goto TERMINATE;
+      }
+
+      /* remember the token in the token buffer */
+      swapTokenBuffer(lpinput);
+
+      /* get the next token and check, whether it is a colon */
+      if( getNextToken(scip, lpinput) )
+      {
+         if( strcmp(lpinput->token, ":") == 0 )
+         {
+            /* the second token was a colon: the first token is the line name */
+            (void)SCIPmemccpy(name, lpinput->tokenbuf, '\0', LP_MAX_LINELEN);
+
+            name[LP_MAX_LINELEN - 1] = '\0';
+            SCIPdebugMsg(scip, "(line %d) read constraint name: '%s'\n", lpinput->linenumber, name);
+         }
+         else
+         {
+            /* the second token was no colon: push the tokens back onto the token stack and parse them as coefficients */
+            pushToken(lpinput);
+            pushBufferToken(lpinput);
+         }
+      }
+      else
+      {
+         /* there was only one token left: push it back onto the token stack and parse it as coefficient */
+         pushBufferToken(lpinput);
+      }
+   }
+
+   /* initialize buffers for storing the coefficients */
+   *coefssize = LP_INIT_COEFSSIZE;
+
+   SCIP_CALL( SCIPrationalCreateBlockArray(SCIPblkmem(scip), coefs, *coefssize) );
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, vars, *coefssize) );
+
+   /* read the coefficients */
+   coefsign = +1;
+   SCIPrationalSetReal(coef, 1.0);
+   havesign = FALSE;
+   havevalue = FALSE;
+   firstquadvar = NULL;
+   *ncoefs = 0;
+   while( getNextToken(scip, lpinput) )
+   {
+      /* check whether we reached a new sign token */
+      if( lpinput->token[1] == '\0' && ( *lpinput->token == '+' || *lpinput->token == '-' ) )
+      {
+         /* check whether we found an objective offset */
+         if( isobjective && havevalue && var == NULL )
+         {
+            assert( objoffset != NULL );
+            if( haveobjoffset )
+            {
+               syntaxError(scip, lpinput, "two objective offsets.");
+               goto TERMINATE;
+            }
+            SCIPdebugMsg(scip, "(line %d) read objective offset %g\n", lpinput->linenumber, coefsign * SCIPrationalGetReal(coef));
+            haveobjoffset = TRUE;
+            SCIPrationalMultReal(objoffset, coef, (double) coefsign);
+         }
+      }
+
+      /* check if we read a sign */
+      if( isSign(lpinput, &coefsign) )
+      {
+         SCIPdebugMsg(scip, "(line %d) read coefficient sign: %+d\n", lpinput->linenumber, coefsign);
+         havesign = TRUE;
+         continue;
+      }
+
+      /* check if we read a value */
+      if( isValueRational(scip, lpinput, coef) )
+      {
+         SCIPdebugMsg(scip, "(line %d) read coefficient value: %g with sign %+d\n", lpinput->linenumber, SCIPrationalGetReal(coef), coefsign);
+         if( havevalue )
+         {
+            syntaxError(scip, lpinput, "two consecutive values.");
+            goto TERMINATE;
+         }
+         havevalue = TRUE;
+         continue;
+      }
+
+      /* check if we reached an equation sense */
+      if( isSense(lpinput, NULL) )
+      {
+         if( isobjective )
+         {
+            syntaxError(scip, lpinput, "no sense allowed in objective");
+            goto TERMINATE;
+         }
+
+         /* put the sense back onto the token stack */
+         pushToken(lpinput);
+         break;
+      }
+
+      /* check if we reached a new section, that will be only allowed when having no current sign and value and if we
+       * are not in the qudratic part
+       */
+      if( (isobjective || (!havevalue && !havesign)) && !inquadpart && isNewSection(scip, lpinput) )
+      {
+         if( havesign && !havevalue )
+         {
+            SCIPwarningMessage(scip, "skipped single sign %c without value or variable in objective\n", coefsign == 1 ? '+' : '-');
+         }
+         else if( isobjective && havevalue && !SCIPrationalIsZero(coef) )
+         {
+            assert( objoffset != NULL );
+            /* check whether we found an objective offset */
+            if( haveobjoffset )
+            {
+               syntaxError(scip, lpinput, "two objective offsets.");
+               goto TERMINATE;
+            }
+            SCIPdebugMsg(scip, "(line %d) read objective offset %g\n", lpinput->linenumber, coefsign * SCIPrationalGetReal(coef));
+            SCIPrationalMultReal(objoffset, coef, (double) coefsign);
+         }
+
+         *newsection = TRUE;
+         goto TERMINATE;
+      }
+
+      /* check if we start a quadratic part */
+      if( *lpinput->token ==  '[' )
+      {
+         syntaxError(scip, lpinput, "cannot start quadratic part while in exact solving mode.");
+         goto TERMINATE;
+      }
+
+      /* check if we end a quadratic part */
+      if( *lpinput->token == ']' )
+      {
+         syntaxError(scip, lpinput, "cannot end quadratic part while in exact solving mode.");
+         goto TERMINATE;
+      }
+
+      /* all but the first coefficient need a sign */
+      if( !inquadpart && *ncoefs > 0 && !havesign )
+      {
+         syntaxError(scip, lpinput, "expected sign ('+' or '-') or sense ('<' or '>').");
+         goto TERMINATE;
+      }
+
+      /* check if the last variable should be squared */
+      var = NULL;
+      if( *lpinput->token == '^' )
+      {
+         if( !inquadpart )
+         {
+            syntaxError(scip, lpinput, "cannot have squares ('^2') outside of quadratic part.");
+            goto TERMINATE;
+         }
+         if( firstquadvar == NULL )
+         {
+            syntaxError(scip, lpinput, "cannot have square '^2' before variable.");
+            goto TERMINATE;
+         }
+
+         var = firstquadvar;
+      }
+      else
+      {
+         /* the token is a variable name: get the corresponding variable (or create a new one) */
+         SCIP_CALL( getVariable(scip, lpinput->token, &var, NULL) );
+      }
+
+      if( !inquadpart )
+      {
+         /* insert the linear coefficient */
+         SCIPdebugMsg(scip, "(line %d) read linear coefficient: %+g<%s>\n", lpinput->linenumber, coefsign * SCIPrationalGetReal(coef), SCIPvarGetName(var));
+         if( !SCIPrationalIsZero(coef) )
+         {
+            /* resize the vars and coefs array if needed */
+            if( *ncoefs >= *coefssize )
+            {
+               int oldcoefssize;
+               oldcoefssize = *coefssize;
+               *coefssize *= 2;
+               *coefssize = MAX(*coefssize, (*ncoefs)+1);
+               SCIP_CALL( SCIPreallocBlockMemoryArray(scip, vars, oldcoefssize, *coefssize) );
+               SCIP_CALL( SCIPrationalReallocBlockArray(SCIPblkmem(scip), coefs, oldcoefssize, *coefssize) );
+            }
+            assert(*ncoefs < *coefssize);
+
+            /* add coefficient */
+            (*vars)[*ncoefs] = var;
+            SCIPrationalMultReal((*coefs)[*ncoefs], coef, (double) coefsign);
+            (*ncoefs)++;
+         }
+      }
+
+      /* reset the flags and coefficient value for the next coefficient */
+      coefsign = +1;
+      SCIPrationalSetReal(coef, 1.0);
+      havesign = FALSE;
+      havevalue = FALSE;
+      firstquadvar = NULL;
+   }
+
+TERMINATE:
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &coef);
+
+   return SCIP_OKAY;
+}
+
+/** reads the objective section */
+static
+SCIP_RETCODE readObjectiveRational(
+   SCIP*                 scip,               /**< SCIP data structure */
+   LPINPUT*              lpinput             /**< LP reading data */
+   )
+{
+   char name[LP_MAX_LINELEN];
+   SCIP_RETCODE retcode = SCIP_OKAY;
+   SCIP_VAR** vars;
+   SCIP_RATIONAL** coefs;
+   SCIP_Bool newsection;
+   SCIP_RATIONAL* objoffset;
+   SCIP_RATIONAL* tmpval;
+   int ncoefs;
+   int coefssize;
+
+   assert(lpinput != NULL);
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &objoffset) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &tmpval) );
+
+   /* read the objective coefficients */
+   SCIP_CALL_TERMINATE( retcode, readCoefficientsRational(scip, lpinput, TRUE, name, &coefssize, &vars, &coefs, &ncoefs,
+         objoffset, &newsection), TERMINATE );
+
+   if( !SCIPrationalIsZero(objoffset) )
+   {
+      SCIP_CALL_TERMINATE( retcode, SCIPaddOrigObjoffsetExact(scip, objoffset), TERMINATE );
+   }
+
+   if( !hasError(lpinput) )
+   {
+      int i;
+
+      /* set the linear objective values */
+      for( i = 0; i < ncoefs; ++i )
+      {
+         assert(vars != NULL);  /* for lint */
+         assert(coefs != NULL);
+         SCIPrationalAdd(tmpval, SCIPvarGetObjExact(vars[i]), coefs[i]);
+         SCIP_CALL_TERMINATE( retcode, SCIPchgVarObjExact(scip, vars[i], tmpval), TERMINATE );
+      }
+   }
+
+ TERMINATE:
+   /* free memory */
+   SCIPfreeBlockMemoryArrayNull(scip, &vars, coefssize);
+   if( coefs != NULL )
+      SCIPrationalFreeBlockArray(SCIPblkmem(scip), &coefs, coefssize);
+
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &tmpval);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &objoffset);
+
+   return retcode; /*lint !e438*/
+}
+
+
 /** reads the objective section */
 static
 SCIP_RETCODE readObjective(
@@ -1303,6 +1668,12 @@ SCIP_RETCODE readObjective(
    int nquadcoefs;
 
    assert(lpinput != NULL);
+
+   if( SCIPisExact(scip) )
+   {
+      SCIP_CALL( readObjectiveRational(scip, lpinput) );
+      return SCIP_OKAY;
+   }
 
    /* read the objective coefficients */
    SCIP_CALL( readCoefficients(scip, lpinput, TRUE, name, &coefssize, &vars, &coefs, &ncoefs,
@@ -1433,7 +1804,7 @@ SCIP_RETCODE createIndicatorConstraint(
       SCIP_Bool infeasible;
 
       /* At this point we force the variable binvar to be binary, since we need the negated variable. We have to check
-       * later whether the type of the variable specified in the file agrees with this specification. 
+       * later whether the type of the variable specified in the file agrees with this specification.
        */
       /* check whether bounds are correct - might already been set if variable is used in another indicator constraint */
       if( SCIPvarGetLbGlobal(binvar) < 0.0 )
@@ -1588,7 +1959,249 @@ SCIP_RETCODE createIndicatorConstraint(
    return SCIP_OKAY;
 }
 
-/** reads the constraints section 
+/** reads the constraints section
+ *
+ *  Read linear and indicator constraints.
+ *
+ *  The CPLEX manual says that indicator constraints are of the following form:
+ *
+ *  [constraintname:]  binaryvariable = value  ->  linear constraint
+ *
+ *  We also accept "<->".
+ */
+static
+SCIP_RETCODE readConstraintsRational(
+   SCIP*                 scip,               /**< SCIP data structure */
+   LPINPUT*              lpinput             /**< LP reading data */
+   )
+{
+   char name[LP_MAX_LINELEN];
+   SCIP_CONS* cons;
+   SCIP_VAR** vars;
+   SCIP_RATIONAL** coefs;
+   LPSENSE sense;
+   SCIP_RETCODE retcode;
+   SCIP_RATIONAL* sidevalue;
+   SCIP_RATIONAL* lhs;
+   SCIP_RATIONAL* rhs;
+   SCIP_Bool newsection;
+   SCIP_Bool initial;
+   SCIP_Bool separate;
+   SCIP_Bool enforce;
+   SCIP_Bool check;
+   SCIP_Bool propagate;
+   SCIP_Bool local;
+   SCIP_Bool modifiable;
+   SCIP_Bool dynamic;
+   SCIP_Bool removable;
+   SCIP_Bool isIndicatorCons;
+   int ncoefs;
+   int sidesign;
+   int coefssize;
+
+   assert(lpinput != NULL);
+
+   retcode = SCIP_OKAY;
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &lhs) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &rhs) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &sidevalue) );
+
+   /* read coefficients */
+   SCIP_CALL( readCoefficientsRational(scip, lpinput, FALSE, name, &coefssize, &vars, &coefs, &ncoefs,
+         NULL, &newsection) );
+
+   if( hasError(lpinput) )
+      goto TERMINATE;
+   if( newsection )
+   {
+      if( ncoefs > 0 )
+         syntaxError(scip, lpinput, "expected constraint sense '<=', '=', or '>='.");
+      goto TERMINATE;
+   }
+
+   /* read the constraint sense */
+   if( !getNextToken(scip, lpinput) )
+   {
+      syntaxError(scip, lpinput, "missing constraint sense.");
+      goto TERMINATE;
+   }
+   if( !isSense(lpinput, &sense) )
+   {
+      syntaxError(scip, lpinput, "expected constraint sense '<=', '=', or '>='.");
+      goto TERMINATE;
+   }
+   assert(sense == LP_SENSE_GE || sense == LP_SENSE_LE || sense == LP_SENSE_EQ); /*lint !e530*/
+
+   /* read the right hand side */
+   sidesign = +1;
+   if( !getNextToken(scip, lpinput) )
+   {
+      syntaxError(scip, lpinput, "missing right hand side.");
+      goto TERMINATE;
+   }
+   if( isSign(lpinput, &sidesign) )
+   {
+      if( !getNextToken(scip, lpinput) )
+      {
+         syntaxError(scip, lpinput, "missing value of right hand side.");
+         goto TERMINATE;
+      }
+   }
+   if( !isValueRational(scip, lpinput, sidevalue) )
+   {
+      syntaxError(scip, lpinput, "expected value as right hand side.");
+      goto TERMINATE;
+   }
+   SCIPrationalMultReal(sidevalue, sidevalue, (double) sidesign);
+
+   /* assign the left and right hand side, depending on the constraint sense */
+   switch( sense ) /*lint !e530*/
+   {
+   case LP_SENSE_GE:
+      SCIPrationalSetRational(lhs, sidevalue);
+      SCIPrationalSetInfinity(rhs);
+      break;
+   case LP_SENSE_LE:
+      SCIPrationalSetNegInfinity(lhs);
+      SCIPrationalSetRational(rhs, sidevalue);
+      break;
+   case LP_SENSE_EQ:
+      SCIPrationalSetRational(lhs, sidevalue);
+      SCIPrationalSetRational(rhs, sidevalue);
+      break;
+   case LP_SENSE_NOTHING:
+   default:
+      /* this case cannot occur because it is caught by the syntax check method isSense() above */
+      SCIPerrorMessage("invalid constraint sense <%d>.\n", sense);
+      return SCIP_INVALIDDATA;
+   }
+
+   /* check whether we read the first part of an indicator constraint */
+   isIndicatorCons = FALSE;
+   if ( getNextToken(scip, lpinput) && !isNewSection(scip, lpinput) )
+   {
+      /* check whether we have '<' from a "<->" string */
+      if ( *lpinput->token == '<' )
+      {
+         int linepos = lpinput->linepos-1;
+
+         /* check next token - cannot be a new section */
+         if ( getNextToken(scip, lpinput) )
+         {
+            /* check for "<-" */
+            if ( *lpinput->token == '-' )
+            {
+               /* check next token - cannot be a new section */
+               if ( getNextToken(scip, lpinput) )
+               {
+                  /* check for "<->" */
+                  if ( *lpinput->token == '>' )
+                  {
+                     lpinput->linepos = linepos;
+                     (void) SCIPsnprintf(lpinput->token, 2, "<");
+                     syntaxError(scip, lpinput,
+                        "SCIP does not support equivalence (<->) indicator constraints; consider using the \"->\" form.");
+                     goto TERMINATE;
+                  }
+               }
+            }
+         }
+         /* reset the lpinput for further usage as we have no indicator constraint */
+         lpinput->linepos = linepos;
+         (void) SCIPsnprintf(lpinput->token, 2, "<");
+      }
+
+      /* check for "->" */
+      if ( *lpinput->token == '-' )
+      {
+         /* remember '-' in token buffer */
+         swapTokenBuffer(lpinput);
+
+         /* check next token - cannot be a new section */
+         if( getNextToken(scip, lpinput) )
+         {
+            /* check for "->" */
+            if ( *lpinput->token == '>' )
+               isIndicatorCons = TRUE;
+            else
+            {
+               /* push back last token and '-' */
+               pushToken(lpinput);
+               pushBufferToken(lpinput);
+            }
+         }
+         else
+            pushBufferToken(lpinput);
+      }
+      else
+         pushToken(lpinput);
+   }
+
+   if( !isIndicatorCons )
+   {
+      /* create and add the linear constraint */
+      initial = lpinput->initialconss && !lpinput->inlazyconstraints && !lpinput->inusercuts;
+      separate = TRUE;
+      enforce = !lpinput->inusercuts;
+      check = !lpinput->inusercuts;
+      propagate = TRUE;
+      local = FALSE;
+      modifiable = FALSE;
+      dynamic = lpinput->dynamicconss;
+      removable = lpinput->dynamicrows || lpinput->inusercuts;
+
+      retcode = SCIPcreateConsExactLinear(scip, &cons, name, ncoefs, vars, coefs, lhs, rhs,
+         initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, FALSE);
+
+      if( retcode != SCIP_OKAY )
+         goto TERMINATE;
+
+      SCIP_CALL( SCIPaddCons(scip, cons) );
+      SCIPdebugMsg(scip, "(line %d) created constraint%s: ", lpinput->linenumber,
+         lpinput->inlazyconstraints ? " (lazy)" : (lpinput->inusercuts ? " (user cut)" : ""));
+      SCIPdebugPrintCons(scip, cons, NULL);
+      SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   }
+   else
+   {
+      /* now we should have an indicator constraint */
+      if( ncoefs != 1 )
+      {
+         syntaxError(scip, lpinput, "Indicator part can only consist of one binary variable.");
+         goto TERMINATE;
+      }
+      assert(coefs != NULL);
+      if( !SCIPrationalIsEQReal(coefs[0], 1.0) )
+      {
+         syntaxError(scip, lpinput, "There cannot be a coefficient before the binary indicator variable.");
+         goto TERMINATE;
+      }
+      if( sense != LP_SENSE_EQ )
+      {
+         syntaxError(scip, lpinput, "Indicator part cannot handle equations.");
+         goto TERMINATE;
+      }
+      assert(vars != NULL);
+      retcode = createIndicatorConstraint(scip, lpinput, name, vars[0], SCIPrationalGetReal(lhs));
+   }
+
+ TERMINATE:
+   /* free memory */
+   SCIPrationalFreeBlockArray(SCIPblkmem(scip), &coefs, coefssize);
+   SCIPfreeBlockMemoryArrayNull(scip, &vars, coefssize);
+
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &sidevalue);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &rhs);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &lhs);
+
+   SCIP_CALL( retcode );
+
+   return SCIP_OKAY;
+}
+
+
+/** reads the constraints section
  *
  *  Read linear and indicator constraints.
  *
@@ -1628,14 +2241,20 @@ SCIP_RETCODE readConstraints(
    SCIP_Bool removable;
    SCIP_Bool isIndicatorCons;
    int ncoefs;
-   int nquadcoefs;
    int sidesign;
+   int nquadcoefs;
    int quadcoefssize;
    int coefssize;
 
    assert(lpinput != NULL);
 
    retcode = SCIP_OKAY;
+
+   if( SCIPisExact(scip) )
+   {
+      SCIP_CALL( readConstraintsRational(scip, lpinput) );
+      return SCIP_OKAY;
+   }
 
    /* read coefficients */
    SCIP_CALL( readCoefficients(scip, lpinput, FALSE, name, &coefssize, &vars, &coefs, &ncoefs,
@@ -1839,12 +2458,201 @@ SCIP_RETCODE readConstraints(
 
 /** reads the bounds section */
 static
+SCIP_RETCODE readBoundsRational(
+   SCIP*                 scip,               /**< SCIP data structure */
+   LPINPUT*              lpinput             /**< LP reading data */
+   )
+{
+   SCIP_RATIONAL* value;
+   SCIP_RATIONAL* lb;
+   SCIP_RATIONAL* ub;
+
+   assert(lpinput != NULL);
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &value) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &lb) );
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &ub) );
+
+   while( getNextToken(scip, lpinput) )
+   {
+      SCIP_VAR* var;
+
+      int sign;
+      SCIP_Bool hassign;
+      LPSENSE leftsense;
+
+      /* check if we reached a new section */
+      if( isNewSection(scip, lpinput) )
+         goto TERMINATE;
+
+      /* default bounds are [0,+inf] */
+      SCIPrationalSetReal(lb, 0.0);
+      SCIPrationalSetInfinity(ub);
+      leftsense = LP_SENSE_NOTHING;
+
+      /* check if the first token is a sign */
+      sign = +1;
+      hassign = isSign(lpinput, &sign);
+      if( hassign && !getNextToken(scip, lpinput) )
+      {
+         syntaxError(scip, lpinput, "expected value.");
+         goto TERMINATE;
+      }
+
+      /* the first token must be either a value or a variable name */
+      if( isValueRational(scip, lpinput, value) )
+      {
+         /* first token is a value: the second token must be a sense */
+         if( !getNextToken(scip, lpinput) || !isSense(lpinput, &leftsense) )
+         {
+            syntaxError(scip, lpinput, "expected bound sense '<=', '=', or '>='.");
+            goto TERMINATE;
+         }
+
+         /* update the bound corresponding to the sense */
+         switch( leftsense )
+         {
+         case LP_SENSE_GE:
+            SCIPrationalMultReal(ub, value, (double) sign);
+            break;
+         case LP_SENSE_LE:
+            SCIPrationalMultReal(lb, value, (double) sign);
+            break;
+         case LP_SENSE_EQ:
+            SCIPrationalMultReal(lb, value, (double) sign);
+            SCIPrationalMultReal(ub, value, (double) sign);
+            break;
+         case LP_SENSE_NOTHING:
+         default:
+            SCIPerrorMessage("invalid bound sense <%d>\n", leftsense);
+            return SCIP_INVALIDDATA;
+         }
+      }
+      else if( hassign )
+      {
+         syntaxError(scip, lpinput, "expected value.");
+         goto TERMINATE;
+      }
+      else
+         pushToken(lpinput);
+
+      /* the next token must be a variable name */
+      if( !getNextToken(scip, lpinput) )
+      {
+         syntaxError(scip, lpinput, "expected variable name.");
+         goto TERMINATE;
+      }
+      SCIP_CALL( getVariable(scip, lpinput->token, &var, NULL) );
+
+      /* the next token might be another sense, or the word "free" */
+      if( getNextToken(scip, lpinput) )
+      {
+         LPSENSE rightsense;
+
+         if( isSense(lpinput, &rightsense) )
+         {
+            /* check, if the senses fit */
+            if( leftsense == LP_SENSE_NOTHING
+               || (leftsense == LP_SENSE_LE && rightsense == LP_SENSE_LE)
+               || (leftsense == LP_SENSE_GE && rightsense == LP_SENSE_GE) )
+            {
+               if( !getNextToken(scip, lpinput) )
+               {
+                  syntaxError(scip, lpinput, "expected value or sign.");
+                  goto TERMINATE;
+               }
+
+               /* check if the next token is a sign */
+               sign = +1;
+               hassign = isSign(lpinput, &sign);
+               if( hassign && !getNextToken(scip, lpinput) )
+               {
+                  syntaxError(scip, lpinput, "expected value.");
+                  goto TERMINATE;
+               }
+
+               /* the next token must be a value */
+               if( !isValueRational(scip, lpinput, value) )
+               {
+                  syntaxError(scip, lpinput, "expected value.");
+                  goto TERMINATE;
+               }
+
+               /* update the bound corresponding to the sense */
+               switch( rightsense )
+               {
+               case LP_SENSE_GE:
+                  SCIPrationalMultReal(lb, value, (double) sign);
+                  break;
+               case LP_SENSE_LE:
+                  SCIPrationalMultReal(ub, value, (double) sign);
+                  break;
+               case LP_SENSE_EQ:
+                  SCIPrationalMultReal(lb, value, (double) sign);
+                  SCIPrationalMultReal(ub, value, (double) sign);
+                  break;
+               case LP_SENSE_NOTHING:
+               default:
+                  SCIPerrorMessage("invalid bound sense <%d>\n", leftsense);
+                  return SCIP_INVALIDDATA;
+               }
+            }
+            else
+            {
+               syntaxError(scip, lpinput, "the two bound senses do not fit.");
+               goto TERMINATE;
+            }
+         }
+         else if( SCIPstrcasecmp(lpinput->token, "FREE") == 0 )
+         {
+            if( leftsense != LP_SENSE_NOTHING )
+            {
+               syntaxError(scip, lpinput, "variable with bound is marked as 'free'.");
+               goto TERMINATE;
+            }
+            SCIPrationalSetNegInfinity(lb);
+            SCIPrationalSetInfinity(ub);
+         }
+         else
+         {
+            /* the token was no sense: push it back to the token stack */
+            pushToken(lpinput);
+         }
+      }
+
+      /* change the bounds of the variable if bounds have been given (do not destroy earlier specification of bounds) */
+      if( !SCIPrationalIsZero(lb) )
+         SCIP_CALL( SCIPchgVarLbExact(scip, var, lb) );
+      /*lint --e{777}*/
+      if( !SCIPrationalIsInfinity(ub) )
+         SCIP_CALL( SCIPchgVarUbExact(scip, var, ub) );
+      SCIPdebugMsg(scip, "(line %d) new bounds: <%s>[%g,%g]\n", lpinput->linenumber, SCIPvarGetName(var),
+         SCIPvarGetLbGlobal(var), SCIPvarGetUbGlobal(var));
+   }
+
+TERMINATE:
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &ub);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &lb);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &value);
+
+   return SCIP_OKAY;
+}
+
+
+/** reads the bounds section */
+static
 SCIP_RETCODE readBounds(
    SCIP*                 scip,               /**< SCIP data structure */
    LPINPUT*              lpinput             /**< LP reading data */
    )
 {
    assert(lpinput != NULL);
+
+   if( SCIPisExact(scip) )
+   {
+      SCIP_CALL( readBoundsRational(scip, lpinput) );
+      return SCIP_OKAY;
+   }
 
    while( getNextToken(scip, lpinput) )
    {
@@ -1978,7 +2786,7 @@ SCIP_RETCODE readBounds(
                return SCIP_OKAY;
             }
          }
-         else if( strcasecmp(lpinput->token, "FREE") == 0 )
+         else if( SCIPstrcasecmp(lpinput->token, "FREE") == 0 )
          {
             if( leftsense != LP_SENSE_NOTHING )
             {
@@ -2095,10 +2903,26 @@ SCIP_RETCODE readBinaries(
       if( SCIPvarGetLbGlobal(var) < 0.0 )
       {
          SCIP_CALL( SCIPchgVarLb(scip, var, 0.0) );
+         if( SCIPisExact(scip) )
+         {
+            SCIP_RATIONAL* tmp;
+            SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &tmp) );
+            SCIPrationalSetReal(tmp, 0.0);
+            SCIP_CALL( SCIPchgVarLbExact(scip, var, tmp) );
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &tmp);
+         }
       }
       if( SCIPvarGetUbGlobal(var) > 1.0 )
       {
          SCIP_CALL( SCIPchgVarUb(scip, var, 1.0) );
+         if( SCIPisExact(scip) )
+         {
+            SCIP_RATIONAL* tmp;
+            SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &tmp) );
+            SCIPrationalSetReal(tmp, 1.0);
+            SCIP_CALL( SCIPchgVarUbExact(scip, var, tmp) );
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &tmp);
+         }
       }
       SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_BINARY, &infeasible) );
       /* don't assert feasibility here because the presolver will and should detect a infeasibility */
@@ -2127,7 +2951,7 @@ SCIP_RETCODE readSemicontinuous(
    assert(lpinput != NULL);
 
    /* if section is titles "semi-continuous", then the parser breaks this into parts */
-   if( strcasecmp(lpinput->token, "SEMI") == 0 )
+   if( SCIPstrcasecmp(lpinput->token, "SEMI") == 0 )
    {
       if( !getNextToken(scip, lpinput) )
       {
@@ -2135,9 +2959,9 @@ SCIP_RETCODE readSemicontinuous(
          return SCIP_OKAY;
       }
 
-      if( strcasecmp(lpinput->token, "-") == 0 )
+      if( SCIPstrcasecmp(lpinput->token, "-") == 0 )
       {
-         if( !getNextToken(scip, lpinput) || strcasecmp(lpinput->token, "CONTINUOUS") != 0 )
+         if( !getNextToken(scip, lpinput) || SCIPstrcasecmp(lpinput->token, "CONTINUOUS") != 0 )
          {
             syntaxError(scip, lpinput, "expected 'CONTINUOUS' after 'SEMI-'.");
             return SCIP_OKAY;
@@ -2384,13 +3208,13 @@ SCIP_RETCODE readSos(
                   /* we now know that we have a variable/weight pair -> add variable*/
                   switch( type )
                   {
-                  case 1: 
+                  case 1:
                      SCIP_CALL( SCIPaddVarSOS1(scip, cons, var, sign * weight) );
                      break;
-                  case 2: 
+                  case 2:
                      SCIP_CALL( SCIPaddVarSOS2(scip, cons, var, sign * weight) );
                      break;
-                  default: 
+                  default:
                      SCIPerrorMessage("unknown SOS type: <%d>\n", type); /* should not happen */
                      SCIPABORT();
                      return SCIP_INVALIDDATA;  /*lint !e527*/
@@ -2423,6 +3247,8 @@ SCIP_RETCODE readLPFile(
    const char*           filename            /**< name of the input file */
    )
 {
+   SCIP_RETCODE retcode = SCIP_OKAY;
+
    assert(lpinput != NULL);
 
    /* open file */
@@ -2435,7 +3261,7 @@ SCIP_RETCODE readLPFile(
    }
 
    /* create problem */
-   SCIP_CALL( SCIPcreateProb(scip, filename, NULL, NULL, NULL, NULL, NULL, NULL, NULL) );
+   SCIP_CALL_TERMINATE( retcode, SCIPcreateProb(scip, filename, NULL, NULL, NULL, NULL, NULL, NULL, NULL), TERMINATE );
 
    /* parse the file */
    lpinput->section = LP_START;
@@ -2444,48 +3270,50 @@ SCIP_RETCODE readLPFile(
       switch( lpinput->section )
       {
       case LP_START:
-         SCIP_CALL( readStart(scip, lpinput) );
+         SCIP_CALL_TERMINATE( retcode, readStart(scip, lpinput), TERMINATE );
          break;
 
       case LP_OBJECTIVE:
-         SCIP_CALL( readObjective(scip, lpinput) );
+         SCIP_CALL_TERMINATE( retcode, readObjective(scip, lpinput), TERMINATE );
          break;
 
       case LP_CONSTRAINTS:
-         SCIP_CALL( readConstraints(scip, lpinput) );
+         SCIP_CALL_TERMINATE( retcode, readConstraints(scip, lpinput), TERMINATE );
          break;
 
       case LP_BOUNDS:
-         SCIP_CALL( readBounds(scip, lpinput) );
+         SCIP_CALL_TERMINATE( retcode, readBounds(scip, lpinput), TERMINATE );
          break;
 
       case LP_GENERALS:
-         SCIP_CALL( readGenerals(scip, lpinput) );
+         SCIP_CALL_TERMINATE( retcode, readGenerals(scip, lpinput), TERMINATE );
          break;
 
       case LP_BINARIES:
-         SCIP_CALL( readBinaries(scip, lpinput) );
+         SCIP_CALL_TERMINATE( retcode, readBinaries(scip, lpinput), TERMINATE );
          break;
 
       case LP_SEMICONTINUOUS:
-         SCIP_CALL( readSemicontinuous(scip, lpinput) );
+         SCIP_CALL_TERMINATE( retcode, readSemicontinuous(scip, lpinput), TERMINATE );
          break;
 
       case LP_SOS:
-         SCIP_CALL( readSos(scip, lpinput) );
+         SCIP_CALL_TERMINATE( retcode, readSos(scip, lpinput), TERMINATE );
          break;
 
       case LP_END: /* this is already handled in the while() loop */
       default:
          SCIPerrorMessage("invalid LP file section <%d>\n", lpinput->section);
-         return SCIP_INVALIDDATA;
+         retcode = SCIP_INVALIDDATA;
+         goto TERMINATE;
       }
    }
 
+ TERMINATE:
    /* close file */
    SCIPfclose(lpinput->file);
 
-   return SCIP_OKAY;
+   return retcode;
 }
 
 
@@ -2534,26 +3362,33 @@ SCIP_RETCODE getActiveVariables(
    assert(scip != NULL);
    assert(vars != NULL);
    assert(scalars != NULL);
-   assert(*vars != NULL);
-   assert(*scalars != NULL);
    assert(nvars != NULL);
+   assert(*vars != NULL || *nvars == 0);
+   assert(*scalars != NULL || *nvars == 0);
    assert(constant != NULL);
 
    if( transformed )
    {
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *nvars, constant, &requiredsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *nvars, constant, &requiredsize) );
 
       if( requiredsize > *nvars )
       {
          SCIP_CALL( SCIPreallocBufferArray(scip, vars, requiredsize) );
          SCIP_CALL( SCIPreallocBufferArray(scip, scalars, requiredsize) );
 
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, requiredsize, constant, &requiredsize, TRUE) );
-         assert( requiredsize <= *nvars );
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, requiredsize, constant, &requiredsize) );
       }
+      assert( requiredsize == *nvars );
    }
    else
    {
+      if( *nvars > 0 && ( *vars == NULL || *scalars == NULL ) ) /*lint !e774 !e845*/
+      {
+         SCIPerrorMessage("Null pointer in LP reader\n"); /* should not happen */
+         SCIPABORT();
+         return SCIP_INVALIDDATA;  /*lint !e527*/
+      }
+
       for( v = 0; v < *nvars; ++v )
       {
          SCIP_CALL( SCIPvarGetOrigvarSum(&(*vars)[v], &(*scalars)[v], constant) );
@@ -2564,8 +3399,8 @@ SCIP_RETCODE getActiveVariables(
          if( SCIPvarGetStatus((*vars)[v]) == SCIP_VARSTATUS_NEGATED )
          {
             (*vars)[v] = SCIPvarGetNegatedVar((*vars)[v]);
+            *constant += (*scalars)[v];
             (*scalars)[v] *= -1.0;
-            *constant += 1.0;
          }
       }
    }
@@ -2626,7 +3461,7 @@ void appendLine(
    assert( strlen(linebuffer) + strlen(extension) < LP_MAX_PRINTLEN );
 
    /* NOTE: avoid
-    *   sprintf(linebuffer, "%s%s", linebuffer, extension); 
+    *   sprintf(linebuffer, "%s%s", linebuffer, extension);
     * because of overlapping memory areas in memcpy used in sprintf.
     */
    (void) strncat(linebuffer, extension, LP_MAX_PRINTLEN - strlen(linebuffer));
@@ -2638,7 +3473,6 @@ void appendLine(
    if( (*linecnt) > LP_PRINTLEN )
       endLine(scip, file, linebuffer, linecnt);
 }
-
 
 /* print row in LP format to file stream */
 static
@@ -2656,18 +3490,18 @@ SCIP_RETCODE printRow(
    SCIP_Bool             transformed         /**< transformed constraint? */
    )
 {
-   int v;
-   char linebuffer[LP_MAX_PRINTLEN+1] = { '\0' };
-   int linecnt;
-
+   char linebuffer[LP_MAX_PRINTLEN + 1] = { '\0' };
    char varname[LP_MAX_NAMELEN];
    char varname2[LP_MAX_NAMELEN];
    char consname[LP_MAX_NAMELEN + 1]; /* an extra character for ':' */
    char buffer[LP_MAX_PRINTLEN];
+   int linecnt;
+   int written;
+   int v;
 
-   assert( scip != NULL );
-   assert( strcmp(type, "=") == 0 || strcmp(type, "<=") == 0 || strcmp(type, ">=") == 0 );
-   assert( nlinvars == 0 || (linvars != NULL && linvals != NULL) );
+   assert(scip != NULL);
+   assert(strcmp(type, "=") == 0 || strcmp(type, "<=") == 0 || strcmp(type, ">=") == 0);
+   assert(nlinvars == 0 || (linvars != NULL && linvals != NULL));
 
    clearLine(linebuffer, &linecnt);
 
@@ -2677,7 +3511,12 @@ SCIP_RETCODE printRow(
    /* print row name */
    if( strlen(rowname) > 0 || strlen(rownameextension) > 0 )
    {
-      (void) SCIPsnprintf(consname, LP_MAX_NAMELEN + 1, "%s%s:", rowname, rownameextension);
+      written = SCIPsnprintf(consname, LP_MAX_NAMELEN + 1, "%s%s:", rowname, rownameextension);
+      if( written > LP_MAX_NAMELEN )
+      {
+         SCIPerrorMessage("buffer length exceeded\n");
+         return SCIP_INVALIDDATA;
+      }
       appendLine(scip, file, linebuffer, &linecnt, consname);
    }
 
@@ -2690,15 +3529,24 @@ SCIP_RETCODE printRow(
       assert(linvals != NULL);
 
       var = linvars[v];
-      assert( var != NULL );
+      assert(var != NULL);
 
       /* we start a new line; therefore we tab this line */
       if( linecnt == 0 )
          appendLine(scip, file, linebuffer, &linecnt, " ");
 
-      (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
-      (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s", linvals[v], varname);
-
+      written = SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+      if( written >= LP_MAX_NAMELEN )
+      {
+         SCIPerrorMessage("buffer length exceeded\n");
+         return SCIP_INVALIDDATA;
+      }
+      written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s", linvals[v], varname);
+      if( written >= LP_MAX_PRINTLEN )
+      {
+         SCIPerrorMessage("buffer length exceeded\n");
+         return SCIP_INVALIDDATA;
+      }
       appendLine(scip, file, linebuffer, &linecnt, buffer);
    }
 
@@ -2747,15 +3595,24 @@ SCIP_RETCODE printRow(
          assert(activevals != NULL);
 
          var = activevars[v];
-         assert( var != NULL );
+         assert(var != NULL);
 
          /* we start a new line; therefore we tab this line */
          if( linecnt == 0 )
             appendLine(scip, file, linebuffer, &linecnt, " ");
 
-         (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
-         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s", activevals[v], varname);
-
+         written = SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+         if( written >= LP_MAX_NAMELEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s", activevals[v], varname);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
          appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
@@ -2789,9 +3646,18 @@ SCIP_RETCODE printRow(
          if( linecnt == 0 )
             appendLine(scip, file, linebuffer, &linecnt, " ");
 
-         (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
-         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s", lincoef, varname);
-
+         written = SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+         if( written >= LP_MAX_NAMELEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s", lincoef, varname);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
          appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
@@ -2820,9 +3686,18 @@ SCIP_RETCODE printRow(
          if( linecnt == 0 )
             appendLine(scip, file, linebuffer, &linecnt, " ");
 
-         (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
-         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s^2", sqrcoef, varname);
-
+         written = SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+         if( written >= LP_MAX_NAMELEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s^2", sqrcoef, varname);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
          appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
@@ -2851,10 +3726,24 @@ SCIP_RETCODE printRow(
          if( linecnt == 0 )
             appendLine(scip, file, linebuffer, &linecnt, " ");
 
-         (void) SCIPsnprintf(varname,  LP_MAX_NAMELEN, "%s", SCIPvarGetName(var1));
-         (void) SCIPsnprintf(varname2, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var2));
-         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s * %s", bilincoef, varname, varname2);
-
+         written = SCIPsnprintf(varname,  LP_MAX_NAMELEN, "%s", SCIPvarGetName(var1));
+         if( written >= LP_MAX_NAMELEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         written = SCIPsnprintf(varname2, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var2));
+         if( written >= LP_MAX_NAMELEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s * %s", bilincoef, varname, varname2);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
          appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
@@ -2862,11 +3751,123 @@ SCIP_RETCODE printRow(
       appendLine(scip, file, linebuffer, &linecnt, " ]");
    }
 
-   /* print left hand side */
-   if( SCIPisZero(scip, rhs) )
-      rhs = 0.0;
+   /* print right hand side */
+   written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s %+.15g", type, rhs);
+   if( written >= LP_MAX_PRINTLEN )
+   {
+      SCIPerrorMessage("buffer length exceeded\n");
+      return SCIP_INVALIDDATA;
+   }
 
-   (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s %+.15g", type, rhs);
+   /* we start a new line; therefore we tab this line */
+   if( linecnt == 0 )
+      appendLine(scip, file, linebuffer, &linecnt, " ");
+   appendLine(scip, file, linebuffer, &linecnt, buffer);
+
+   endLine(scip, file, linebuffer, &linecnt);
+
+   return SCIP_OKAY;
+}
+
+/* print exact row in LP format to file stream */
+static
+SCIP_RETCODE printRowExact(
+   SCIP*                 scip,               /**< SCIP data structure */
+   FILE*                 file,               /**< output file (or NULL for standard output) */
+   const char*           rowname,            /**< row name */
+   const char*           rownameextension,   /**< row name extension */
+   const char*           type,               /**< row type ("=", "<=", or ">=") */
+   SCIP_VAR**            linvars,            /**< array of linear variables */
+   SCIP_RATIONAL**       linvals,            /**< array of linear coefficient values */
+   int                   nlinvars,           /**< number of linear variables */
+   SCIP_RATIONAL*        rhs                 /**< right hand side */
+   )
+{
+   char linebuffer[LP_MAX_PRINTLEN + 1] = { '\0' };
+   char ratbuffer[LP_MAX_PRINTLEN] = { '\0' };
+   char varname[LP_MAX_NAMELEN];
+   char consname[LP_MAX_NAMELEN + 1]; /* an extra character for ':' */
+   char buffer[LP_MAX_PRINTLEN];
+   int linecnt;
+   int written;
+   int v;
+
+   assert(scip != NULL);
+   assert(strcmp(type, "=") == 0 || strcmp(type, "<=") == 0 || strcmp(type, ">=") == 0);
+   assert(nlinvars == 0 || (linvars != NULL && linvals != NULL));
+
+   clearLine(linebuffer, &linecnt);
+
+   /* start each line with a space */
+   appendLine(scip, file, linebuffer, &linecnt, " ");
+
+   /* print row name */
+   if( strlen(rowname) > 0 || strlen(rownameextension) > 0 )
+   {
+      written = SCIPsnprintf(consname, LP_MAX_NAMELEN + 1, "%s%s:", rowname, rownameextension);
+      if( written > LP_MAX_NAMELEN )
+      {
+         SCIPerrorMessage("buffer length exceeded\n");
+         return SCIP_INVALIDDATA;
+      }
+      appendLine(scip, file, linebuffer, &linecnt, consname);
+   }
+
+   /* print coefficients */
+   for( v = 0; v < nlinvars; ++v )
+   {
+      SCIP_VAR* var;
+
+      assert(linvars != NULL);  /* for lint */
+      assert(linvals != NULL);
+
+      var = linvars[v];
+      assert(var != NULL);
+
+      /* we start a new line; therefore we tab this line */
+      if( linecnt == 0 )
+         appendLine(scip, file, linebuffer, &linecnt, " ");
+
+      written = SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+      if( written >= LP_MAX_NAMELEN )
+      {
+         SCIPerrorMessage("buffer length exceeded\n");
+         return SCIP_INVALIDDATA;
+      }
+      written = SCIPrationalToString(linvals[v], ratbuffer, LP_MAX_PRINTLEN);
+      if( written >= LP_MAX_PRINTLEN )
+      {
+         SCIPerrorMessage("buffer length exceeded\n");
+         return SCIP_INVALIDDATA;
+      }
+      if( !SCIPrationalIsNegative(linvals[v]) )
+         written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " +%s %s", ratbuffer, varname);
+      else
+         written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s %s", ratbuffer, varname);
+      if( written >= LP_MAX_PRINTLEN )
+      {
+         SCIPerrorMessage("buffer length exceeded\n");
+         return SCIP_INVALIDDATA;
+      }
+      appendLine(scip, file, linebuffer, &linecnt, buffer);
+   }
+
+   /* print right hand side */
+   written = SCIPrationalToString(rhs, ratbuffer, LP_MAX_PRINTLEN);
+   if( written >= LP_MAX_PRINTLEN )
+   {
+      SCIPerrorMessage("buffer length exceeded\n");
+      return SCIP_INVALIDDATA;
+   }
+   if( !SCIPrationalIsNegative(rhs) )
+      written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s +%s", type, ratbuffer);
+   else
+      written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s %s", type, ratbuffer);
+   if( written >= LP_MAX_PRINTLEN )
+   {
+      SCIPerrorMessage("buffer length exceeded\n");
+      return SCIP_INVALIDDATA;
+   }
 
    /* we start a new line; therefore we tab this line */
    if( linecnt == 0 )
@@ -3184,7 +4185,7 @@ SCIP_RETCODE printAggregatedCons(
    SCIP_VAR** activevars;
    SCIP_Real* activevals;
    int nactivevars;
-   SCIP_Real activeconstant = 0.0;
+   SCIP_Real activeconstant;
    char consname[LP_MAX_NAMELEN];
 
    assert( scip != NULL );
@@ -3243,7 +4244,7 @@ void checkVarnames(
    {
       if( strlen(SCIPvarGetName(vars[v])) > LP_MAX_NAMELEN )  /*lint !e613*/
       {
-         SCIPwarningMessage(scip, "there is a variable name which has to be cut down to %d characters; LP might be corrupted\n", 
+         SCIPwarningMessage(scip, "there is a variable name which has to be cut down to %d characters; LP might be corrupted\n",
             LP_MAX_NAMELEN - 1);
          return;
       }
@@ -3334,7 +4335,8 @@ SCIP_DECL_READERCOPY(readerCopyLp)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderLp(scip) );
@@ -3348,7 +4350,8 @@ SCIP_DECL_READERFREE(readerFreeLp)
 {
    SCIP_READERDATA* readerdata;
 
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
    SCIPfreeBlockMemory(scip, &readerdata);
@@ -3372,10 +4375,11 @@ static
 SCIP_DECL_READERWRITE(readerWriteLp)
 {  /*lint --e{715}*/
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
 
-   SCIP_CALL( SCIPwriteLp(scip, file, name, transformed, objsense, objscale, objoffset, vars,
-         nvars, nbinvars, nintvars, nimplvars, ncontvars, conss, nconss, result) );
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   SCIP_CALL( SCIPwriteLp(scip, file, name, transformed, objsense, objoffset, objscale, objoffsetexact, objscaleexact,
+         vars, nvars, nbinvars, nintvars, nimplvars, ncontvars, conss, nconss, result) );
 
    return SCIP_OKAY;
 }
@@ -3398,6 +4402,9 @@ SCIP_RETCODE SCIPincludeReaderLp(
 
    /* include reader */
    SCIP_CALL( SCIPincludeReaderBasic(scip, &reader, READER_NAME, READER_DESC, READER_EXTENSION, readerdata) );
+
+   /* reader is safe to use in exact solving mode */
+   SCIPreaderMarkExact(reader);
 
    /* set non fundamental callbacks via setter functions */
    SCIP_CALL( SCIPsetReaderCopy(scip, reader, readerCopyLp) );
@@ -3476,7 +4483,7 @@ SCIP_RETCODE SCIPreadLp(
    SCIPfreeBlockMemoryArray(scip, &lpinput.token, LP_MAX_LINELEN);
    SCIPfreeBlockMemoryArray(scip, &lpinput.linebuf, lpinput.linebufsize);
 
-   if( retcode == SCIP_PLUGINNOTFOUND )
+   if( retcode == SCIP_PLUGINNOTFOUND || retcode == SCIP_INVALIDDATA )
       retcode = SCIP_READERROR;
 
    /* check for correct return value */
@@ -3495,7 +4502,6 @@ SCIP_RETCODE SCIPreadLp(
    return SCIP_OKAY;
 }
 
-
 /** writes problem to file */
 SCIP_RETCODE SCIPwriteLp(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -3503,9 +4509,12 @@ SCIP_RETCODE SCIPwriteLp(
    const char*           name,               /**< problem name */
    SCIP_Bool             transformed,        /**< TRUE iff problem is the transformed problem */
    SCIP_OBJSENSE         objsense,           /**< objective sense */
+   SCIP_Real             objoffset,          /**< objective offset from bound shifting and fixing */
    SCIP_Real             objscale,           /**< scalar applied to objective function; external objective value is
                                               *   extobj = objsense * objscale * (intobj + objoffset) */
-   SCIP_Real             objoffset,          /**< objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*        objoffsetexact,     /**< exact objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*        objscaleexact,      /**< exact scalar applied to objective function; external objective value is
+                                              *   extobjexact = objsense * objscaleexact * (intobjexact + objoffsetexact) */
    SCIP_VAR**            vars,               /**< array with active variables ordered binary, integer, implicit, continuous */
    int                   nvars,              /**< number of active variables in the problem */
    int                   nbinvars,           /**< number of binary variables */
@@ -3521,14 +4530,15 @@ SCIP_RETCODE SCIPwriteLp(
    SCIP_READERDATA* readerdata;
    SCIP_Bool linearizeands;
    SCIP_Bool aggrlinearizationands;
+
+   char linebuffer[LP_MAX_PRINTLEN + 1];
+   char varname[LP_MAX_NAMELEN];
+   char ratbuffer[LP_MAX_PRINTLEN];
+   char buffer[LP_MAX_PRINTLEN];
+   int linecnt;
+   int written;
    int c;
    int v;
-
-   int linecnt;
-   char linebuffer[LP_MAX_PRINTLEN+1];
-
-   char varname[LP_MAX_NAMELEN];
-   char buffer[LP_MAX_PRINTLEN];
 
    SCIP_CONSHDLR* conshdlr;
    SCIP_CONSHDLR* conshdlrInd;
@@ -3557,12 +4567,15 @@ SCIP_RETCODE SCIPwriteLp(
    int nconsvars;
 
    SCIP_VAR* var;
+   SCIP_RATIONAL* objexact;
+   SCIP_Real obj;
    SCIP_Real lb;
    SCIP_Real ub;
 
    SCIP_Bool zeroobj;
-
-   assert(scip != NULL);
+   int implintlevel;
+   int nintegers = nvars - ncontvars;
+   assert(nintegers >= 0);
 
    /* find indicator constraint handler */
    conshdlrInd = SCIPfindConshdlr(scip, "indicator");
@@ -3590,7 +4603,7 @@ SCIP_RETCODE SCIPwriteLp(
             cons = SCIPgetLinearConsIndicator(consInd[c]);
 
             assert( !SCIPhashmapExists(consHidden, (void*) cons) );
-            SCIP_CALL( SCIPhashmapSetImage(consHidden, (void*) cons, (void*) TRUE) );
+            SCIP_CALL( SCIPhashmapSetImageInt(consHidden, (void*) cons, 1) );
             SCIPdebugMsg(scip, "Marked linear constraint <%s> as hidden.\n", SCIPconsGetName(cons));
          }
       }
@@ -3614,7 +4627,7 @@ SCIP_RETCODE SCIPwriteLp(
                assert( lincons != NULL );
 
                assert( !SCIPhashmapExists(consHidden, (void*) lincons) );
-               SCIP_CALL( SCIPhashmapSetImage(consHidden, (void*) lincons, (void*) TRUE) );
+               SCIP_CALL( SCIPhashmapSetImageInt(consHidden, (void*) lincons, 1) );
                SCIPdebugMsg(scip, "Marked linear constraint <%s> as hidden.\n", SCIPconsGetName(lincons));
             }
          }
@@ -3625,6 +4638,18 @@ SCIP_RETCODE SCIPwriteLp(
    checkVarnames(scip, vars, nvars);
    /* check if the constraint names are to long */
    checkConsnames(scip, conss, nconss, transformed);
+
+   /* adjust written integrality constraints on implied integral variables based on the implied integral level */
+   SCIP_CALL( SCIPgetIntParam(scip, "write/implintlevel", &implintlevel) );
+   assert(implintlevel >= -2);
+   assert(implintlevel <= 2);
+
+   if( SCIPisExact(scip) )
+   {
+      SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &objexact) );
+   }
+   else
+      objexact = NULL;
 
    /* print statistics as comment to file */
    SCIPinfoMessage(scip, file, "\\ SCIP STATISTICS\n");
@@ -3650,34 +4675,121 @@ SCIP_RETCODE SCIPwriteLp(
          assert( SCIPvarGetStatus(var) == SCIP_VARSTATUS_ORIGINAL || SCIPvarGetStatus(var) == SCIP_VARSTATUS_NEGATED );
 #endif
 
-      if( SCIPisZero(scip, SCIPvarGetObj(var)) )
-         continue;
+      /* multiply exact objscale */
+      if( objexact != NULL )
+      {
+         SCIPrationalSetRational(objexact, SCIPvarGetObjExact(var));
 
-      zeroobj = FALSE;
+         if( SCIPrationalIsZero(objexact) )
+            continue;
 
-      /* we start a new line; therefore we tab this line */
-      if( linecnt == 0 )
-         appendLine(scip, file, linebuffer, &linecnt, "     ");
+         SCIPrationalMult(objexact, objexact, objscaleexact);
+         zeroobj = FALSE;
 
-      (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
-      (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s", objscale * SCIPvarGetObj(var), varname );
+         /* we start a new line; therefore we tab this line */
+         if( linecnt == 0 )
+            appendLine(scip, file, linebuffer, &linecnt, "     ");
+
+         written = SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+         if( written >= LP_MAX_NAMELEN )
+         {
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &objexact);
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         written = SCIPrationalToString(objexact, ratbuffer, LP_MAX_PRINTLEN);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &objexact);
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         if( !SCIPrationalIsNegative(objexact) )
+            written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " +%s %s", ratbuffer, varname);
+         else
+            written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s %s", ratbuffer, varname);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &objexact);
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+      }
+      /* multiply real objscale */
+      else
+      {
+         obj = SCIPvarGetObj(var);
+
+         if( obj == 0.0 ) /*lint !e777*/
+            continue;
+
+         obj *= objscale;
+         zeroobj = FALSE;
+
+         /* we start a new line; therefore we tab this line */
+         if( linecnt == 0 )
+            appendLine(scip, file, linebuffer, &linecnt, "     ");
+
+         written = SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+         if( written >= LP_MAX_NAMELEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g %s", obj, varname);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+      }
 
       appendLine(scip, file, linebuffer, &linecnt, buffer);
    }
 
-   /* add objective offset */
-   if ( ! SCIPisZero(scip, objoffset) )
+   /* add exact objoffset */
+   if( objexact != NULL )
    {
-      (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g", objscale * objoffset);
-      appendLine(scip, file, linebuffer, &linecnt, buffer);
+      if( zeroobj || !SCIPrationalIsZero(objoffsetexact) )
+      {
+         SCIPrationalMult(objexact, objoffsetexact, objscaleexact);
+
+         written = SCIPrationalToString(objexact, ratbuffer, LP_MAX_PRINTLEN);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &objexact);
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+         if( !SCIPrationalIsNegative(objexact) )
+            written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " +%s", ratbuffer);
+         else
+            written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", ratbuffer);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &objexact);
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
+
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
+      }
+
+      SCIPrationalFreeBuffer(SCIPbuffer(scip), &objexact);
    }
+   /* add real objoffset */
    else
    {
-      /* add a linear term to avoid troubles when reading the lp file with another MIP solver */
-      if( zeroobj && nvars >= 1 )
+      if( zeroobj || objoffset != 0.0 ) /*lint !e777*/
       {
-         (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(vars[0]));
-         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " 0 %s", varname );
+         obj = objoffset * objscale;
+
+         written = SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %+.15g", obj);
+         if( written >= LP_MAX_PRINTLEN )
+         {
+            SCIPerrorMessage("buffer length exceeded\n");
+            return SCIP_INVALIDDATA;
+         }
 
          appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
@@ -3723,7 +4835,8 @@ SCIP_RETCODE SCIPwriteLp(
       /* skip marked constraints in connection with indicator constraints */
       if( conshdlrInd != NULL && SCIPhashmapExists(consHidden, (void*) cons) )
       {
-         assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "linear") == 0 );
+         SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "linear", SCIP_INVALIDCALL );
+
          continue;
       }
 
@@ -3885,25 +4998,51 @@ SCIP_RETCODE SCIPwriteLp(
       else if( strcmp(conshdlrname, "nonlinear") == 0 )
       {
          SCIP_Bool isquadratic;
+         SCIP_EXPR* expr;
 
          /* check whether there is a quadratic representation of the nonlinear constraint */
          SCIP_CALL( SCIPcheckQuadraticNonlinear(scip, cons, &isquadratic) );
+         if( !isquadratic )
+         {
+            /* simplify expr and check again whether there is a quadratic representation */
+            SCIP_EXPR* exprcopy;
+            SCIP_Bool changed;
+            SCIP_Bool infeasible;
+
+            SCIP_CALL( SCIPduplicateExpr(scip, SCIPgetExprNonlinear(cons), &exprcopy, NULL, NULL, NULL, NULL) );
+            SCIP_CALL( SCIPsimplifyExpr(scip, exprcopy, &expr, &changed, &infeasible, NULL, NULL) );
+            SCIP_CALL( SCIPreleaseExpr(scip, &exprcopy) );
+            if( changed && !infeasible )
+            {
+               SCIP_CALL( SCIPcheckExprQuadratic(scip, expr, &isquadratic) );
+               isquadratic &= SCIPexprAreQuadraticExprsVariables(expr);
+            }
+         }
+         else
+         {
+            expr = SCIPgetExprNonlinear(cons);
+         }
 
          /* we cannot handle nonlinear constraint that are not quadratically representable */
          if( !isquadratic )
          {
-            SCIPwarningMessage(scip, "constraint handler <%s> cannot print constraint\n", SCIPconshdlrGetName(SCIPconsGetHdlr(cons)));
+            SCIPwarningMessage(scip, "nonlinear constraint <%s> not recognized as quadratic: cannot print as LP\n", SCIPconsGetName(cons));
             SCIPinfoMessage(scip, file, "\\ ");
             SCIP_CALL( SCIPprintCons(scip, cons, file) );
             SCIPinfoMessage(scip, file, ";\n");
+         }
+         else
+         {
+            SCIP_CALL( printQuadraticCons(scip, file, consname, NULL, NULL, 0, expr,
+               SCIPgetLhsNonlinear(cons), SCIPgetRhsNonlinear(cons), transformed) );
 
-            return SCIP_OKAY;
+            consExpr[nConsExpr++] = cons;
          }
 
-         SCIP_CALL( printQuadraticCons(scip, file, consname, NULL, NULL, 0, SCIPgetExprNonlinear(cons),
-            SCIPgetLhsNonlinear(cons), SCIPgetRhsNonlinear(cons), transformed) );
-
-         consExpr[nConsExpr++] = cons;
+         if( expr != SCIPgetExprNonlinear(cons) )
+         {
+            SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+         }
       }
       else if( strcmp(conshdlrname, "and") == 0 )
       {
@@ -3917,6 +5056,30 @@ SCIP_RETCODE SCIPwriteLp(
             SCIPinfoMessage(scip, file, "\\ ");
             SCIP_CALL( SCIPprintCons(scip, cons, file) );
             SCIPinfoMessage(scip, file, ";\n");
+         }
+      }
+      else if(strcmp(conshdlrname, "exactlinear") == 0 )
+      {
+         if( SCIPrationalIsEQ(SCIPgetRhsExactLinear(scip, cons), SCIPgetLhsExactLinear(scip, cons)) )
+         {
+            SCIP_CALL( printRowExact(scip, file, consname, "_", "=",
+               SCIPgetVarsExactLinear(scip, cons), SCIPgetValsExactLinear(scip, cons),
+               SCIPgetNVarsExactLinear(scip, cons), SCIPgetLhsExactLinear(scip, cons)) );
+         }
+         else
+         {
+            if( !SCIPrationalIsNegInfinity(SCIPgetLhsExactLinear(scip, cons)) )
+            {
+               SCIP_CALL( printRowExact(scip, file, consname, "_lhs", ">=",
+                  SCIPgetVarsExactLinear(scip, cons), SCIPgetValsExactLinear(scip, cons),
+                  SCIPgetNVarsExactLinear(scip, cons), SCIPgetLhsExactLinear(scip, cons)) );
+            }
+            if( !SCIPrationalIsInfinity(SCIPgetRhsExactLinear(scip, cons)) )
+            {
+               SCIP_CALL( printRowExact(scip, file, consname,  "_rhs", "<=",
+                  SCIPgetVarsExactLinear(scip, cons), SCIPgetValsExactLinear(scip, cons),
+                  SCIPgetNVarsExactLinear(scip, cons), SCIPgetRhsExactLinear(scip, cons)) );
+            }
          }
       }
       else
@@ -4053,74 +5216,118 @@ SCIP_RETCODE SCIPwriteLp(
    }
 
    /* print binaries section */
-   if( nbinvars > 0 )
    {
-      SCIPinfoMessage(scip, file, "Binaries\n");
-
-      clearLine(linebuffer, &linecnt);
+      SCIP_Bool initial = TRUE;
 
       /* output active variables */
-      for( v = 0; v < nvars; ++v )
+      for( v = 0; v < nintegers; ++v )
       {
          var = vars[v];
-         assert( var != NULL );
 
-         if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY )
+         if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+            continue;
+
+         if( initial )
          {
-            (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
-            (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", varname);
-            appendLine(scip, file, linebuffer, &linecnt, buffer);
+            SCIPinfoMessage(scip, file, "Binaries\n");
+            initial = FALSE;
          }
+
+         (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
+         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", varname);
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
       /* possibly output aggregated variables */
       for( v = 0; v < naggvars; ++v )
       {
          var = aggvars[v];
-         assert( var != NULL );
 
-         if( SCIPvarGetType(var) == SCIP_VARTYPE_BINARY )
+         if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+            continue;
+
+         if( initial )
          {
-            (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
-            (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", varname);
-            appendLine(scip, file, linebuffer, &linecnt, buffer);
+            SCIPinfoMessage(scip, file, "Binaries\n");
+            initial = FALSE;
          }
+
+         (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
+         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", varname);
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
       endLine(scip, file, linebuffer, &linecnt);
    }
 
    /* print generals section */
-   if( nintvars > 0 )
    {
-      SCIPinfoMessage(scip, file, "Generals\n");
+      SCIP_Bool initial = TRUE;
 
       /* output active variables */
-      for( v = 0; v < nvars; ++v )
+      for( v = nbinvars; v < nintegers; ++v )
       {
          var = vars[v];
-         assert( var != NULL );
 
-         if( SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER )
+         switch( SCIPvarGetType(var) )
          {
-            (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
-            (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", varname);
-            appendLine(scip, file, linebuffer, &linecnt, buffer);
+            case SCIP_VARTYPE_BINARY:
+               continue;
+            case SCIP_VARTYPE_INTEGER:
+               if( (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+                  continue;
+               break;
+            case SCIP_VARTYPE_CONTINUOUS:
+               if( (int)SCIPvarGetImplType(var) <= 2 - implintlevel )
+                  continue;
+               break;
+            default:
+               SCIPerrorMessage("unknown variable type\n");
+               return SCIP_INVALIDDATA;
+         } /*lint !e788*/
+
+         if( initial )
+         {
+            SCIPinfoMessage(scip, file, "Generals\n");
+            initial = FALSE;
          }
+
+         (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", varname);
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
       /* possibly output aggregated variables */
       for( v = 0; v < naggvars; ++v )
       {
          var = aggvars[v];
-         assert( var != NULL );
 
-         if( SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER )
+         switch( SCIPvarGetType(var) )
          {
-            (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
-            (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", varname);
-            appendLine(scip, file, linebuffer, &linecnt, buffer);
+            case SCIP_VARTYPE_BINARY:
+               continue;
+            case SCIP_VARTYPE_INTEGER:
+               if( (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+                  continue;
+               break;
+            case SCIP_VARTYPE_CONTINUOUS:
+               if( (int)SCIPvarGetImplType(var) <= 2 - implintlevel )
+                  continue;
+               break;
+            default:
+               SCIPerrorMessage("unknown variable type\n");
+               return SCIP_INVALIDDATA;
+         } /*lint !e788*/
+
+         if( initial )
+         {
+            SCIPinfoMessage(scip, file, "Generals\n");
+            initial = FALSE;
          }
+
+         (void) SCIPsnprintf(varname, LP_MAX_NAMELEN, "%s", SCIPvarGetName(var));
+         (void) SCIPsnprintf(buffer, LP_MAX_PRINTLEN, " %s", varname);
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
       }
 
       endLine(scip, file, linebuffer, &linecnt);

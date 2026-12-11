@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -31,8 +31,6 @@
  * @todo implement INITSEPA
  * @todo use the convex envelope for x/y described in Tawarmalani and Sahinidis (2002) if y has a finite upper bound
  */
-
-#include <string.h>
 
 #include "scip/nlhdlr_quotient.h"
 #include "scip/cons_nonlinear.h"
@@ -729,13 +727,13 @@ void hcGradCut(
    assert(coefy != NULL);
    assert(constant != NULL);
 
-   tmp1 = SQRT(lbx * ubx) + solx;
-   tmp2 = SQR(SQRT(lbx) + SQRT(ubx)) * soly; /*lint !e666*/
+   tmp1 = sqrt(lbx * ubx) + solx;
+   tmp2 = SQR(sqrt(lbx) + sqrt(ubx)) * soly; /*lint !e666*/
    assert(tmp2 > 0.0);
 
    *coefx = 2.0 * tmp1 / tmp2;
    *coefy = -SQR(tmp1) / (tmp2 * soly);
-   *constant = 2.0 * SQRT(lbx * ubx) * tmp1 / tmp2;
+   *constant = 2.0 * sqrt(lbx * ubx) * tmp1 / tmp2;
 }
 
 /** computes an over- or underestimator at a given point for the bivariate case x/y &le;/&ge; z
@@ -1032,7 +1030,8 @@ SCIP_DECL_NLHDLRCOPYHDLR(nlhdlrCopyhdlrQuotient)
 { /*lint --e{715}*/
    assert(targetscip != NULL);
    assert(sourcenlhdlr != NULL);
-   assert(strcmp(SCIPnlhdlrGetName(sourcenlhdlr), NLHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPnlhdlrGetName(sourcenlhdlr), NLHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( SCIPincludeNlhdlrQuotient(targetscip) );
 
@@ -1195,6 +1194,71 @@ SCIP_DECL_NLHDLRESTIMATE(nlhdlrEstimateQuotient)
    return SCIP_OKAY;
 }
 
+/** nonlinear handler solution linearization callback */
+static
+SCIP_DECL_NLHDLRSOLLINEARIZE(nlhdlrSollinearizeQuotient)
+{ /*lint --e{715}*/
+   SCIP_VAR* x;
+   SCIP_Real lbx;
+   SCIP_Real ubx;
+   SCIP_Real solx;
+   int c;
+
+   assert(nlhdlr != NULL);
+   assert(expr != NULL);
+   assert(nlhdlrexprdata != NULL);
+
+   /* in the bivariate case, we do not get globally valid estimators */
+   if( nlhdlrexprdata->numexpr != nlhdlrexprdata->denomexpr )
+      return SCIP_OKAY;
+
+   x = SCIPgetExprAuxVarNonlinear(nlhdlrexprdata->numexpr);
+   lbx = SCIPvarGetLbGlobal(x);
+   ubx = SCIPvarGetUbGlobal(x);
+   solx = SCIPgetSolVal(scip, sol, x);
+   solx = MAX(MIN(solx, ubx), lbx);
+
+   for( c = (overestimate ? 0 : 1); c < (underestimate ? 2 : 1); ++c )  /* c == 0: overestimate, c == 1: underestimate */
+   {
+      SCIP_ROWPREP* rowprep;
+      SCIP_Bool success = FALSE;
+      SCIP_Bool local = TRUE;
+      SCIP_Bool branchinguseful;
+      SCIP_Real coef;
+      SCIP_Real constant;
+
+      /* compute estimator, will be secant or gradient */
+      SCIP_CALL( estimateUnivariate(scip, lbx, ubx, lbx, ubx, solx,
+         nlhdlrexprdata->numcoef, nlhdlrexprdata->numconst, nlhdlrexprdata->denomcoef, nlhdlrexprdata->denomconst, nlhdlrexprdata->constant,
+         &coef, &constant, c == 0, &local, &branchinguseful, &success) );
+
+      /* skip if not successful, only locally valid, or just a secant (branchinguseful is TRUE) */
+      if( !success || local || branchinguseful )
+         continue;
+
+      SCIP_CALL( SCIPcreateRowprep(scip, &rowprep, c == 0 ? SCIP_SIDETYPE_LEFT : SCIP_SIDETYPE_RIGHT, FALSE) );
+      SCIP_CALL( SCIPaddRowprepTerm(scip, rowprep, x, coef) );
+      SCIP_CALL( SCIPaddRowprepTerm(scip, rowprep, SCIPgetExprAuxVarNonlinear(expr), -1.0) );
+      SCIProwprepAddConstant(rowprep, constant);
+      (void) SCIPsnprintf(SCIProwprepGetName(rowprep), SCIP_MAXSTRLEN, "quot_%s_sol%d", SCIPvarGetName(x), SCIPsolGetIndex(sol));
+
+      SCIP_CALL( SCIPcleanupRowprep2(scip, rowprep, sol, SCIPgetHugeValue(scip), &success) );
+
+      /* if cleanup succeeded and rowprep is still global, add to cutpool */
+      if( success && !SCIProwprepIsLocal(rowprep) )
+      {
+         SCIP_ROW* row;
+
+         SCIP_CALL( SCIPgetRowprepRowCons(scip, &row, rowprep, cons) );
+         SCIP_CALL( SCIPaddPoolCut(scip, row) );
+         SCIP_CALL( SCIPreleaseRow(scip, &row) );
+      }
+
+      SCIPfreeRowprep(scip, &rowprep);
+   }
+
+   return SCIP_OKAY;
+}
 
 /** nonlinear handler interval evaluation callback */
 static
@@ -1285,6 +1349,7 @@ SCIP_RETCODE SCIPincludeNlhdlrQuotient(
    SCIPnlhdlrSetCopyHdlr(nlhdlr, nlhdlrCopyhdlrQuotient);
    SCIPnlhdlrSetFreeExprData(nlhdlr, nlhdlrFreeExprDataQuotient);
    SCIPnlhdlrSetSepa(nlhdlr, NULL, NULL, nlhdlrEstimateQuotient, NULL);
+   SCIPnlhdlrSetSollinearize(nlhdlr, nlhdlrSollinearizeQuotient);
    SCIPnlhdlrSetProp(nlhdlr, nlhdlrIntevalQuotient, nlhdlrReversepropQuotient);
 
    return SCIP_OKAY;

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -62,13 +62,11 @@
  * SCIP_DEBUG_SINGLEROWLP
  */
 
-#include <assert.h>
-
 #include "scip/cons_linear.h"
 #include "scip/scipdefplugins.h"
 #include "scip/pub_matrix.h"
 #include "scip/presol_tworowbnd.h"
-#include <string.h>
+
 
 #define PRESOL_NAME                    "tworowbnd"
 #define PRESOL_DESC                    "do bound tigthening by using two rows"
@@ -592,8 +590,8 @@ SCIP_RETCODE transformAndSolve(
 
    SCIP_Real newbnd;
 
-   assert(!swaprow1 || (swaprow1 && !SCIPisInfinity(scip, SCIPmatrixGetRowRhs(matrix, row1idx))));
-   assert(!swaprow2 || (swaprow2 && !SCIPisInfinity(scip, SCIPmatrixGetRowRhs(matrix, row2idx))));
+   assert(!swaprow1 || !SCIPisInfinity(scip, SCIPmatrixGetRowRhs(matrix, row1idx)));
+   assert(!swaprow2 || !SCIPisInfinity(scip, SCIPmatrixGetRowRhs(matrix, row2idx)));
 
    row1len = SCIPmatrixGetRowNNonzs(matrix, row1idx);
    row2len = SCIPmatrixGetRowNNonzs(matrix, row2idx);
@@ -857,9 +855,7 @@ SCIP_RETCODE transformAndSolve(
             {
                if( SCIPisPositive(scip, row1valptr[i]) )
                {
-                  if( SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_BINARY
-                      || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_INTEGER
-                      || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_IMPLINT )
+                  if( SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, idx1)) )
                      newbnd = SCIPceil(scip, (activity + row1valptr[i] * ubs[idx1]) / row1valptr[i]);
                   else
                      newbnd = (activity + row1valptr[i] * ubs[idx1]) / row1valptr[i];
@@ -877,9 +873,7 @@ SCIP_RETCODE transformAndSolve(
                else
                {
                   assert(SCIPisNegative(scip, row1valptr[i]));
-                  if( SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_BINARY
-                      || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_INTEGER
-                      || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_IMPLINT )
+                  if( SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, idx1)) )
                      newbnd = SCIPfloor(scip, (activity + row1valptr[i] * lbs[idx1]) / row1valptr[i]);
                   else
                      newbnd = (activity + row1valptr[i] * lbs[idx1]) / row1valptr[i];
@@ -908,9 +902,7 @@ SCIP_RETCODE transformAndSolve(
             {
                if( SCIPisPositive(scip, row1valptr[i]) && SCIPisInfinity(scip, ubs[idx1]) )
                {
-                  if( SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_BINARY
-                      || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_INTEGER
-                      || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_IMPLINT )
+                  if( SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, idx1)) )
                      newbnd = SCIPceil(scip, activity / row1valptr[i]);
                   else
                      newbnd = activity / row1valptr[i];
@@ -928,9 +920,7 @@ SCIP_RETCODE transformAndSolve(
                else if( SCIPisInfinity(scip, -lbs[idx1]) )
                {
                   assert(SCIPisNegative(scip, row1valptr[i]));
-                  if( SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_BINARY
-                      || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_INTEGER
-                      || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_IMPLINT )
+                  if( SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, idx1)) )
                      newbnd = SCIPfloor(scip, activity / row1valptr[i]);
                   else
                      newbnd = activity / row1valptr[i];
@@ -983,9 +973,7 @@ SCIP_RETCODE transformAndSolve(
                {
                   if( SCIPisNegative(scip, row1valptr[i]) ) /* since we look at the swapped case, this represents a positive coefficient */
                   {
-                     if( SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_BINARY
-                         || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_INTEGER
-                         || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_IMPLINT )
+                     if( SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, idx1)) )
                         newbnd = SCIPceil(scip, (activity - row1valptr[i] * ubs[idx1]) / (-row1valptr[i]));
                      else
                         newbnd = (activity - row1valptr[i] * ubs[idx1]) / (-row1valptr[i]);
@@ -1004,9 +992,7 @@ SCIP_RETCODE transformAndSolve(
                   {
                      /* since we look at the swapped case, this represents a negative coefficient */
                      assert(SCIPisPositive(scip, row1valptr[i]));
-                     if( SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_BINARY
-                         || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_INTEGER
-                         || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_IMPLINT )
+                     if( SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, idx1)) )
                         newbnd = SCIPfloor(scip, (activity - row1valptr[i] * lbs[idx1]) / (-row1valptr[i]));
                      else
                         newbnd = (activity - row1valptr[i] * lbs[idx1]) / (-row1valptr[i]);
@@ -1036,9 +1022,7 @@ SCIP_RETCODE transformAndSolve(
                   /* since we look at the swapped case, this represents a positive coefficient */
                   if( SCIPisNegative(scip, row1valptr[i]) && SCIPisInfinity(scip, ubs[idx1]) )
                   {
-                     if( SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_BINARY
-                         || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_INTEGER
-                         || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_IMPLINT )
+                     if( SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, idx1)) )
                         newbnd = SCIPceil(scip, activity / (-row1valptr[i]));
                      else
                         newbnd = activity / (-row1valptr[i]);
@@ -1056,9 +1040,7 @@ SCIP_RETCODE transformAndSolve(
                   {
                      /* since we look at the swapped case, this represents a negative coefficient */
                      assert(SCIPisPositive(scip, row1valptr[i]));
-                     if( SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_BINARY
-                         || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_INTEGER
-                         || SCIPvarGetType(SCIPmatrixGetVar(matrix, idx1)) == SCIP_VARTYPE_IMPLINT )
+                     if( SCIPvarIsIntegral(SCIPmatrixGetVar(matrix, idx1)) )
                         newbnd = SCIPfloor(scip, activity / (-row1valptr[i]));
                      else
                         newbnd = activity / (-row1valptr[i]);
@@ -1292,7 +1274,8 @@ SCIP_DECL_PRESOLCOPY(presolCopyTworowbnd)
 
    assert(scip != NULL);
    assert(presol != NULL);
-   assert(strcmp(SCIPpresolGetName(presol), PRESOL_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPpresolGetName(presol), PRESOL_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of presolver if copying is enabled */
    presoldata = SCIPpresolGetData(presol);
@@ -1576,8 +1559,8 @@ SCIP_DECL_PRESOLEXEC(presolExecTworowbnd)
 
       var = SCIPmatrixGetVar(matrix, i);
 
-      assert(SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS || SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT
-         || (SCIPisEQ(scip, newlbs[i], SCIPceil(scip, newlbs[i])) && (SCIPisEQ(scip, newubs[i], SCIPfloor(scip, newubs[i])))));
+      assert(!SCIPvarIsNonimpliedIntegral(var)
+            || (SCIPisEQ(scip, newlbs[i], SCIPceil(scip, newlbs[i])) && SCIPisEQ(scip, newubs[i], SCIPfloor(scip, newubs[i]))));
 
       if( SCIPisEQ(scip, newlbs[i], newubs[i]) )
       {

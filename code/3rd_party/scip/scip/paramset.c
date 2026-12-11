@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -34,10 +34,7 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <assert.h>
-#include <string.h>
-#if defined(_WIN32) || defined(_WIN64)
-#else
+#ifndef _WIN32
 #include <strings.h> /*lint --e{766}*/
 #endif
 
@@ -347,7 +344,7 @@ SCIP_RETCODE paramSetBool(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    const char*           paramname,          /**< parameter name */
    SCIP_Bool             value,              /**< new value of the parameter */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    SCIP_PARAM* param;
@@ -383,7 +380,7 @@ SCIP_RETCODE paramSetChar(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    const char*           paramname,          /**< parameter name */
    char                  value,              /**< new value of the parameter */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    SCIP_PARAM* param;
@@ -419,7 +416,7 @@ SCIP_RETCODE paramSetInt(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    const char*           paramname,          /**< parameter name */
    int                   value,              /**< new value of the parameter */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    SCIP_PARAM* param;
@@ -455,7 +452,7 @@ SCIP_RETCODE paramSetLongint(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    const char*           paramname,          /**< parameter name */
    SCIP_Longint          value,              /**< new value of the parameter */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    SCIP_PARAM* param;
@@ -491,7 +488,7 @@ SCIP_RETCODE paramSetReal(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    const char*           paramname,          /**< parameter name */
    SCIP_Real             value,              /**< new value of the parameter */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    SCIP_PARAM* param;
@@ -640,7 +637,7 @@ SCIP_RETCODE paramCopyString(
 
    /* get value of source parameter and copy it to target parameter */
    value = SCIPparamGetString(sourceparam);
-   SCIP_CALL( SCIPparamSetString(targetparam, set, messagehdlr, value, TRUE) );
+   SCIP_CALL( SCIPparamSetString(targetparam, set, messagehdlr, value, FALSE, TRUE) );
 
    return SCIP_OKAY;
 }
@@ -1186,7 +1183,7 @@ SCIP_RETCODE paramCreateString(
    SCIP_ALLOC( BMSduplicateMemoryArray(&(*param)->data.stringparam.defaultvalue, defaultvalue, strlen(defaultvalue)+1) );
    (*param)->data.stringparam.curvalue = NULL;
 
-   SCIP_CALL( SCIPparamSetString(*param, NULL, messagehdlr, defaultvalue, TRUE) );
+   SCIP_CALL( SCIPparamSetString(*param, NULL, messagehdlr, defaultvalue, TRUE, TRUE) );
 
    return SCIP_OKAY;
 }
@@ -1247,11 +1244,11 @@ SCIP_RETCODE paramParseBool(
    assert(set != NULL);
    assert(valuestr != NULL);
 
-   if( strcasecmp(valuestr, "TRUE") == 0 )
+   if( SCIPstrcasecmp(valuestr, "TRUE") == 0 )
    {
       SCIP_CALL( SCIPparamSetBool(param, set, messagehdlr, TRUE, FALSE, TRUE) );
    }
-   else if( strcasecmp(valuestr, "FALSE") == 0 )
+   else if( SCIPstrcasecmp(valuestr, "FALSE") == 0 )
    {
       SCIP_CALL( SCIPparamSetBool(param, set, messagehdlr, FALSE, FALSE, TRUE) );
    }
@@ -1412,7 +1409,7 @@ SCIP_RETCODE paramParseString(
    /* remove the quotes */
    valuestr[len-1] = '\0';
    valuestr++;
-   SCIP_CALL( SCIPparamSetString(param, set, messagehdlr, valuestr, TRUE) );
+   SCIP_CALL( SCIPparamSetString(param, set, messagehdlr, valuestr, FALSE, TRUE) );
 
    return SCIP_OKAY;
 }
@@ -1741,7 +1738,7 @@ SCIP_RETCODE SCIPparamsetGetBool(
    }
    if( param->paramtype != SCIP_PARAMTYPE_BOOL )
    {
-      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n", 
+      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n",
          name, paramtypeGetName(param->paramtype), paramtypeGetName(SCIP_PARAMTYPE_BOOL));
       return SCIP_PARAMETERWRONGTYPE;
    }
@@ -1773,7 +1770,7 @@ SCIP_RETCODE SCIPparamsetGetInt(
    }
    if( param->paramtype != SCIP_PARAMTYPE_INT )
    {
-      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n", 
+      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n",
          name, paramtypeGetName(param->paramtype), paramtypeGetName(SCIP_PARAMTYPE_INT));
       return SCIP_PARAMETERWRONGTYPE;
    }
@@ -1805,7 +1802,7 @@ SCIP_RETCODE SCIPparamsetGetLongint(
    }
    if( param->paramtype != SCIP_PARAMTYPE_LONGINT )
    {
-      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n", 
+      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n",
          name, paramtypeGetName(param->paramtype), paramtypeGetName(SCIP_PARAMTYPE_LONGINT));
       return SCIP_PARAMETERWRONGTYPE;
    }
@@ -1837,7 +1834,7 @@ SCIP_RETCODE SCIPparamsetGetReal(
    }
    if( param->paramtype != SCIP_PARAMTYPE_REAL )
    {
-      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n", 
+      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n",
          name, paramtypeGetName(param->paramtype), paramtypeGetName(SCIP_PARAMTYPE_REAL));
       return SCIP_PARAMETERWRONGTYPE;
    }
@@ -1869,7 +1866,7 @@ SCIP_RETCODE SCIPparamsetGetChar(
    }
    if( param->paramtype != SCIP_PARAMTYPE_CHAR )
    {
-      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n", 
+      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n",
          name, paramtypeGetName(param->paramtype), paramtypeGetName(SCIP_PARAMTYPE_CHAR));
       return SCIP_PARAMETERWRONGTYPE;
    }
@@ -1901,7 +1898,7 @@ SCIP_RETCODE SCIPparamsetGetString(
    }
    if( param->paramtype != SCIP_PARAMTYPE_STRING )
    {
-      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n", 
+      SCIPerrorMessage("wrong parameter type - parameter <%s> has type <%s> instead of <%s>\n",
          name, paramtypeGetName(param->paramtype), paramtypeGetName(SCIP_PARAMTYPE_STRING));
       return SCIP_PARAMETERWRONGTYPE;
    }
@@ -2135,7 +2132,66 @@ SCIP_RETCODE SCIPparamsetSetString(
    }
 
    /* set the parameter's current value */
-   SCIP_CALL( SCIPparamSetString(param, set, messagehdlr, value, TRUE) );
+   SCIP_CALL( SCIPparamSetString(param, set, messagehdlr, value, FALSE, TRUE) );
+
+   return SCIP_OKAY;
+}
+
+/** changes the value of an existing parameter */
+SCIP_RETCODE SCIPparamsetSet(
+   SCIP_PARAMSET*        paramset,           /**< parameter set */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
+   const char*           name,               /**< name of the parameter */
+   const char*           value,              /**< new value of the parameter as string */
+   SCIP_Bool             fix                 /**< whether to fix parameter */
+   )
+{
+   SCIP_PARAM* param;
+
+   assert(paramset != NULL);
+   assert(paramset->hashtable != NULL);
+   assert(name != NULL);
+   assert(value != NULL);
+
+   /* retrieve parameter from hash table */
+   param = (SCIP_PARAM*)SCIPhashtableRetrieve(paramset->hashtable, (void*)name);
+   if( param == NULL )
+   {
+      SCIPmessagePrintWarning(messagehdlr, "unknown parameter <%s>\n", name);
+      return SCIP_OKAY;
+   }
+
+   SCIPparamSetFixed(param, FALSE);
+
+   /* set parameter's value */
+   switch( param->paramtype )
+   {
+   case SCIP_PARAMTYPE_BOOL:
+      SCIP_CALL( paramParseBool(param, set, messagehdlr, (char*)value) );
+      break;
+   case SCIP_PARAMTYPE_INT:
+      SCIP_CALL( paramParseInt(param, set, messagehdlr, (char*)value) );
+      break;
+   case SCIP_PARAMTYPE_LONGINT:
+      SCIP_CALL( paramParseLongint(param, set, messagehdlr, (char*)value) );
+      break;
+   case SCIP_PARAMTYPE_REAL:
+      SCIP_CALL( paramParseReal(param, set, messagehdlr, (char*)value) );
+      break;
+   case SCIP_PARAMTYPE_CHAR:
+      SCIP_CALL( paramParseChar(param, set, messagehdlr, (char*)value) );
+      break;
+   case SCIP_PARAMTYPE_STRING:
+      SCIP_CALL( paramParseString(param, set, messagehdlr, (char*)value) );
+      break;
+   default:
+      SCIPerrorMessage("unknown parameter type\n");
+      return SCIP_INVALIDDATA;
+   }
+
+   if( fix )
+      SCIPparamSetFixed(param, TRUE);
 
    return SCIP_OKAY;
 }
@@ -2347,7 +2403,10 @@ SCIP_RETCODE emphasisParse(
    while ( *line == ' ' || *line == '\t' || *line == '\r' )
       line++;
    if ( *line == '\0' || *line == '\n' || *line == '#' )
-      return SCIP_OKAY;
+   {
+      SCIPerrorMessage("specification of emphasis type is missing.\n");
+      return SCIP_READERROR;
+   }
    paramname = line;
 
    /* find the end of the parameter name */
@@ -2359,47 +2418,47 @@ SCIP_RETCODE emphasisParse(
    /* check for global emphasis settings */
    if ( strcmp(paramname, "default") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_DEFAULT, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_DEFAULT, TRUE) );
       globalemphasis = TRUE;
    }
    else if ( strcmp(paramname, "counter") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_COUNTER, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_COUNTER, TRUE) );
       globalemphasis = TRUE;
    }
    else if ( strcmp(paramname, "cpsolver") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_CPSOLVER, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_CPSOLVER, TRUE) );
       globalemphasis = TRUE;
    }
    else if ( strcmp(paramname, "easycip") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_EASYCIP, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_EASYCIP, TRUE) );
       globalemphasis = TRUE;
    }
    else if ( strcmp(paramname, "feasibility") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_FEASIBILITY, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_FEASIBILITY, TRUE) );
       globalemphasis = TRUE;
    }
    else if ( strcmp(paramname, "hardlp") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_HARDLP, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_HARDLP, TRUE) );
       globalemphasis = TRUE;
    }
    else if ( strcmp(paramname, "optimality") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_OPTIMALITY, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_OPTIMALITY, TRUE) );
       globalemphasis = TRUE;
    }
    else if ( strcmp(paramname, "numerics") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_NUMERICS, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_NUMERICS, TRUE) );
       globalemphasis = TRUE;
    }
    else if ( strcmp(paramname, "benchmark") == 0 )
    {
-      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_BENCHMARK, FALSE) );
+      SCIP_CALL( SCIPparamsetSetEmphasis(paramset, set, messagehdlr, SCIP_PARAMEMPHASIS_BENCHMARK, TRUE) );
       globalemphasis = TRUE;
    }
 
@@ -2422,7 +2481,7 @@ SCIP_RETCODE emphasisParse(
       ++line;
    if ( *line == '\0' || *line == '\n' || *line == '#' )
    {
-      SCIPerrorMessage("emphasis parameter value is missing\n");
+      SCIPerrorMessage("emphasis parameter value is missing.\n");
       return SCIP_READERROR;
    }
    paramvaluestr = line;
@@ -2458,23 +2517,29 @@ SCIP_RETCODE emphasisParse(
       paramsetting = SCIP_PARAMSETTING_OFF;
    else
    {
-      SCIPerrorMessage("unkown parameter setting: %s.\n", paramvaluestr);
+      SCIPerrorMessage("unkown emphasis parameter setting: %s (available: default, aggressive, fast, off).\n", paramvaluestr);
       return SCIP_READERROR;
    }
 
    /* check which kind of emphasis we want to set */
    if ( strcmp(paramname, "heuristics") == 0 )
    {
-      SCIP_CALL( SCIPsetSetHeuristics(set, messagehdlr, paramsetting, FALSE) );
+      SCIP_CALL( SCIPsetSetHeuristics(set, messagehdlr, paramsetting, TRUE) );
    }
    else if ( strcmp(paramname, "presolving") == 0 )
    {
-      SCIP_CALL( SCIPsetSetPresolving(set, messagehdlr, paramsetting, FALSE) );
+      SCIP_CALL( SCIPsetSetPresolving(set, messagehdlr, paramsetting, TRUE) );
    }
    else if ( strcmp(paramname, "separating") == 0 )
    {
-      SCIP_CALL( SCIPsetSetSeparating(set, messagehdlr, paramsetting, FALSE) );
+      SCIP_CALL( SCIPsetSetSeparating(set, messagehdlr, paramsetting, TRUE) );
    }
+   else
+   {
+      SCIPerrorMessage("unkown emphasis type: %s (available: heuristics, presolving, separating).\n", paramname);
+      return SCIP_READERROR;
+   }
+
 
    return SCIP_OKAY;
 }
@@ -2489,7 +2554,6 @@ SCIP_RETCODE paramsetParse(
    SCIP_Bool*            foundnormalparam    /**< pointer to store whether a normal parameter (not emphasis setting) has been found */
    )
 {
-   SCIP_PARAM* param;
    char* paramname;
    char* paramvaluestr;
    char* paramend;
@@ -2591,44 +2655,7 @@ SCIP_RETCODE paramsetParse(
       }
    }
 
-   /* retrieve parameter from hash table */
-   param = (SCIP_PARAM*)SCIPhashtableRetrieve(paramset->hashtable, (void*)paramname);
-   if( param == NULL )
-   {
-      SCIPmessagePrintWarning(messagehdlr, "unknown parameter <%s>\n", paramname);
-      return SCIP_OKAY;
-   }
-
-   SCIPparamSetFixed(param, FALSE);
-
-   /* set parameter's value */
-   switch( param->paramtype )
-   {
-   case SCIP_PARAMTYPE_BOOL:
-      SCIP_CALL( paramParseBool(param, set, messagehdlr, paramvaluestr) );
-      break;
-   case SCIP_PARAMTYPE_INT:
-      SCIP_CALL( paramParseInt(param, set, messagehdlr, paramvaluestr) );
-      break;
-   case SCIP_PARAMTYPE_LONGINT:
-      SCIP_CALL( paramParseLongint(param, set, messagehdlr, paramvaluestr) );
-      break;
-   case SCIP_PARAMTYPE_REAL:
-      SCIP_CALL( paramParseReal(param, set, messagehdlr, paramvaluestr) );
-      break;
-   case SCIP_PARAMTYPE_CHAR:
-      SCIP_CALL( paramParseChar(param, set, messagehdlr, paramvaluestr) );
-      break;
-   case SCIP_PARAMTYPE_STRING:
-      SCIP_CALL( paramParseString(param, set, messagehdlr, paramvaluestr) );
-      break;
-   default:
-      SCIPerrorMessage("unknown parameter type\n");
-      return SCIP_INVALIDDATA;
-   }
-
-   if( fix )
-      SCIPparamSetFixed(param, TRUE);
+   SCIP_CALL( SCIPparamsetSet(paramset, set, messagehdlr, paramname, paramvaluestr, fix) );
 
    *foundnormalparam = TRUE;
 
@@ -2725,13 +2752,8 @@ SCIP_RETCODE SCIPparamsetWrite(
    if( comments )
    {
       /* display the SCIP version as comment in the first line */
-#if( SCIP_SUBVERSION == 0 )
-         SCIPmessageFPrintInfo(messagehdlr, file, "# SCIP version %d.%d.%d\n", 
-            SCIP_VERSION/100, (SCIP_VERSION/10) % 10, SCIP_VERSION % 10); /*lint !e778*/
-#else
-         SCIPmessageFPrintInfo(messagehdlr, file, "# SCIP version %d.%d.%d.%d\n", 
-            SCIP_VERSION/100, (SCIP_VERSION/10) % 10, SCIP_VERSION % 10, SCIP_SUBVERSION); /*lint !e778*/
-#endif
+      SCIPmessageFPrintInfo(messagehdlr, file, "# SCIP version %d.%d.%d\n",
+         SCIP_VERSION_MAJOR, SCIP_VERSION_MINOR, SCIP_VERSION_PATCH);
 
       SCIPmessageFPrintInfo(messagehdlr, file, "\n");
    }
@@ -2815,7 +2837,7 @@ SCIP_RETCODE paramsetSetHeuristicsDefault(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {  /*lint --e{715}*/
    SCIP_HEUR** heurs;
@@ -2863,7 +2885,7 @@ SCIP_RETCODE paramsetSetHeuristicsAggressive(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    SCIP_HEUR** heurs;
@@ -2997,7 +3019,7 @@ SCIP_RETCODE paramsetSetHeuristicsFast(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    int i;
@@ -3052,7 +3074,7 @@ SCIP_RETCODE paramsetSetHeuristicsOff(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    SCIP_HEUR** heurs;
@@ -3090,7 +3112,7 @@ SCIP_RETCODE paramsetSetPresolvingDefault(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {  /*lint --e{715}*/
    SCIP_PROP** props;
@@ -3175,7 +3197,7 @@ SCIP_RETCODE paramsetSetPresolvingAggressive(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    SCIP_PARAM* param;
@@ -3251,7 +3273,7 @@ SCIP_RETCODE paramsetSetPresolvingFast(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    SCIP_CONSHDLR** conshdlrs;
@@ -3366,7 +3388,7 @@ SCIP_RETCODE paramsetSetPresolvingOff(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    SCIP_PRESOL** presols;
@@ -3444,7 +3466,7 @@ SCIP_RETCODE paramsetSetSeparatingDefault(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {  /*lint --e{715}*/
    SCIP_SEPA** sepas;
@@ -3524,7 +3546,7 @@ SCIP_RETCODE paramsetSetSeparatingAggressive(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    SCIP_CONSHDLR** conshdlrs;
@@ -3563,7 +3585,7 @@ SCIP_RETCODE paramsetSetSeparatingAggressive(
          assert(SCIPparamGetType(param) == SCIP_PARAMTYPE_INT);
          deffreq = SCIPparamGetIntDefault(param);
 
-         /* for enabled separators, change frequency to at least every 20th depths and 
+         /* for enabled separators, change frequency to at least every 20th depths and
           * enable disabled separators
           */
          if( deffreq == -1 )
@@ -3628,8 +3650,8 @@ SCIP_RETCODE paramsetSetSeparatingAggressive(
          assert(SCIPparamGetType(param) == SCIP_PARAMTYPE_INT);
          deffreq = SCIPparamGetIntDefault(param);
 
-         /* for constraint handlers with enabled separation, change frequency to at least every 10th depths and 
-          * enable disabled separation routines 
+         /* for constraint handlers with enabled separation, change frequency to at least every 10th depths and
+          * enable disabled separation routines
           */
          if( deffreq == -1 )
             newfreq = 0;
@@ -3698,7 +3720,7 @@ SCIP_RETCODE paramsetSetSeparatingFast(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    /* reset previous changes on separating parameters */
@@ -3755,7 +3777,7 @@ SCIP_RETCODE paramsetSetSeparatingOff(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    SCIP_SEPA** sepas;
@@ -3819,7 +3841,7 @@ SCIP_RETCODE SCIPparamsetSetEmphasis(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    SCIP_PARAMEMPHASIS    paramemphasis,      /**< parameter emphasis */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    switch( paramemphasis )
@@ -3831,7 +3853,7 @@ SCIP_RETCODE SCIPparamsetSetEmphasis(
 
    case SCIP_PARAMEMPHASIS_COUNTER:
       /* TODO: should constraints/linear/detectlowerbound and detectcutoffbound be set to FALSE? */
-      /* avoid logicor upgrade since the logicor constraint handler does not perform full propagation */ 
+      /* avoid logicor upgrade since the logicor constraint handler does not perform full propagation */
       SCIP_CALL( paramSetBool(paramset, set, messagehdlr, "constraints/linear/upgrade/logicor", FALSE, quiet) );
 
       /* set priority for inference branching to highest possible value */
@@ -3863,8 +3885,11 @@ SCIP_RETCODE SCIPparamsetSetEmphasis(
       /* prefer binary variables for branching */
       SCIP_CALL( paramSetBool(paramset, set, messagehdlr, "branching/preferbinary", TRUE, quiet) );
 
-      /* turn on aggressive constraint aging */ 
+      /* turn on aggressive constraint aging */
       SCIP_CALL( paramSetInt(paramset, set, messagehdlr, "constraints/agelimit", 1, quiet) );
+
+      /* turn off symmetry handling */
+      SCIP_CALL( paramSetInt(paramset, set, messagehdlr, "misc/usesymmetry", 0, quiet) );
 
       /* turn off components presolver since we are currently not able to handle that in case of counting */
 #ifndef NDEBUG
@@ -4086,7 +4111,7 @@ SCIP_RETCODE SCIPparamsetSetToSubscipsOff(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    SCIP_HEUR** heurs;
@@ -4181,8 +4206,8 @@ SCIP_RETCODE SCIPparamsetSetToSubscipsOff(
    return SCIP_OKAY;
 }
 
-/** sets heuristic parameters values to 
- *  - SCIP_PARAMSETTING_DEFAULT which are the default values of all heuristic parameters 
+/** sets heuristic parameters values to
+ *  - SCIP_PARAMSETTING_DEFAULT which are the default values of all heuristic parameters
  *  - SCIP_PARAMSETTING_FAST such that the time spent on heuristics is decreased
  *  - SCIP_PARAMSETTING_AGGRESSIVE such that the heuristics are called more aggressively
  *  - SCIP_PARAMSETTING_OFF which turn off all heuristics
@@ -4192,7 +4217,7 @@ SCIP_RETCODE SCIPparamsetSetHeuristics(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    SCIP_PARAMSETTING     paramsetting,       /**< parameter settings */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    switch( paramsetting )
@@ -4217,8 +4242,8 @@ SCIP_RETCODE SCIPparamsetSetHeuristics(
    return SCIP_OKAY;
 }
 
-/** sets presolving parameters to 
- *  - SCIP_PARAMSETTING_DEFAULT which are the default values of all presolving parameters 
+/** sets presolving parameters to
+ *  - SCIP_PARAMSETTING_DEFAULT which are the default values of all presolving parameters
  *  - SCIP_PARAMSETTING_FAST such that the time spent on presolving is decreased
  *  - SCIP_PARAMSETTING_AGGRESSIVE such that the presolving is more aggressive
  *  - SCIP_PARAMSETTING_OFF which turn off all presolving
@@ -4228,7 +4253,7 @@ SCIP_RETCODE SCIPparamsetSetPresolving(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    SCIP_PARAMSETTING     paramsetting,       /**< parameter settings */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    switch( paramsetting )
@@ -4253,8 +4278,8 @@ SCIP_RETCODE SCIPparamsetSetPresolving(
    return SCIP_OKAY;
 }
 
-/** sets separating parameters to 
- *  - SCIP_PARAMSETTING_DEFAULT which are the default values of all separating parameters 
+/** sets separating parameters to
+ *  - SCIP_PARAMSETTING_DEFAULT which are the default values of all separating parameters
  *  - SCIP_PARAMSETTING_FAST such that the time spent on separating is decreased
  *  - SCIP_PARAMSETTING_AGGRESSIVE such that separating is more aggressive
  *  - SCIP_PARAMSETTING_OFF which turn off all separating
@@ -4264,7 +4289,7 @@ SCIP_RETCODE SCIPparamsetSetSeparating(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    SCIP_PARAMSETTING     paramsetting,       /**< parameter settings */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameters be set quietly (no output)? */
    )
 {
    switch( paramsetting )
@@ -4374,11 +4399,11 @@ SCIP_RETCODE SCIPparamsetCopyParams(
          break;
 
       case SCIP_PARAMTYPE_STRING:
-         /* the visualization parameters are explicitly not copied to avoid that the visualization file of the original SCIP is overwritten;
-          * to avoid a hard coded comparison, each parameter could get a Bool flag which tells if the value
-          * of that parameter can be copied
+         /* the visualization and certificate parameters are explicitly not copied to avoid that these files of the
+          * original SCIP are overwritten; to avoid a hard coded comparison, each parameter could get a Bool flag which
+          * tells if the value of that parameter can be copied
           */
-         if( strncmp(sourceparam->name, "visual/", 7) != 0 )
+         if( strncmp(sourceparam->name, "visual/", 7) != 0 && strncmp(sourceparam->name, "certificate/", 12) != 0 )
          {
             SCIP_CALL( paramCopyString(sourceparam, targetparam, set, messagehdlr) );
          }
@@ -4403,6 +4428,99 @@ SCIP_RETCODE SCIPparamsetCopyParams(
       SCIP_CALL( SCIPparamsetSetBool(targetparamset, set, messagehdlr, "reoptimization/enable", FALSE) );
       SCIP_CALL( SCIPsetSetReoptimizationParams(set, messagehdlr) );
    }
+
+   return SCIP_OKAY;
+}
+
+/** default comparer for integers */
+static
+SCIP_DECL_SORTPTRCOMP(SCIPsortCompPtr)
+{
+   if( elem1 < elem2 )
+      return -1;
+
+   if( elem2 < elem1 )
+      return 1;
+
+   return 0;
+}
+
+/** checks whether the value pointers attached to each parameter are unique
+ *
+ *  When creating a parameter a value pointer can be attached. This function checks whether these pointers are
+ *  unique. Duplicate pointers indicate an error.
+ */
+SCIP_RETCODE SCIPparamsetCheckValuePtrUnique(
+   SCIP_PARAMSET*        paramset,           /**< parameter set */
+   SCIP_SET*             set                 /**< global SCIP settings */
+   )
+{
+   void** valueptr;
+   int* paramidx;
+   int nparam = 0;
+   int i;
+
+   SCIP_CALL( SCIPsetAllocBufferArray(set, &valueptr, paramset->nparams) );
+   SCIP_CALL( SCIPsetAllocBufferArray(set, &paramidx, paramset->nparams) );
+
+   for( i = 0; i < paramset->nparams; ++i)
+   {
+      SCIP_PARAM* param;
+
+      paramidx[nparam] = i;
+      param = paramset->params[i];
+      switch( param->paramtype )
+      {
+      case SCIP_PARAMTYPE_BOOL:
+         if( param->data.boolparam.valueptr != NULL )
+            valueptr[nparam++] = (void*) param->data.boolparam.valueptr;
+         break;
+      case SCIP_PARAMTYPE_INT:
+         if( param->data.intparam.valueptr != NULL )
+            valueptr[nparam++] = (void*) param->data.intparam.valueptr;
+         break;
+      case SCIP_PARAMTYPE_LONGINT:
+         if( param->data.longintparam.valueptr != NULL )
+            valueptr[nparam++] = (void*) param->data.longintparam.valueptr;
+         break;
+      case SCIP_PARAMTYPE_REAL:
+         if( param->data.realparam.valueptr != NULL )
+            valueptr[nparam++] = (void*) param->data.realparam.valueptr;
+         break;
+      case SCIP_PARAMTYPE_CHAR:
+         if( param->data.charparam.valueptr != NULL )
+            valueptr[nparam++] = (void*) param->data.charparam.valueptr;
+         break;
+      case SCIP_PARAMTYPE_STRING:
+         if( param->data.stringparam.valueptr != NULL )
+            valueptr[nparam++] = (void*) param->data.stringparam.valueptr;
+         break;
+      default:
+         SCIPerrorMessage("Wrong parameter type %d\n", param->paramtype);
+         SCIPABORT();
+      }
+   }
+   SCIPsortPtrInt(valueptr, paramidx, SCIPsortCompPtr, nparam);
+
+   /* check whether some consecutive pointers are the same */
+   for( i = 0; i < nparam - 1; ++i)
+   {
+      SCIP_PARAM* param1;
+      SCIP_PARAM* param2;
+
+      assert( 0 <= paramidx[i] && paramidx[i] < paramset->nparams );
+      assert( 0 <= paramidx[i+1] && paramidx[i+1] < paramset->nparams );
+      param1 = paramset->params[paramidx[i]];
+      param2 = paramset->params[paramidx[i+1]];
+      if( valueptr[i] == valueptr[i+1] )
+      {
+         SCIPerrorMessage("Value pointer for parameter <%s> is the same as for parameter <%s>.\n", param1->name, param2->name);
+         SCIPABORT();
+      }
+   }
+
+   SCIPsetFreeBufferArray(set, &paramidx);
+   SCIPsetFreeBufferArray(set, &valueptr);
 
    return SCIP_OKAY;
 }
@@ -4512,7 +4630,7 @@ SCIP_RETCODE SCIPparamSetBool(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    SCIP_Bool             value,              /**< new value of the parameter */
    SCIP_Bool             initialize,         /**< is this the initialization of the parameter? */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    assert(param != NULL);
@@ -4524,20 +4642,22 @@ SCIP_RETCODE SCIPparamSetBool(
    if( initialize || (param->data.boolparam.valueptr != NULL && *param->data.boolparam.valueptr != value)
       || (param->data.boolparam.valueptr == NULL && param->data.boolparam.curvalue != value) )
    {
-      SCIP_Bool oldvalue;
+      SCIP_Bool oldvalue = FALSE;
 
       /* check if the parameter is not fixed */
       SCIP_CALL_QUIET( paramTestFixed(param, messagehdlr) );
 
+      if( !initialize )
+         oldvalue = SCIPparamGetBool(param);
+
       /* set the parameter's current value */
-      oldvalue = SCIPparamGetBool(param);
       if( param->data.boolparam.valueptr != NULL )
          *param->data.boolparam.valueptr = value;
       else
          param->data.boolparam.curvalue = value;
 
-      /* call the parameter's change information method */
-      if( param->paramchgd != NULL && set != NULL )
+      /* call the parameter's change information method, unless initializing */
+      if( !initialize && param->paramchgd != NULL && set != NULL )
       {
          SCIP_RETCODE retcode;
 
@@ -4572,7 +4692,7 @@ SCIP_RETCODE SCIPparamSetInt(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    int                   value,              /**< new value of the parameter */
    SCIP_Bool             initialize,         /**< is this the initialization of the parameter? */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    assert(param != NULL);
@@ -4584,20 +4704,22 @@ SCIP_RETCODE SCIPparamSetInt(
    if( initialize || (param->data.intparam.valueptr != NULL && *param->data.intparam.valueptr != value)
       || (param->data.intparam.valueptr == NULL && param->data.intparam.curvalue != value) )
    {
-      int oldvalue;
+      int oldvalue = 0;
 
       /* check if the parameter is not fixed */
       SCIP_CALL_QUIET( paramTestFixed(param, messagehdlr) );
 
+      if( !initialize )
+         oldvalue = SCIPparamGetInt(param);
+
       /* set the parameter's current value */
-      oldvalue = SCIPparamGetInt(param);
       if( param->data.intparam.valueptr != NULL )
          *param->data.intparam.valueptr = value;
       else
          param->data.intparam.curvalue = value;
 
-      /* call the parameter's change information method */
-      if( param->paramchgd != NULL && set != NULL )
+      /* call the parameter's change information method, unless initialization */
+      if( !initialize && param->paramchgd != NULL && set != NULL )
       {
          SCIP_RETCODE retcode;
 
@@ -4632,7 +4754,7 @@ SCIP_RETCODE SCIPparamSetLongint(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    SCIP_Longint          value,              /**< new value of the parameter */
    SCIP_Bool             initialize,         /**< is this the initialization of the parameter? */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    assert(param != NULL);
@@ -4644,20 +4766,22 @@ SCIP_RETCODE SCIPparamSetLongint(
    if( initialize ||  (param->data.longintparam.valueptr != NULL && *param->data.longintparam.valueptr != value)
       || (param->data.longintparam.valueptr == NULL && param->data.longintparam.curvalue != value) )
    {
-      SCIP_Longint oldvalue;
+      SCIP_Longint oldvalue = 0L;
 
       /* check if the parameter is not fixed */
       SCIP_CALL_QUIET( paramTestFixed(param, messagehdlr) );
 
+      if( !initialize )
+         oldvalue = SCIPparamGetLongint(param);
+
       /* set the parameter's current value */
-      oldvalue = SCIPparamGetLongint(param);
       if( param->data.longintparam.valueptr != NULL )
          *param->data.longintparam.valueptr = value;
       else
          param->data.longintparam.curvalue = value;
 
-      /* call the parameter's change information method */
-      if( param->paramchgd != NULL && set != NULL )
+      /* call the parameter's change information method, unless initialization */
+      if( !initialize && param->paramchgd != NULL && set != NULL )
       {
          SCIP_RETCODE retcode;
 
@@ -4692,7 +4816,7 @@ SCIP_RETCODE SCIPparamSetReal(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    SCIP_Real             value,              /**< new value of the parameter */
    SCIP_Bool             initialize,         /**< is this the initialization of the parameter? */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    assert(param != NULL);
@@ -4706,20 +4830,22 @@ SCIP_RETCODE SCIPparamSetReal(
    if( initialize || (param->data.realparam.valueptr != NULL && *param->data.realparam.valueptr != value) /*lint !e777*/
       || (param->data.realparam.valueptr == NULL && param->data.realparam.curvalue != value) ) /*lint !e777*/
    {
-      SCIP_Real oldvalue;
+      SCIP_Real oldvalue = 0.0;
 
       /* check if the parameter is not fixed */
       SCIP_CALL_QUIET( paramTestFixed(param, messagehdlr) );
 
+      if( !initialize )
+         oldvalue = SCIPparamGetReal(param);
+
       /* set the parameter's current value */
-      oldvalue = SCIPparamGetReal(param);
       if( param->data.realparam.valueptr != NULL )
          *param->data.realparam.valueptr = value;
       else
          param->data.realparam.curvalue = value;
 
-      /* call the parameter's change information method */
-      if( param->paramchgd != NULL && set != NULL )
+      /* call the parameter's change information method, unless initializing */
+      if( !initialize && param->paramchgd != NULL && set != NULL )
       {
          SCIP_RETCODE retcode;
 
@@ -4754,7 +4880,7 @@ SCIP_RETCODE SCIPparamSetChar(
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    char                  value,              /**< new value of the parameter */
    SCIP_Bool             initialize,         /**< is this the initialization of the parameter? */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    assert(param != NULL);
@@ -4766,19 +4892,21 @@ SCIP_RETCODE SCIPparamSetChar(
    if( initialize || (param->data.charparam.valueptr != NULL && *param->data.charparam.valueptr != value)
       || (param->data.charparam.valueptr == NULL && param->data.charparam.curvalue != value) )
    {
-      char oldvalue;
+      char oldvalue = '\0';
 
       SCIP_CALL_QUIET( paramTestFixed(param, messagehdlr) );
 
+      if( !initialize )
+         oldvalue = SCIPparamGetChar(param);
+
       /* set the parameter's current value */
-      oldvalue = SCIPparamGetChar(param);
       if( param->data.charparam.valueptr != NULL )
          *param->data.charparam.valueptr = value;
       else
          param->data.charparam.curvalue = value;
 
-      /* call the parameter's change information method */
-      if( param->paramchgd != NULL && set != NULL )
+      /* call the parameter's change information method, unless initializing */
+      if( !initialize && param->paramchgd != NULL && set != NULL )
       {
          SCIP_RETCODE retcode;
 
@@ -4812,7 +4940,8 @@ SCIP_RETCODE SCIPparamSetString(
    SCIP_SET*             set,                /**< global SCIP settings, or NULL if param change method should not be called */
    SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
    const char*           value,              /**< new value of the parameter */
-   SCIP_Bool             quiet               /**< should the parameter be set quiet (no output) */
+   SCIP_Bool             initialize,         /**< is this the initialization of the parameter? */
+   SCIP_Bool             quiet               /**< should the parameter be set quietly (no output)? */
    )
 {
    char* oldvalue = NULL;
@@ -4826,17 +4955,19 @@ SCIP_RETCODE SCIPparamSetString(
    /* set the parameter's current value */
    if( param->data.stringparam.valueptr != NULL )
    {
-      oldvalue = *param->data.stringparam.valueptr;
+      if( !initialize )
+         oldvalue = *param->data.stringparam.valueptr;
       SCIP_ALLOC( BMSduplicateMemoryArray(param->data.stringparam.valueptr, value, strlen(value)+1) );
    }
    else
    {
-      oldvalue = param->data.stringparam.curvalue;
+      if( !initialize )
+         oldvalue = param->data.stringparam.curvalue;
       SCIP_ALLOC( BMSduplicateMemoryArray(&param->data.stringparam.curvalue, value, strlen(value)+1) );
    }
 
-   /* call the parameter's change information method */
-   if( param->paramchgd != NULL && set != NULL )
+   /* call the parameter's change information method, unless initializing */
+   if( !initialize && param->paramchgd != NULL && set != NULL )
    {
       SCIP_RETCODE retcode;
 
@@ -4993,7 +5124,7 @@ SCIP_RETCODE SCIPparamSetToDefault(
       break;
 
    case SCIP_PARAMTYPE_STRING:
-      SCIP_CALL( SCIPparamSetString(param, set, messagehdlr, SCIPparamGetStringDefault(param), TRUE) );
+      SCIP_CALL( SCIPparamSetString(param, set, messagehdlr, SCIPparamGetStringDefault(param), FALSE, TRUE) );
       break;
 
    default:

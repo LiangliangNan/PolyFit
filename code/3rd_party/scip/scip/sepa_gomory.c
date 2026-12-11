@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -60,15 +60,19 @@
 #include "blockmemshell/memory.h"
 #include "scip/cuts.h"
 #include "scip/pub_lp.h"
+#include "scip/pub_lpexact.h"
 #include "scip/pub_message.h"
 #include "scip/pub_misc.h"
 #include "scip/pub_misc_sort.h"
 #include "scip/pub_sepa.h"
 #include "scip/pub_var.h"
 #include "scip/scip_branch.h"
+#include "scip/scip_certificate.h"
 #include "scip/scip_cut.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_lp.h"
+#include "scip/scip_lpexact.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_message.h"
 #include "scip/scip_numerics.h"
@@ -78,8 +82,9 @@
 #include "scip/scip_sepa.h"
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
+#include "scip/scip_var.h"
 #include "scip/sepa_gomory.h"
-#include <string.h>
+
 
 #define SEPA_NAME              "gomory"
 #define SEPA_DESC              "separator for Gomory mixed-integer and strong CG cuts from LP tableau rows"
@@ -108,7 +113,8 @@
 
 #define BOUNDSWITCH              0.9999 /**< threshold for bound switching - see SCIPcalcMIR() */
 #define POSTPROCESS                TRUE /**< apply postprocessing after MIR calculation - see SCIPcalcMIR() */
-#define USEVBDS                    TRUE /**< use variable bounds - see SCIPcalcMIR() */
+#define VARTYPEUSEVBDS                2 /**< We allow variable bound substitution for variables with continuous vartype only.
+                                         *   See SCIPcalcMIR() for more information. */
 #define FIXINTEGRALRHS            FALSE /**< try to generate an integral rhs - see SCIPcalcMIR() */
 #define MAKECONTINTEGRAL          FALSE /**< convert continuous variable to integral variables in SCIPmakeRowIntegral() */
 
@@ -206,11 +212,13 @@ SCIP_RETCODE addCut(
    int*                  naddedcuts          /**< pointer to store number of added cuts */
    )
 {
+   int j;
+
    assert(scip != NULL);
    assert(cutoff != NULL);
    assert(naddedcuts != NULL);
 
-   if( cutnnz == 0 && SCIPisFeasNegative(scip, cutrhs) ) /*lint !e644*/
+   if( cutnnz == 0 && SCIPisFeasNegative(scip, cutrhs) && !SCIPisExact(scip) ) /*lint !e644*/
    {
       SCIPdebugMsg(scip, " -> gomory cut detected infeasibility with cut 0 <= %g.\n", cutrhs);
       *cutoff = TRUE;
@@ -246,6 +254,40 @@ SCIP_RETCODE addCut(
             (void) SCIPsnprintf(cutname, SCIP_MAXSTRLEN, "gom%" SCIP_LONGINT_FORMAT "_s%d", SCIPgetNLPs(scip), -c-1);
       }
 
+      if( SCIPisExact(scip) )
+      {
+         SCIP_ROUNDMODE roundmode;
+
+         roundmode = SCIPintervalGetRoundingMode();
+         SCIPintervalSetRoundingModeUpwards();
+         /* postprocess cut for exact solving, i.e. change almost integer values to integer by weakening side */
+         for( j = 0; j < cutnnz; j++ )
+         {
+            if( SCIPisIntegral(scip, cutcoefs[j]) )
+            {
+               SCIP_Real roundedval = SCIPround(scip, cutcoefs[j]);
+               SCIP_Real delta = roundedval - cutcoefs[j];
+               SCIP_VAR* var = vars[cutinds[j]];
+               SCIP_Real sideval;
+
+               if( delta == 0 )
+                  continue;
+
+               if( cutislocal )
+                  sideval = delta > 0 ? SCIPvarGetUbLocal(var) : SCIPvarGetLbLocal(var);
+               else
+                  sideval = delta > 0 ? SCIPvarGetUbGlobal(var) : SCIPvarGetLbGlobal(var);
+
+               if( SCIPisInfinity(scip, REALABS(sideval)) )
+                  continue;
+
+               cutcoefs[j]= roundedval;
+               cutrhs += delta * sideval;
+            }
+         }
+         SCIPintervalSetRoundingMode(roundmode);
+      }
+
       /* create empty cut */
       SCIP_CALL( SCIPcreateEmptyRowSepa(scip, &cut, cutsepa, cutname, -SCIPinfinity(scip), cutrhs,
             cutislocal, FALSE, sepadata->dynamiccuts) );
@@ -265,7 +307,7 @@ SCIP_RETCODE addCut(
       /* flush all changes before adding the cut */
       SCIP_CALL( SCIPflushRowExtensions(scip, cut) );
 
-      if( SCIProwGetNNonz(cut) == 0 )
+      if( SCIProwGetNNonz(cut) == 0 && !SCIPisExact(scip) )
       {
          assert( SCIPisFeasNegative(scip, cutrhs) );
          SCIPdebugMsg(scip, " -> gomory cut detected infeasibility with cut 0 <= %g.\n", cutrhs);
@@ -278,6 +320,11 @@ SCIP_RETCODE addCut(
           * and the method SCIPgetLPBInvRow() fails; SCIP internally will apply this bound change automatically. */
          SCIP_CALL( SCIPaddRow(scip, cut, TRUE, cutoff) );
          ++(*naddedcuts);
+         if( SCIPisCertified(scip) )
+         {
+            SCIP_CALL( SCIPstoreCertificateActiveAggrInfo(scip, cut) );
+            SCIP_CALL( SCIPstoreCertificateActiveMirInfo(scip, cut) );
+         }
       }
       else
       {
@@ -297,6 +344,8 @@ SCIP_RETCODE addCut(
                SCIProwGetNorm(cut), SCIPgetCutEfficacy(scip, NULL, cut),
                SCIPgetRowMinCoef(scip, cut), SCIPgetRowMaxCoef(scip, cut),
                SCIPgetRowMaxCoef(scip, cut)/SCIPgetRowMinCoef(scip, cut));
+
+            SCIPdebug(SCIPprintRow(scip, cut, NULL));
 
             if( SCIPisCutNew(scip, cut) )
             {
@@ -319,6 +368,37 @@ SCIP_RETCODE addCut(
                }
 
                ++(*naddedcuts);
+
+               /* For certification we need to create the exact representation of the row; we need to perform this here
+                * because the certificate uses the current variable bounds; if certification is not active, we delay the
+                * creation of the exact row until the cut is actually selected to enter the LP, see sepastore.c.
+                *
+                * Note that this can lead to different solving paths when solving with/without certification, because
+                * the floating-point coefficients can change slightly during the creation of the exact row (if rational
+                * coefficients are rounded to smaller denominators) and this may affect cut selection.
+                */
+               if( SCIPisCertified(scip) )
+               {
+                  SCIP_CALL( SCIPstoreCertificateActiveAggrInfo(scip, cut) );
+                  SCIP_CALL( SCIPstoreCertificateActiveMirInfo(scip, cut) );
+
+                  if( SCIProwGetRowExact(cut) == NULL )
+                  {
+                     /**@todo delay creation of exact row for globally valid cuts */
+                     if( !cutislocal )
+                     {
+                        SCIP_CALL( SCIPdelPoolCut(scip, cut) );
+                        SCIP_CALL( SCIPcreateRowExactFromRow(scip, cut) );
+                        SCIP_CALL( SCIPaddPoolCut(scip, cut) );
+                     }
+                     else
+                     {
+                        SCIP_CALL( SCIPcreateRowExactFromRow(scip, cut) );
+                     }
+                  }
+
+                  SCIP_CALL( SCIPcertifyMirCut(scip, cut) );
+               }
             }
          }
       }
@@ -339,7 +419,8 @@ SCIP_DECL_SEPACOPY(sepaCopyGomory)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of separator */
    SCIP_CALL( SCIPincludeSepaGomory(scip) );
@@ -354,7 +435,7 @@ SCIP_DECL_SEPAFREE(sepaFreeGomory)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* sepadata;
 
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* free separator data */
    sepadata = SCIPsepaGetData(sepa);
@@ -407,16 +488,20 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
    SCIP_COL** cols;
    SCIP_ROW** rows;
    SCIP_AGGRROW* aggrrow;
+   SCIP_VAR* var;
    SCIP_Real* binvrow;
    SCIP_Real* cutcoefs;
    SCIP_Real* basisfrac;
+   SCIP_Real* cutefficacies;
    int* basisind;
    int* basisperm;
    int* inds;
    int* cutinds;
+   int* colindsproducedcut;
    SCIP_Real maxscale;
    SCIP_Real minfrac;
    SCIP_Real maxfrac;
+   SCIP_Real maxcutefficacy;
    SCIP_Longint maxdnom;
    SCIP_Bool cutoff;
    SCIP_Bool separatescg;
@@ -431,11 +516,13 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
    int freq;
    int c;
    int i;
+   int j;
 
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -522,12 +609,14 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
 
    /* allocate temporary memory */
    SCIP_CALL( SCIPallocBufferArray(scip, &cutcoefs, nvars) );
-   SCIP_CALL( SCIPallocBufferArray(scip, &cutinds, nvars) );
+   SCIP_CALL( SCIPallocClearBufferArray(scip, &cutinds, nvars) );
    SCIP_CALL( SCIPallocBufferArray(scip, &basisind, nrows) );
    SCIP_CALL( SCIPallocBufferArray(scip, &basisperm, nrows) );
    SCIP_CALL( SCIPallocBufferArray(scip, &basisfrac, nrows) );
    SCIP_CALL( SCIPallocBufferArray(scip, &binvrow, nrows) );
    SCIP_CALL( SCIPallocBufferArray(scip, &inds, nrows) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &cutefficacies, nrows) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &colindsproducedcut, nrows) );
    SCIP_CALL( SCIPaggrRowCreate(scip, &aggrrow) );
 
    /* get basis indices */
@@ -538,13 +627,14 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
       SCIP_Real frac = 0.0;
 
       c = basisind[i];
+      cutefficacies[i] = 0.0;
 
       basisperm[i] = i;
 
+      colindsproducedcut[i] = -1;
+
       if( c >= 0 )
       {
-         SCIP_VAR* var;
-
          assert(c < ncols);
          var = SCIPcolGetVar(cols[c]);
          if( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS )
@@ -559,7 +649,8 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
 
          assert(0 <= -c-1 && -c-1 < nrows);
          row = rows[-c-1];
-         if( SCIProwIsIntegral(row) && !SCIProwIsModifiable(row) )
+         /* We allow separating on rows with a 'slack' implied integral variable */
+         if( SCIProwIsIntegral(row) && !SCIProwIsModifiable(row) && SCIPgetRowNumImpliedIntCols(scip, row) == 0 )
          {
             frac = SCIPfeasFrac(scip, SCIPgetRowActivity(scip, row));
             frac = MIN(frac, 1.0 - frac);
@@ -603,7 +694,6 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
       int ninds = -1;
       int cutnnz;
       int cutrank;
-      int j;
 
       if( basisfrac[i] == 0.0 )
          break;
@@ -615,15 +705,15 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
       SCIP_CALL( SCIPgetLPBInvRow(scip, j, binvrow, inds, &ninds) );
 
       SCIP_CALL( SCIPaggrRowSumRows(scip, aggrrow, binvrow, inds, ninds,
-         sepadata->sidetypebasis, allowlocal, 2, (int) MAXAGGRLEN(nvars), &success) );
+         sepadata->sidetypebasis, allowlocal, SCIPallowNegSlack(scip) ? 2 : 0, (int) MAXAGGRLEN(nvars), &success) );
 
       if( !success )
          continue;
 
       /* try to create a strong CG cut out of the aggregation row */
-      if( separatescg )
+      if( separatescg && !SCIPisExact(scip) )
       {
-         SCIP_CALL( SCIPcalcStrongCG(scip, NULL, POSTPROCESS, BOUNDSWITCH, USEVBDS, allowlocal, minfrac, maxfrac,
+         SCIP_CALL( SCIPcalcStrongCG(scip, NULL, POSTPROCESS, BOUNDSWITCH, VARTYPEUSEVBDS, allowlocal, minfrac, maxfrac,
             1.0, aggrrow, cutcoefs, &cutrhs, cutinds, &cutnnz, &cutefficacy, &cutrank, &cutislocal, &strongcgsuccess) );
 
          /* if we want to generate both cuts, add cut and reset cutefficacy and strongcgsuccess */
@@ -632,23 +722,22 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
             assert(allowlocal || !cutislocal); /*lint !e644*/
             SCIP_CALL( addCut(scip, sepadata, vars, c, maxdnom, maxscale, cutnnz, cutinds, cutcoefs, cutefficacy, cutrhs,
                   cutislocal, cutrank, TRUE, &cutoff, &naddedcuts) );
+            if( c >= 0 )
+            {
+               cutefficacies[i] = cutefficacy;
+               colindsproducedcut[i] = c;
+            }
             cutefficacy = 0.0;
             strongcgsuccess = FALSE;
             if( cutoff )
                break;
          }
       }
-
-      /* @todo Currently we are using the SCIPcalcMIR() function to compute the coefficients of the Gomory
-       *       cut. Alternatively, we could use the direct version (see thesis of Achterberg formula (8.4)) which
-       *       leads to cut a of the form \sum a_i x_i \geq 1. Rumor has it that these cuts are better.
-       */
-
       /* try to create Gomory cut out of the aggregation row */
       if( separategmi )
       {
          /* SCIPcalcMIR will only override the cut if its efficacy is larger than the one of the strongcg cut */
-         SCIP_CALL( SCIPcalcMIR(scip, NULL, POSTPROCESS, BOUNDSWITCH, USEVBDS, allowlocal, FIXINTEGRALRHS, NULL, NULL,
+         SCIP_CALL( SCIPcalcMIR(scip, NULL, POSTPROCESS, BOUNDSWITCH, VARTYPEUSEVBDS, allowlocal, FIXINTEGRALRHS, NULL, NULL,
             minfrac, maxfrac, 1.0, aggrrow, cutcoefs, &cutrhs, cutinds, &cutnnz, &cutefficacy, &cutrank, &cutislocal, &success) );
 
          if( success || strongcgsuccess )
@@ -659,11 +748,45 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
 
             SCIP_CALL( addCut(scip, sepadata, vars, c, maxdnom, maxscale, cutnnz, cutinds, cutcoefs, cutefficacy, cutrhs,
                   cutislocal, cutrank, strongcgsuccess, &cutoff, &naddedcuts) );
+            if( c >= 0 )
+            {
+               cutefficacies[i] = cutefficacy;
+               colindsproducedcut[i] = c;
+            }
          }
+      }
+      if( SCIPisCertified(scip) )
+      {
+         SCIP_CALL( SCIPfreeCertificateActiveAggrInfo(scip) );
+         SCIP_CALL( SCIPfreeCertificateActiveMirInfo(scip) );
+      }
+   }
+
+   /* Add normalized efficacy GMI statistics to history */
+   maxcutefficacy = 0.0;
+   for( i = 0; i < nrows; ++i )
+   {
+      if( cutefficacies[i] > maxcutefficacy && colindsproducedcut[i] >= 0 )
+      {
+         maxcutefficacy = cutefficacies[i];
+      }
+   }
+
+   for( i = 0; i < nrows; ++i )
+   {
+      if( colindsproducedcut[i] >= 0 && SCIPisEfficacious(scip, cutefficacies[i])  )
+      {
+         assert( maxcutefficacy > 0.0 );
+         var = SCIPcolGetVar(cols[colindsproducedcut[i]]);
+         SCIP_CALL( SCIPsetVarLastGMIScore(scip, var, cutefficacies[i] / maxcutefficacy) );
+         SCIP_CALL( SCIPincVarGMISumScore(scip, var, cutefficacies[i] / maxcutefficacy) );
       }
    }
 
    /* free temporary memory */
+   SCIPaggrRowFree(scip, &aggrrow);
+   SCIPfreeBufferArray(scip, &colindsproducedcut);
+   SCIPfreeBufferArray(scip, &cutefficacies);
    SCIPfreeBufferArray(scip, &inds);
    SCIPfreeBufferArray(scip, &binvrow);
    SCIPfreeBufferArray(scip, &basisfrac);
@@ -671,7 +794,6 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpGomory)
    SCIPfreeBufferArray(scip, &basisind);
    SCIPfreeBufferArray(scip, &cutinds);
    SCIPfreeBufferArray(scip, &cutcoefs);
-   SCIPaggrRowFree(scip, &aggrrow);
 
    SCIPdebugMsg(scip, "end searching gomory cuts: found %d cuts\n", naddedcuts);
 
@@ -732,7 +854,11 @@ SCIP_RETCODE SCIPincludeSepaGomory(
          SEPA_USESSUBSCIP, SEPA_DELAY,
          sepaExeclpGomory, NULL,
          sepadata) );
+
    assert(sepa != NULL);
+
+   /* gomory is safe to use in exact solving mode */
+   SCIPsepaMarkExact(sepa);
 
    SCIP_CALL( SCIPincludeSepaBasic(scip, &sepadata->strongcg, "strongcg", "separator for strong CG cuts", -100000, SEPA_FREQ, 0.0,
       SEPA_USESSUBSCIP, FALSE, sepaExeclpDummy, sepaExecsolDummy, NULL) );

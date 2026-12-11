@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -37,8 +37,7 @@
 namespace scip
 {
 
-/**
- *  @brief C++ wrapper for message handlers
+/** @brief C++ wrapper for message handlers
  *
  *  This class defines the interface for message handlers implemented in C++. Note that all functions are pure virtual
  *  (these functions have to be implemented).

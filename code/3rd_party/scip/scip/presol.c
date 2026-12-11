@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -154,6 +154,7 @@ SCIP_RETCODE doPresolCreate(
    SCIP_CALL( SCIPclockCreate(&(*presol)->setuptime, SCIP_CLOCKTYPE_DEFAULT) );
    SCIP_CALL( SCIPclockCreate(&(*presol)->presolclock, SCIP_CLOCKTYPE_DEFAULT) );
    (*presol)->initialized = FALSE;
+   (*presol)->exact = FALSE;
 
    /* add parameters */
    (void) SCIPsnprintf(paramname, SCIP_MAXSTRLEN, "presolving/%s/priority", name);
@@ -431,6 +432,10 @@ SCIP_RETCODE SCIPpresolExec(
 
    *result = SCIP_DIDNOTRUN;
 
+   /* do not execute if in exact solving mode and presolver is not safe */
+   if( set->exact_enable && !presol->exact )
+      return SCIP_OKAY;
+
    /* check number of presolving rounds */
    if( presol->maxrounds >= 0 && presol->ncalls >= presol->maxrounds )
       return SCIP_OKAY;
@@ -478,6 +483,17 @@ SCIP_RETCODE SCIPpresolExec(
       SCIPclockStop(presol->presolclock, set);
 
       /* add/count the new changes */
+      assert( *nfixedvars - presol->lastnfixedvars >= 0 );
+      assert( *naggrvars - presol->lastnaggrvars >= 0 );
+      assert( *nchgvartypes - presol->lastnchgvartypes >= 0 );
+      assert( *nchgbds - presol->lastnchgbds >= 0 );
+      assert( *naddholes - presol->lastnaddholes >= 0 );
+      assert( *ndelconss - presol->lastndelconss >= 0 );
+      assert( *naddconss - presol->lastnaddconss >= 0 );
+      assert( *nupgdconss - presol->lastnupgdconss >= 0 );
+      assert( *nchgcoefs - presol->lastnchgcoefs >= 0 );
+      assert( *nchgsides - presol->lastnchgsides >= 0 );
+
       presol->nfixedvars += *nfixedvars - presol->lastnfixedvars;
       presol->naggrvars += *naggrvars - presol->lastnaggrvars;
       presol->nchgvartypes += *nchgvartypes - presol->lastnchgvartypes;
@@ -595,6 +611,16 @@ void SCIPpresolSetExitpre(
    presol->presolexitpre = presolexitpre;
 }
 
+/** marks the presolver as safe to use in exact solving mode */
+void SCIPpresolMarkExact(
+   SCIP_PRESOL*          presol              /**< presolver */
+   )
+{
+   assert(presol != NULL);
+
+   presol->exact = TRUE;
+}
+
 /** gets name of presolver */
 const char* SCIPpresolGetName(
    SCIP_PRESOL*          presol              /**< presolver */
@@ -669,7 +695,6 @@ void SCIPpresolSetTiming(
 
    presol->timing = timing;
 }
-
 
 /** is presolver initialized? */
 SCIP_Bool SCIPpresolIsInitialized(

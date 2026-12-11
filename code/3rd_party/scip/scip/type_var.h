@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -39,6 +39,8 @@
 #ifndef __SCIP_TYPE_VAR_H__
 #define __SCIP_TYPE_VAR_H__
 
+#include "scip/def.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -59,14 +61,60 @@ typedef enum SCIP_Varstatus SCIP_VARSTATUS;
 /** variable type */
 enum SCIP_Vartype
 {
-   SCIP_VARTYPE_BINARY     = 0,         /**< binary variable: \f$ x \in \{0,1\} \f$ */
-   SCIP_VARTYPE_INTEGER    = 1,         /**< integer variable: \f$ x in \{lb, \dots, ub\} \f$ */
-   SCIP_VARTYPE_IMPLINT    = 2,         /**< implicit integer variable: Integrality of this variable is implied for every optimal
-                                             solution of the remaining problem after any fixing all integer and binary variables,
-                                             without the explicit need to enforce integrality further */
-   SCIP_VARTYPE_CONTINUOUS = 3          /**< continuous variable: \f$ lb \leq x \leq ub \f$ */
+   SCIP_VARTYPE_BINARY     = 0,              /**< binary variable: \f$ x \in \{0,1\} \f$ */
+   SCIP_VARTYPE_INTEGER    = 1,              /**< integer variable: \f$ x \in \{lb, \dots, ub\} \f$ */
+#if (defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 6)) && !defined(_MSC_VER) /* __attribute__((deprecated)) within enums only supported by selected compilers */
+   SCIP_VARTYPE_IMPLINT SCIP_DEPRECATED = 2, /**< @deprecated use `SCIPcreateVarImpl()` or `SCIPvarChgImplType()` to control implied integrality */
+#else
+   SCIP_VARTYPE_IMPLINT    = 2,              /**< @deprecated use `SCIPcreateVarImpl()` or `SCIPvarChgImplType()` to control implied integrality */
+#endif
+   SCIP_VARTYPE_CONTINUOUS = 3               /**< continuous variable: \f$ lb \leq x \leq ub \f$ */
 };
 typedef enum SCIP_Vartype SCIP_VARTYPE;
+
+/** alternative to `SCIP_VARTYPE_IMPLINT` that comes without SCIP_DEPRECATED attribute
+ * @deprecated still, the use of an implicit integral variable type is deprecated
+ */
+/** @todo remove / refactor usages of this macro */
+#define SCIP_DEPRECATED_VARTYPE_IMPLINT ((SCIP_VARTYPE) 2)
+
+/* CIP format variable characters */
+#define SCIP_VARTYPE_BINARY_CHAR 'B'
+#define SCIP_VARTYPE_INTEGER_CHAR 'I'
+#define SCIP_VARTYPE_CONTINUOUS_CHAR 'C'
+#define SCIP_DEPRECATED_VARTYPE_IMPLINT_CHAR 'M'
+
+/** implied integral type */
+enum SCIP_ImplintType
+{
+  SCIP_IMPLINTTYPE_NONE   = 0,               /**< The variable is not implied integral by other variables */
+  SCIP_IMPLINTTYPE_WEAK   = 1,               /**< The constraint handlers enforce that if the problem is relaxed
+                                              *   to have integrality constraints for the non-implied integral variables
+                                              *   only, there exists an optimal solution where all weakly and strongly
+                                              *   implied integral variables have integer solution values.
+                                              *   For infeasible problems, when relaxing integrality of all implied
+                                              *   integer variables, the problem remains infeasible.
+                                              *   For unbounded problems, when enforcing integrality of all implied
+                                              *   integer variables, the problem remains unbounded.
+                                              *
+                                              *   @note This notion of implied integrality is fragile and may break
+                                              *   if extra constraints are added.
+                                              *
+                                              *   Example: The variable z is a weakly implied integral if it only occurs
+                                              *   in the constraint 4x + 3y + z <= 10, where x and y are integer and
+                                              *   z has objective 0. */
+  SCIP_IMPLINTTYPE_STRONG = 2                /**< The constraint handlers enforce that if the problem is relaxed
+                                              *   to have integrality constraints for the non-implied integral variables
+                                              *   only, in every feasible solution all strongly implied integral
+                                              *   variables have integer solution values.
+                                              *
+                                              *   @note This notion of implied integrality remains intact under the
+                                              *   addition of additional constraints to the problem.
+                                              *
+                                              *   Example: The variable z is strongly implied integral if we have the
+                                              *   constraint: 4x + 3y + z = 10, where x and y are integer variables. */
+};
+typedef enum SCIP_ImplintType SCIP_IMPLINTTYPE;
 
 /** domain change data type */
 enum SCIP_DomchgType
@@ -109,11 +157,16 @@ typedef struct SCIP_Hole SCIP_HOLE;               /**< hole in a domain of an in
 typedef struct SCIP_Holelist SCIP_HOLELIST;       /**< list of holes in a domain of an integer variable */
 typedef struct SCIP_Dom SCIP_DOM;                 /**< datastructures for storing domains of variables */
 typedef struct SCIP_Original SCIP_ORIGINAL;       /**< original variable information */
+typedef struct SCIP_Loose SCIP_LOOSE;             /**< loose variable information */
 typedef struct SCIP_Aggregate SCIP_AGGREGATE;     /**< aggregation information */
+typedef struct SCIP_AggregateExact SCIP_AGGREGATEEXACT; /**< exact aggregation information */
 typedef struct SCIP_Multaggr SCIP_MULTAGGR;       /**< multiple aggregation information */
+typedef struct SCIP_MultaggrExact SCIP_MULTAGGREXACT; /**< exact multiple aggregation information */
 typedef struct SCIP_Negate SCIP_NEGATE;           /**< negation information */
 typedef struct SCIP_Var SCIP_VAR;                 /**< variable of the problem */
 typedef struct SCIP_VarData SCIP_VARDATA;         /**< user variable data */
+typedef struct SCIP_VarDataExact SCIP_VARDATAEXACT;/**< exact data (obj, bounds, ...) */
+typedef struct SCIP_DomExact SCIP_DOMEXACT;       /**< exact domain (using rationals) */
 
 /** frees user data of original variable (called when the original variable is freed)
  *
@@ -131,8 +184,8 @@ typedef struct SCIP_VarData SCIP_VARDATA;         /**< user variable data */
  *  Because the original variable and the user data of the original variable should not be
  *  modified during the solving process, a transformed variable is created as a copy of
  *  the original variable. If the user variable data is never modified during the solving
- *  process anyways, it is enough to simple copy the user data's pointer. This is the
- *  default implementation, which is used when a NULL is given as VARTRANS method.
+ *  process anyways, it is enough to simply copy the user data's pointer. This is the
+ *  default implementation, which is used when NULL is given as the VARTRANS method.
  *  If the user data may be modified during the solving process (e.g. during preprocessing),
  *  the VARTRANS method must be given and has to copy the user variable data to a different
  *  memory location.
@@ -162,13 +215,13 @@ typedef struct SCIP_VarData SCIP_VARDATA;         /**< user variable data */
 /** copies variable data of source SCIP variable for the target SCIP variable
  *
  *  This method should copy the variable data of the source SCIP and create a target variable data for target
- *  variable. This callback is optimal. If the copying process was successful the target variable gets this variable
- *  data assigned. In case the result pointer is set to SCIP_DIDNOTRUN the target variable will have no variable data at
+ *  variable. This callback is optional. If the copying process was successful, the target variable gets this variable
+ *  data assigned. In case the result pointer is set to SCIP_DIDNOTRUN, the target variable will have no variable data at
  *  all.
  *
  *  The variable map and the constraint map can be used via the function SCIPgetVarCopy() and SCIPgetConsCopy(),
  *  respectively, to get for certain variables and constraints of the source SCIP the counter parts in the target
- *  SCIP. You should be very carefully in using these two methods since they could lead to infinity loop.
+ *  SCIP. You should be very careful in using these two methods since they could lead to infinite loop.
  *
  *  input:
  *  - scip            : target SCIP data structure
@@ -184,7 +237,7 @@ typedef struct SCIP_VarData SCIP_VARDATA;         /**< user variable data */
  *  - result          : pointer to store the result of the call
  *
  *  possible return values for *result:
- *  - SCIP_DIDNOTRUN  : the copying process was not performed 
+ *  - SCIP_DIDNOTRUN  : the copying process was not performed
  *  - SCIP_SUCCESS    : the copying process was successfully performed
  */
 #define SCIP_DECL_VARCOPY(x) SCIP_RETCODE x (SCIP* scip, SCIP* sourcescip, SCIP_VAR* sourcevar, SCIP_VARDATA* sourcedata, \

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -68,8 +68,9 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
+#include "scip/symmetry_graph.h"
+#include "symmetry/struct_symmetry.h"
 #include <ctype.h>
-#include <string.h>
 
 #ifdef WITH_CARDINALITY_UPGRADE
 #include "scip/cons_cardinality.h"
@@ -129,7 +130,7 @@
 
 #define DEFAULT_PRESOLPAIRWISE     TRUE /**< should pairwise constraint comparison be performed in presolving? */
 #define NMINCOMPARISONS          200000 /**< number for minimal pairwise presolving comparisons */
-#define MINGAINPERNMINCOMPARISONS 1e-06 /**< minimal gain per minimal pairwise presolving comparisons to repeat pairwise 
+#define MINGAINPERNMINCOMPARISONS 1e-06 /**< minimal gain per minimal pairwise presolving comparisons to repeat pairwise
                                          *   comparison round */
 #define DEFAULT_DUALPRESOLVING     TRUE /**< should dual presolving steps be performed? */
 #define DEFAULT_DETECTCUTOFFBOUND  TRUE /**< should presolving try to detect constraints parallel to the objective
@@ -151,6 +152,7 @@
 #ifdef WITH_CARDINALITY_UPGRADE
 #define DEFAULT_UPGDCARDINALITY   FALSE /**< if TRUE then try to update knapsack constraints to cardinality constraints */
 #endif
+#define DEFAULT_COPYTYPEDCONS     FALSE /**< should knapsack constraints be copied as knapsack instead of linear? */
 
 /* @todo maybe use event SCIP_EVENTTYPE_VARUNLOCKED to decide for another dual-presolving run on a constraint */
 
@@ -188,6 +190,8 @@ struct SCIP_ConshdlrData
    int                   bools3size;         /**< size of bools3 array */
    int                   bools4size;         /**< size of bools4 array */
    int                   reals1size;         /**< size of reals1 array */
+   int*                  probtoidxmap;       /**< cleared memory array with default values -1; used for clique partitions */
+   int                   probtoidxmapsize;   /**< size of probtoidxmap */
    SCIP_EVENTHDLR*       eventhdlr;          /**< event handler for bound change events */
    SCIP_Real             maxcardbounddist;   /**< maximal relative distance from current node's dual bound to primal bound compared
                                               *   to best node's dual bound for separating knapsack cuts */
@@ -217,6 +221,7 @@ struct SCIP_ConshdlrData
    SCIP_Bool             upgdcardinality;    /**< if TRUE then try to update knapsack constraints to cardinality constraints */
    SCIP_Bool             upgradedcard;       /**< whether we have already upgraded knapsack constraints to cardinality constraints */
 #endif
+   SCIP_Bool             copytypedcons;      /**< should knapsack constraints be copied as knapsack instead of linear? */
 };
 
 
@@ -331,7 +336,7 @@ SCIP_DECL_SORTPTRCOMP(compSortkeypairs)
       return -1;
    else if( sortkeypair1->key2 > sortkeypair2->key2 )
       return +1;
-   else 
+   else
       return 0;
 }
 
@@ -351,7 +356,7 @@ SCIP_RETCODE eventdataCreate(
    (*eventdata)->weight = weight;
 
    return SCIP_OKAY;
-}  
+}
 
 /** frees event data */
 static
@@ -488,7 +493,8 @@ SCIP_RETCODE calcCliquepartition(
 
    if( normalclique && ( !consdata->cliquepartitioned || ispartitionoutdated ) )
    {
-      SCIP_CALL( SCIPcalcCliquePartition(scip, consdata->vars, consdata->nvars, consdata->cliquepartition, &consdata->ncliques) );
+      SCIP_CALL( SCIPcalcCliquePartition(scip, consdata->vars, consdata->nvars, &conshdlrdata->probtoidxmap, &conshdlrdata->probtoidxmapsize,
+            consdata->cliquepartition, &consdata->ncliques) );
       consdata->cliquepartitioned = TRUE;
       consdata->ncliqueslastpart = SCIPgetNCliques(scip);
    }
@@ -499,7 +505,8 @@ SCIP_RETCODE calcCliquepartition(
 
    if( negatedclique && (!consdata->negcliquepartitioned || isnegpartitionoutdated) )
    {
-      SCIP_CALL( SCIPcalcNegatedCliquePartition(scip, consdata->vars, consdata->nvars, consdata->negcliquepartition, &consdata->nnegcliques) );
+      SCIP_CALL( SCIPcalcNegatedCliquePartition(scip, consdata->vars, consdata->nvars, &conshdlrdata->probtoidxmap, &conshdlrdata->probtoidxmapsize,
+            consdata->negcliquepartition, &consdata->nnegcliques) );
       consdata->negcliquepartitioned = TRUE;
       consdata->ncliqueslastnegpart = SCIPgetNCliques(scip);
    }
@@ -864,7 +871,7 @@ void consdataChgWeight(
 }
 
 /** creates LP row corresponding to knapsack constraint */
-static 
+static
 SCIP_RETCODE createRelaxation(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_CONS*            cons                /**< knapsack constraint */
@@ -918,7 +925,7 @@ SCIP_RETCODE addRelaxation(
    {
       SCIPdebugMsg(scip, "adding relaxation of knapsack constraint <%s> (capacity %" SCIP_LONGINT_FORMAT "): ",
          SCIPconsGetName(cons), consdata->capacity);
-      SCIPdebug( SCIP_CALL(SCIPprintRow(scip, consdata->row, NULL)) );
+      SCIPdebug( SCIP_CALL( SCIPprintRow(scip, consdata->row, NULL) ) );
       SCIP_CALL( SCIPaddRow(scip, consdata->row, FALSE, cutoff) );
    }
 
@@ -994,9 +1001,8 @@ SCIP_RETCODE checkCons(
 
    if( checklprows || consdata->row == NULL || !SCIProwIsInLP(consdata->row) )
    {
-      SCIP_Real sum;
-      SCIP_Longint integralsum;
-      SCIP_Bool ishuge;
+      SCIP_Real normsum = 0.0;
+      SCIP_Real hugesum = 0.0;
       SCIP_Real absviol;
       SCIP_Real relviol;
       int v;
@@ -1009,38 +1015,31 @@ SCIP_RETCODE checkCons(
          SCIP_CALL( SCIPincConsAge(scip, cons) );
       }
 
-      sum = 0.0;
-      integralsum = 0;
-      /* we perform a more exact comparison if the capacity does not exceed the huge value */
-      if( SCIPisHugeValue(scip, (SCIP_Real) consdata->capacity) )
+      /* sum separately over normal and huge weight contributions in order to reduce numerical cancellation */
+      for( v = consdata->nvars - 1; v >= 0; --v )
       {
-         ishuge = TRUE;
+         assert(SCIPvarIsBinary(consdata->vars[v]));
 
-         /* sum over all weight times the corresponding solution value */
-         for( v = consdata->nvars - 1; v >= 0; --v )
-         {
-            assert(SCIPvarIsBinary(consdata->vars[v]));
-            sum += consdata->weights[v] * SCIPgetSolVal(scip, sol, consdata->vars[v]);
-         }
-      }
-      else
-      {
-         ishuge = FALSE;
-
-         /* sum over all weight for which the variable has a solution value of 1 in feastol */
-         for( v = consdata->nvars - 1; v >= 0; --v )
-         {
-            assert(SCIPvarIsBinary(consdata->vars[v]));
-
-            if( SCIPgetSolVal(scip, sol, consdata->vars[v]) > 0.5 )
-               integralsum += consdata->weights[v];
-         }
+         if( SCIPisHugeValue(scip, (SCIP_Real)consdata->weights[v]) )
+            hugesum += consdata->weights[v] * SCIPgetSolVal(scip, sol, consdata->vars[v]);
+         else
+            normsum += consdata->weights[v] * SCIPgetSolVal(scip, sol, consdata->vars[v]);
       }
 
       /* calculate constraint violation and update it in solution */
-      absviol = ishuge ? sum : (SCIP_Real)integralsum;
-      absviol -= consdata->capacity;
-      relviol = SCIPrelDiff(absviol + consdata->capacity, (SCIP_Real)consdata->capacity);
+      normsum += hugesum;
+
+      if( normsum > consdata->capacity )
+      {
+         absviol = normsum - consdata->capacity;
+         relviol = SCIPrelDiff(normsum, (SCIP_Real)consdata->capacity);
+      }
+      else
+      {
+         absviol = 0.0;
+         relviol = 0.0;
+      }
+
       if( sol != NULL )
          SCIPupdateSolLPConsViolation(scip, sol, absviol, relviol);
 
@@ -1101,7 +1100,7 @@ SCIP_RETCODE SCIPsolveKnapsackExactly(
    int*                  nsolitems,          /**< pointer to store number of items in solution, or NULL */
    int*                  nnonsolitems,       /**< pointer to store number of items not in solution, or NULL */
    SCIP_Real*            solval,             /**< pointer to store optimal solution value, or NULL */
-   SCIP_Bool*            success             /**< pointer to store if an error occured during solving
+   SCIP_Bool*            success             /**< pointer to store if an error occurred during solving
                                               *   (normally a memory problem) */
    )
 {
@@ -1128,6 +1127,7 @@ SCIP_RETCODE SCIPsolveKnapsackExactly(
    SCIP_Real greedyupperbound;
    SCIP_Bool eqweights;
    SCIP_Bool intprofits;
+   int lastitem;  /* last item processed in DP (for early termination) */
 
    assert(weights != NULL);
    assert(profits != NULL);
@@ -1483,6 +1483,9 @@ SCIP_RETCODE SCIPsolveKnapsackExactly(
    for( d = currminweight; d < intcap; ++d )
       optvalues[d] = myprofits[0];
 
+   /* by default, all items are processed */
+   lastitem = nmyitems - 1;
+
    /* fills dynamic programming table with optimal values */
    for( j = 1; j < nmyitems; ++j )
    {
@@ -1520,6 +1523,13 @@ SCIP_RETCODE SCIPsolveKnapsackExactly(
          currminweight = intweight;
 
       allcurrminweight[j] = currminweight;
+
+      /* early termination: if current best value reaches the LP upper bound, we have found an optimal solution */
+      if( intprofits && optvalues[IDX(j, intcap - 1)] >= greedyupperbound )
+      {
+         lastitem = j;
+         break;
+      }
    }
 
    /* update optimal solution by following the table */
@@ -1530,8 +1540,12 @@ SCIP_RETCODE SCIPsolveKnapsackExactly(
 
       SCIPdebugMsg(scip, "Fill the solution vector after solving exactly.\n");
 
+      /* items after lastitem were not processed due to early termination; they are not in the solution */
+      for( j = nmyitems - 1; j > lastitem; --j )
+         nonsolitems[(*nnonsolitems)++] = myitems[j];
+
       /* insert all items in (non-) solution vector */
-      for( j = nmyitems - 1; j > 0; --j )
+      for( j = lastitem; j > 0; --j )
       {
          /* if the following condition holds this means all remaining items does not fit anymore */
          if( d < allcurrminweight[j] )
@@ -1575,7 +1589,7 @@ SCIP_RETCODE SCIPsolveKnapsackExactly(
 
    /* update solution value */
    if( solval != NULL )
-      *solval += optvalues[IDX(nmyitems-1,intcap-1)];
+      *solval += optvalues[IDX(lastitem, intcap - 1)];
    SCIPfreeBufferArray(scip, &allcurrminweight);
 
    /* free all temporary memory */
@@ -1711,7 +1725,7 @@ void GUBsetPrint(
             }
          }
 
-	 /* check whether LP solution satisfies the GUB constraint */
+         /* check whether LP solution satisfies the GUB constraint */
          if( solvals != NULL )
          {
             SCIPdebugMsg(scip, "      =%4.2f <= 1 %s\n", gubsolval,
@@ -2081,7 +2095,7 @@ SCIP_RETCODE GUBsetCheck(
 
       if( gubset->gubconss[gubconsidx]->gubvars[gubvaridx] != i )
       {
-	 SCIPdebugMsg(scip, "   var<%d> should be in GUB<%d> at position<%d>, but stored is var<%d> instead\n", i,
+         SCIPdebugMsg(scip, "   var<%d> should be in GUB<%d> at position<%d>, but stored is var<%d> instead\n", i,
             gubconsidx, gubvaridx, gubset->gubconss[gubconsidx]->gubvars[gubvaridx] );
       }
       assert(gubset->gubconss[gubconsidx]->gubvars[gubvaridx] == i);
@@ -2235,7 +2249,7 @@ SCIP_RETCODE GUBsetCalcCliquePartition(
          /* if variable is not active (multi-aggregated or fixed), it cannot be in any clique and
           * if the variable has LP value 1 we do not want it to be in nontrivial cliques
           */
-         if( SCIPvarIsActive(tmpvars[varseq[i]]) && i < nvarsused )
+         if( i < nvarsused && SCIPvarIsActive(tmpvars[varseq[i]]) )
          {
             /* greedily fill up the clique */
             for( j = i + 1; j < nvarsused; ++j )
@@ -2969,7 +2983,9 @@ SCIP_RETCODE getLiftingSequenceGUB(
    int ngubconss;
    int ngubconsGOC1;
    int targetvar;
-   int nvarsprocessed;
+#ifndef NDEBUG
+   int nvarsprocessed = 0;
+#endif
    int i;
    int j;
 
@@ -3002,7 +3018,6 @@ SCIP_RETCODE getLiftingSequenceGUB(
    assert(maxgubvarssize != NULL);
 
    ngubconss = gubset->ngubconss;
-   nvarsprocessed = 0;
    ngubconsGOC1 = 0;
 
    /* GUBs are categorized into different types according to the variables in volved
@@ -3184,15 +3199,17 @@ SCIP_RETCODE getLiftingSequenceGUB(
          if( gubset->gubconss[gubconsidx]->gubvarsstatus[j] == GUBVARSTATUS_BELONGSTOSET_C1 )
          {
             nvarsC1capexceed++;
+#ifndef NDEBUG
             nvarsprocessed++;
+#endif
          }
          /* F-variable: update sort key (number of F variables in GUB) of corresponding GFC1-GUB */
          else if( gubset->gubconss[gubconsidx]->gubvarsstatus[j] == GUBVARSTATUS_BELONGSTOSET_F )
          {
 #if GUBSPLITGNC1GUBS
-	    gubconswithF = TRUE;
+            gubconswithF = TRUE;
 #endif
-	    sortkeypairsGFC1[*ngubconsGFC1]->key1 += 1.0;
+            sortkeypairsGFC1[*ngubconsGFC1]->key1 += 1.0;
 
             if( solvals[gubset->gubconss[gubconsidx]->gubvars[j]] > sortkeypairsGFC1[*ngubconsGFC1]->key2 )
                sortkeypairsGFC1[*ngubconsGFC1]->key2 = solvals[gubset->gubconss[gubconsidx]->gubvars[j]];
@@ -3211,63 +3228,63 @@ SCIP_RETCODE getLiftingSequenceGUB(
 
       /* update maximum size of all GUB constraints */
       if( gubset->gubconss[gubconsidx]->gubvarssize > *maxgubvarssize )
-	 *maxgubvarssize = gubset->gubconss[gubconsidx]->gubvarssize;
+         *maxgubvarssize = gubset->gubconss[gubconsidx]->gubvarssize;
 
       /* set status of GC1-GUB (GOC1 or GNC1) and update set of GFC1 GUBs */
       if( nvarsC1capexceed == gubset->gubconss[gubconsidx]->ngubvars )
       {
          gubset->gubconsstatus[gubconsidx] = GUBCONSSTATUS_BELONGSTOSET_GOC1;
-	 ngubconsGOC1++;
+         ngubconsGOC1++;
       }
       else
       {
 #if GUBSPLITGNC1GUBS
          /* only variables in C1 and R -- no in F: GUB will be split into GR and GOC1 GUBs */
-	 if( !gubconswithF )
-	 {
-	    GUBVARSTATUS movevarstatus;
+         if( !gubconswithF )
+         {
+            GUBVARSTATUS movevarstatus;
 
-	    assert(gubset->ngubconss < gubset->nvars);
+            assert(gubset->ngubconss < gubset->nvars);
 
             /* create a new GUB for GR part of splitting */
-	    SCIP_CALL( GUBconsCreate(scip, &gubset->gubconss[gubset->ngubconss]) );
-	    gubset->ngubconss++;
-	    ngubconss = gubset->ngubconss;
+            SCIP_CALL( GUBconsCreate(scip, &gubset->gubconss[gubset->ngubconss]) );
+            gubset->ngubconss++;
+            ngubconss = gubset->ngubconss;
 
             /* fill GR with R variables in current GUB */
-	    for( j = gubset->gubconss[gubconsidx]->ngubvars-1; j >= 0; j-- )
-	    {
-	        movevarstatus = gubset->gubconss[gubconsidx]->gubvarsstatus[j];
-		if( movevarstatus != GUBVARSTATUS_BELONGSTOSET_C1 )
-		{
-		   assert(movevarstatus == GUBVARSTATUS_BELONGSTOSET_R || movevarstatus == GUBVARSTATUS_CAPACITYEXCEEDED);
-		   SCIP_CALL( GUBsetMoveVar(scip, gubset, vars, gubset->gubconss[gubconsidx]->gubvars[j],
-                         gubconsidx, ngubconss-1) );
-		   gubset->gubconss[ngubconss-1]->gubvarsstatus[gubset->gubconss[ngubconss-1]->ngubvars-1] =
-                      movevarstatus;
-		}
-	    }
+            for( j = gubset->gubconss[gubconsidx]->ngubvars-1; j >= 0; j-- )
+            {
+               movevarstatus = gubset->gubconss[gubconsidx]->gubvarsstatus[j];
+               if( movevarstatus != GUBVARSTATUS_BELONGSTOSET_C1 )
+               {
+                  assert(movevarstatus == GUBVARSTATUS_BELONGSTOSET_R || movevarstatus == GUBVARSTATUS_CAPACITYEXCEEDED);
+                  SCIP_CALL( GUBsetMoveVar(scip, gubset, vars, gubset->gubconss[gubconsidx]->gubvars[j],
+                     gubconsidx, ngubconss-1) );
+                  gubset->gubconss[ngubconss-1]->gubvarsstatus[gubset->gubconss[ngubconss-1]->ngubvars-1] =
+                     movevarstatus;
+               }
+            }
 
-	    gubset->gubconsstatus[gubconsidx] = GUBCONSSTATUS_BELONGSTOSET_GOC1;
-	    ngubconsGOC1++;
+            gubset->gubconsstatus[gubconsidx] = GUBCONSSTATUS_BELONGSTOSET_GOC1;
+            ngubconsGOC1++;
 
-	    gubset->gubconsstatus[ngubconss-1] = GUBCONSSTATUS_BELONGSTOSET_GR;
-	    gubconsGR[*ngubconsGR] = ngubconss-1;
-	    (*ngubconsGR)++;
-	 }
+            gubset->gubconsstatus[ngubconss-1] = GUBCONSSTATUS_BELONGSTOSET_GR;
+            gubconsGR[*ngubconsGR] = ngubconss-1;
+            (*ngubconsGR)++;
+         }
          /* variables in C1, F, and maybe R: GNC1 GUB */
-	 else
-	 {
-	    assert(gubconswithF);
+         else
+         {
+            assert(gubconswithF);
 
-	    gubset->gubconsstatus[gubconsidx] = GUBCONSSTATUS_BELONGSTOSET_GNC1;
-	    gubconsGFC1[*ngubconsGFC1] = gubconsidx;
-	    (*ngubconsGFC1)++;
-	 }
+            gubset->gubconsstatus[gubconsidx] = GUBCONSSTATUS_BELONGSTOSET_GNC1;
+            gubconsGFC1[*ngubconsGFC1] = gubconsidx;
+            (*ngubconsGFC1)++;
+         }
 #else
-	 gubset->gubconsstatus[gubconsidx] = GUBCONSSTATUS_BELONGSTOSET_GNC1;
-	 gubconsGFC1[*ngubconsGFC1] = gubconsidx;
-	 (*ngubconsGFC1)++;
+         gubset->gubconsstatus[gubconsidx] = GUBCONSSTATUS_BELONGSTOSET_GNC1;
+         gubconsGFC1[*ngubconsGFC1] = gubconsidx;
+         (*ngubconsGFC1)++;
 #endif
       }
    }
@@ -3296,9 +3313,11 @@ SCIP_RETCODE getLiftingSequenceGUB(
 
       /* update maximum size of all GUB constraints */
       if( gubset->gubconss[gubconsidx]->gubvarssize > *maxgubvarssize )
-	 *maxgubvarssize = gubset->gubconss[gubconsidx]->gubvarssize;
+         *maxgubvarssize = gubset->gubconss[gubconsidx]->gubvarssize;
 
+#ifndef NDEBUG
       nvarsprocessed++;
+#endif
    }
 
    /* stores remaining part of the GUBs of group GFC1 (GF GUBs) and gets GUB sorting keys corresp. to following ordering
@@ -3314,13 +3333,15 @@ SCIP_RETCODE getLiftingSequenceGUB(
       assert(gubconsidx >= 0 && gubconsidx < ngubconss);
       assert(gubset->gubconss[gubconsidx]->gubvarsstatus[varidx] == GUBVARSTATUS_BELONGSTOSET_F);
 
+#ifndef NDEBUG
       nvarsprocessed++;
+#endif
 
       /* the GUB was already handled (status set and stored in its group) by another variable of the GUB */
       if( gubset->gubconsstatus[gubconsidx] != GUBCONSSTATUS_UNINITIAL )
       {
-	 assert(gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GF
-	      || gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1);
+         assert(gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GF
+            || gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1);
          continue;
       }
 
@@ -3364,14 +3385,16 @@ SCIP_RETCODE getLiftingSequenceGUB(
       assert(gubconsidx >= 0 && gubconsidx < ngubconss);
       assert(gubset->gubconss[gubconsidx]->gubvarsstatus[varidx] == GUBVARSTATUS_BELONGSTOSET_R);
 
+#ifndef NDEBUG
       nvarsprocessed++;
+#endif
 
       /* the GUB was already handled (status set and stored in its group) by another variable of the GUB */
       if( gubset->gubconsstatus[gubconsidx] != GUBCONSSTATUS_UNINITIAL )
       {
-	 assert(gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GR
-	      || gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GF
-	      || gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1);
+         assert(gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GR
+            || gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GF
+            || gubset->gubconsstatus[gubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1);
          continue;
       }
 
@@ -3903,9 +3926,9 @@ void computeMinweightsGUB(
       {
          SCIP_Longint temp;
 
-	 temp = safeAddMinweightsGUB(finished[w1], unfinished[w2]);
-	 if( temp <= minweights[w1+w2] )
-	    minweights[w1+w2] = temp;
+         temp = safeAddMinweightsGUB(finished[w1], unfinished[w2]);
+         if( temp <= minweights[w1+w2] )
+            minweights[w1+w2] = temp;
       }
    }
 }
@@ -4208,7 +4231,7 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
       k = 0;
       if( gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1 )
       {
-	 assert(gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1);
+         assert(gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1);
          assert(gubset->gubconss[liftgubconsidx]->gubvarsstatus[0] == GUBVARSTATUS_BELONGSTOSET_C1);
          assert(ngubconsGNC1 > 0);
 
@@ -4216,26 +4239,26 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
           * are considered for the lifting, i.e., not capacity exceeding
           */
          for( ; k < gubset->gubconss[liftgubconsidx]->ngubvars
-		&& gubset->gubconss[liftgubconsidx]->gubvarsstatus[k] == GUBVARSTATUS_BELONGSTOSET_C1; k++ )
+            && gubset->gubconss[liftgubconsidx]->gubvarsstatus[k] == GUBVARSTATUS_BELONGSTOSET_C1; k++ )
             liftgubvars[k] = gubset->gubconss[liftgubconsidx]->gubvars[k];
          assert(k >= 1);
 
          /* update unfinished table by removing current GNC1 GUB, i.e, remove C1 variable with minimal weight
-	  * unfinished[w] = MAX{unfinished[w], unfinished[w+1] - weight}, "weight" is the minimal weight of current GUB
-	  */
+          * unfinished[w] = MAX{unfinished[w], unfinished[w+1] - weight}, "weight" is the minimal weight of current GUB
+          */
          weight = weights[liftgubvars[0]];
 
-	 weightdiff2 = unfinished[ngubconsGNC1] - weight;
-	 unfinished[ngubconsGNC1] = SCIP_LONGINT_MAX;
+         weightdiff2 = unfinished[ngubconsGNC1] - weight;
+         unfinished[ngubconsGNC1] = SCIP_LONGINT_MAX;
          for( w = ngubconsGNC1-1; w >= 1; w-- )
          {
-	    weightdiff1 = weightdiff2;
-	    weightdiff2 = unfinished[w] - weight;
+            weightdiff1 = weightdiff2;
+            weightdiff2 = unfinished[w] - weight;
 
             if( unfinished[w] < weightdiff1 )
-	       unfinished[w] = weightdiff1;
-	    else
-	       break;
+               unfinished[w] = weightdiff1;
+            else
+               break;
          }
          ngubconsGNC1--;
 
@@ -4247,7 +4270,7 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
        * are therefore not in the unfinished table
        */
       else
-	 assert(gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GF);
+         assert(gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GF);
 
 #ifndef NDEBUG
       nliftgubC1 = k;
@@ -4265,7 +4288,7 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
             weight = weights[liftvar];
             assert(weight > 0);
             assert(liftvar >= 0 && liftvar < nvars);
-	    assert(capacity - weight >= 0);
+            assert(capacity - weight >= 0);
 
             /* put variable into array of variables in GUB that are considered for the lifting,
              *  i.e., not capacity exceeding
@@ -4273,7 +4296,7 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
             liftgubvars[nliftgubvars] = liftvar;
             nliftgubvars++;
 
-	    /* knapsack problem is infeasible:
+            /* knapsack problem is infeasible:
              * sets z = 0
              */
             if( capacity - fixedonesweight - weight < 0 )
@@ -4320,12 +4343,12 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
             liftcoefs[liftvar] = liftcoef;
             assert(liftcoef >= 0 && liftcoef <= (*liftrhs) + 1);
 
-	    /* updates activity of current valid inequality */
+            /* updates activity of current valid inequality */
             (*cutact) += liftcoef * solvals[liftvar];
 
             /* updates sum of all lifting coefficients in GUB */
             sumliftcoef += liftcoefs[liftvar];
-	 }
+         }
          else
             assert(gubset->gubconss[liftgubconsidx]->gubvarsstatus[k] == GUBVARSTATUS_CAPACITYEXCEEDED);
       }
@@ -4338,12 +4361,12 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
        */
       if( sumliftcoef == 0 )
       {
-	 if( gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1 )
-	 {
+         if( gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GNC1 )
+         {
             weight = weights[liftgubvars[0]];
             /* update finished table and minweights table by applying special case of
              * finished[w] = MIN{finished[w], finished[w-1] + weight}, "weight" is the minimal weight of current GUB
-	     * minweights[w] = MIN{minweights[w], minweights[w-1] + weight}, "weight" is the minimal weight of current GUB
+             * minweights[w] = MIN{minweights[w], minweights[w-1] + weight}, "weight" is the minimal weight of current GUB
              */
             for( w = minweightslen-1; w >= 1; w-- )
             {
@@ -4357,7 +4380,7 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
             }
          }
          else
-	    assert(gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GF);
+            assert(gubset->gubconsstatus[liftgubconsidx] == GUBCONSSTATUS_BELONGSTOSET_GF);
 
          continue;
       }
@@ -4392,14 +4415,14 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
          SCIP_Longint minfinished;
 
          for( k = 0; k < nliftgubvars; k++ )
-	 {
-	    liftcoef = liftcoefs[liftgubvars[k]];
-	    weight = weights[liftgubvars[k]];
+         {
+            liftcoef = liftcoefs[liftgubvars[k]];
+            weight = weights[liftgubvars[k]];
 
             if( w < liftcoef )
             {
-	       minfinished = MIN(finished[w], weight);
-	       minminweight = MIN(minweights[w], weight);
+               minfinished = MIN(finished[w], weight);
+               minminweight = MIN(minweights[w], weight);
 
                finished[w] = minfinished;
                minweights[w] = minminweight;
@@ -4419,7 +4442,7 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
                finished[w] = minfinished;
                minweights[w] = minminweight;
             }
-	 }
+         }
       }
       assert(minweights[0] == 0);
    }
@@ -4483,7 +4506,7 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
 
       /* minweight table and activity of current valid inequality will not change, if alpha_{j_i} = 0 */
       if( liftcoef == 0 )
-	 continue;
+         continue;
 
       /* updates activity of current valid inequality */
       (*cutact) += liftcoef * solvals[liftvar];
@@ -4540,13 +4563,13 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
             weight = weights[liftvar];
             assert(weight > 0);
             assert(liftvar >= 0 && liftvar < nvars);
-	    assert(capacity - weight >= 0);
+            assert(capacity - weight >= 0);
             assert((*liftrhs) + 1 >= minweightslen || minweights[(*liftrhs) + 1] > capacity - weight);
 
             /* put variable into array of variables in GUB that are considered for the lifting,
              *  i.e., not capacity exceeding
              */
-	    liftgubvars[nliftgubvars] = liftvar;
+            liftgubvars[nliftgubvars] = liftvar;
             nliftgubvars++;
 
             /* sets z = max { w : 0 <= w <= liftrhs, minweights_i[w] <= a_0 - a_{j_i} } = liftrhs,
@@ -4598,7 +4621,7 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
 
       /* minweight table and activity of current valid inequality will not change if (sum of alpha_{j_i} in GUB) = 0 */
       if( sumliftcoef == 0 )
-	 continue;
+         continue;
 
       /* updates minweight table: minweight_i+1[w] =
        *   min{ minweights_i[w], min{ minweights_i[w - alpha_k]^{+} + a_k : k in GUB_j_i } }
@@ -4641,24 +4664,24 @@ SCIP_RETCODE sequentialUpAndDownLiftingGUB(
    return SCIP_OKAY;
 }
 
-/** lifts given minimal cover inequality 
+/** lifts given minimal cover inequality
  *  \f[
- *    \sum_{j \in C} x_j \leq |C| - 1 
+ *    \sum_{j \in C} x_j \leq |C| - 1
  *  \f]
- *  valid for 
+ *  valid for
  *  \f[
  *    S^0 = \{ x \in {0,1}^{|C|} : \sum_{j \in C} a_j x_j \leq a_0 \}
  *  \f]
- *  to a valid inequality 
+ *  to a valid inequality
  *  \f[
  *    \sum_{j \in C} x_j + \sum_{j \in N \setminus C} \alpha_j x_j \leq |C| - 1
  *  \f]
  *  for
- *  \f[ 
- *    S = \{ x \in {0,1}^{|N|} : \sum_{j \in N} a_j x_j \leq a_0 \}; 
+ *  \f[
+ *    S = \{ x \in {0,1}^{|N|} : \sum_{j \in N} a_j x_j \leq a_0 \};
  *  \f]
  *  uses superadditive up-lifting for the variables in \f$N \setminus C\f$.
- */ 
+ */
 static
 SCIP_RETCODE superadditiveUpLifting(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -4709,8 +4732,8 @@ SCIP_RETCODE superadditiveUpLifting(
    BMSclearMemoryArray(liftcoefs, nvars);
    *cutact = 0.0;
 
-   /* sets lifting coefficient of variables in C, sorts variables in C such that a_1 >= a_2 >= ... >= a_|C| 
-    * and calculates activity of current valid inequality 
+   /* sets lifting coefficient of variables in C, sorts variables in C such that a_1 >= a_2 >= ... >= a_|C|
+    * and calculates activity of current valid inequality
     */
    for( j = 0; j < ncovervars; j++ )
    {
@@ -4755,7 +4778,7 @@ SCIP_RETCODE superadditiveUpLifting(
 
       if( h == 0 )
          liftcoef = h;
-      else 
+      else
       {
          if( weight <= intervalends[h-1] + rhos[h] )
          {
@@ -4767,7 +4790,7 @@ SCIP_RETCODE superadditiveUpLifting(
          }
          else
             liftcoef = h;
-      }      
+      }
 
       /* sets lifting coefficient */
       assert(liftcoefs[liftvar] == 0.0);
@@ -4775,7 +4798,7 @@ SCIP_RETCODE superadditiveUpLifting(
 
       /* updates activity of current valid inequality */
       (*cutact) += liftcoef * solvals[liftvar];
-   } 
+   }
 
    /* frees temporary memory */
    SCIPfreeBufferArray(scip, &rhos);
@@ -4943,7 +4966,7 @@ SCIP_RETCODE separateSequLiftedMinimalCoverInequality(
       SCIPfreeBufferArray(scip, &gubconsGC1);
    }
 
-   /* checks, if lifting yielded a violated cut */
+   /* checks if lifting yielded a violated cut */
    if( SCIPisEfficacious(scip, (cutact - liftrhs)/sqrt((SCIP_Real)MAX(liftrhs, 1))) )
    {
       SCIP_ROW* row;
@@ -5000,7 +5023,7 @@ SCIP_RETCODE separateSequLiftedMinimalCoverInequality(
       }
       SCIP_CALL( SCIPflushRowExtensions(scip, row) );
 
-      /* checks, if cut is violated enough */
+      /* checks if cut is violated enough */
       if( SCIPisCutEfficacious(scip, sol, row) )
       {
          if( cons != NULL )
@@ -5111,7 +5134,7 @@ SCIP_RETCODE separateSequLiftedExtendedWeightInequality(
    SCIP_CALL( sequentialUpAndDownLifting(scip, vars, nvars, ntightened, weights, capacity, solvals, varsT1, varsT2, varsF, varsR,
          nvarsT1, nvarsT2, nvarsF, nvarsR, nvarsT1, liftcoefs, &cutact, &liftrhs) );
 
-   /* checks, if lifting yielded a violated cut */
+   /* checks if lifting yielded a violated cut */
    if( SCIPisEfficacious(scip, (cutact - liftrhs)/sqrt((SCIP_Real)MAX(liftrhs, 1))) )
    {
       SCIP_ROW* row;
@@ -5167,7 +5190,7 @@ SCIP_RETCODE separateSequLiftedExtendedWeightInequality(
       }
       SCIP_CALL( SCIPflushRowExtensions(scip, row) );
 
-      /* checks, if cut is violated enough */
+      /* checks if cut is violated enough */
       if( SCIPisCutEfficacious(scip, sol, row) )
       {
          if( cons != NULL )
@@ -5237,7 +5260,7 @@ SCIP_RETCODE separateSupLiftedMinimalCoverInequality(
          nonmincovervars, nmincovervars, nnonmincovervars, mincoverweight, realliftcoefs, &cutact) );
    liftrhs = nmincovervars - 1;
 
-   /* checks, if lifting yielded a violated cut */
+   /* checks if lifting yielded a violated cut */
    if( SCIPisEfficacious(scip, (cutact - liftrhs)/sqrt((SCIP_Real)MAX(liftrhs, 1))) )
    {
       SCIP_ROW* row;
@@ -5281,7 +5304,7 @@ SCIP_RETCODE separateSupLiftedMinimalCoverInequality(
       }
       SCIP_CALL( SCIPflushRowExtensions(scip, row) );
 
-      /* checks, if cut is violated enough */
+      /* checks if cut is violated enough */
       if( SCIPisCutEfficacious(scip, sol, row) )
       {
          if( cons != NULL )
@@ -5302,7 +5325,7 @@ SCIP_RETCODE separateSupLiftedMinimalCoverInequality(
 
 /** converts given cover C to a minimal cover by removing variables in the reverse order in which the variables were chosen
  *  to be in C, i.e. in the order of non-increasing (1 - x*_j)/a_j, if the transformed separation problem was used to find
- *  C and in the order of non-increasing (1 - x*_j), if the modified transformed separation problem was used to find C; 
+ *  C and in the order of non-increasing (1 - x*_j), if the modified transformed separation problem was used to find C;
  *  note that all variables with x*_j = 1 will be removed last
  */
 static
@@ -5316,7 +5339,7 @@ SCIP_RETCODE makeCoverMinimal(
    int*                  ncovervars,         /**< pointer to store number of cover variables */
    int*                  nnoncovervars,      /**< pointer to store number of noncover variables */
    SCIP_Longint*         coverweight,        /**< pointer to store weight of cover */
-   SCIP_Bool             modtransused        /**< TRUE if mod trans sepa prob was used to find cover */    
+   SCIP_Bool             modtransused        /**< TRUE if mod trans sepa prob was used to find cover */
    )
 {
    SORTKEYPAIR** sortkeypairs;
@@ -5344,9 +5367,9 @@ SCIP_RETCODE makeCoverMinimal(
    SCIP_CALL( SCIPallocBufferArray(scip, &sortkeypairs, nsortkeypairs) );
    SCIP_CALL( SCIPallocBufferArray(scip, &sortkeypairssorted, nsortkeypairs) );
 
-   /* sorts C in the reverse order in which the variables were chosen to be in the cover, i.e. 
-    *   such that (1 - x*_1)/a_1 >= ... >= (1 - x*_|C|)/a_|C|,  if          trans separation problem was used to find C 
-    *   such that (1 - x*_1)     >= ... >= (1 - x*_|C|),        if modified trans separation problem was used to find C 
+   /* sorts C in the reverse order in which the variables were chosen to be in the cover, i.e.
+    *   such that (1 - x*_1)/a_1 >= ... >= (1 - x*_|C|)/a_|C|,  if          trans separation problem was used to find C
+    *   such that (1 - x*_1)     >= ... >= (1 - x*_|C|),        if modified trans separation problem was used to find C
     * note that all variables with x*_j = 1 are in the end of the sorted C, so they will be removed last from C
     */
    assert(*ncovervars == nsortkeypairs);
@@ -5357,8 +5380,8 @@ SCIP_RETCODE makeCoverMinimal(
          SCIP_CALL( SCIPallocBuffer(scip, &(sortkeypairs[j])) ); /*lint !e866 */
          sortkeypairssorted[j] = sortkeypairs[j];
 
-         sortkeypairs[j]->key1 = solvals[covervars[j]]; 
-         sortkeypairs[j]->key2 = (SCIP_Real) weights[covervars[j]]; 
+         sortkeypairs[j]->key1 = solvals[covervars[j]];
+         sortkeypairs[j]->key2 = (SCIP_Real) weights[covervars[j]];
       }
    }
    else
@@ -5398,7 +5421,7 @@ SCIP_RETCODE makeCoverMinimal(
       /* if sum_{i in C} a_i - a_j <= a_0, j cannot be removed from C */
       if( (*coverweight) - weights[covervars[j]] <= capacity )
       {
-	 ++j;
+         ++j;
          continue;
       }
 
@@ -6390,7 +6413,7 @@ SCIP_RETCODE delCoefPos(
    if( consdata->cliquepartitioned )
    {
       assert(consdata->cliquepartition != NULL);
-      /* if the clique number is equal to the number of variables we have only cliques with one element, so we don't 
+      /* if the clique number is equal to the number of variables we have only cliques with one element, so we don't
        * change the clique number */
       if( consdata->cliquepartition[consdata->nvars - 1] != consdata->nvars - 1 )
       {
@@ -6407,7 +6430,7 @@ SCIP_RETCODE delCoefPos(
             int i;
             int cliquenumbefore;
 
-            /* if the old clique number was greater than the new one we have to check that before a bigger clique number 
+            /* if the old clique number was greater than the new one we have to check that before a bigger clique number
              * occurs the same as the old one is still in the cliquepartition */
             if( oldcliqenum > consdata->cliquepartition[pos] )
             {
@@ -6420,12 +6443,12 @@ SCIP_RETCODE delCoefPos(
                      break;
                   }
                /* if we reached the end in the for loop, it means we have deleted the last element of the clique with
-                * the biggest index, so decrease the number of cliques 
+                * the biggest index, so decrease the number of cliques
                 */
                if( i == consdata->nvars )
                   --(consdata->ncliques);
             }
-            /* if the old clique number was smaller than the new one we have to check the front for an element with 
+            /* if the old clique number was smaller than the new one we have to check the front for an element with
              * clique number minus 1 */
             else if( oldcliqenum < consdata->cliquepartition[pos] )
             {
@@ -6454,7 +6477,7 @@ SCIP_RETCODE delCoefPos(
    if( consdata->negcliquepartitioned )
    {
       assert(consdata->negcliquepartition != NULL);
-      /* if the clique number is equal to the number of variables we have only cliques with one element, so we don't 
+      /* if the clique number is equal to the number of variables we have only cliques with one element, so we don't
        * change the clique number */
       if( consdata->negcliquepartition[consdata->nvars-1] != consdata->nvars - 1 )
       {
@@ -6484,12 +6507,12 @@ SCIP_RETCODE delCoefPos(
                      break;
                   }
                /* if we reached the end in the for loop, it means we have deleted the last element of the clique with
-                * the biggest index, so decrease the number of negated cliques 
+                * the biggest index, so decrease the number of negated cliques
                 */
                if( i == consdata->nvars )
                   --(consdata->nnegcliques);
             }
-            /* if the old clique number was smaller than the new one we have to check the front for an element with 
+            /* if the old clique number was smaller than the new one we have to check the front for an element with
              * clique number minus 1 */
             else if( oldcliqenum < consdata->negcliquepartition[pos] )
             {
@@ -6503,7 +6526,7 @@ SCIP_RETCODE delCoefPos(
             else if( pos == consdata->nvars - 1)
             {
                cliquenumbefore = consdata->negcliquepartition[pos];
-               for( i = pos - 1; i >= 0 && i >= cliquenumbefore && consdata->negcliquepartition[i] < cliquenumbefore; --i ); /*lint !e722*/ 
+               for( i = pos - 1; i >= 0 && i >= cliquenumbefore && consdata->negcliquepartition[i] < cliquenumbefore; --i ); /*lint !e722*/
 
                if( i < cliquenumbefore )
                   --(consdata->nnegcliques);
@@ -6561,7 +6584,8 @@ SCIP_RETCODE performVarDeletions(
    assert(conshdlr != NULL);
    assert(conss != NULL);
    assert(nconss >= 0);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* iterate over all constraints */
    for( i = 0; i < nconss; i++ )
@@ -6607,7 +6631,7 @@ SCIP_RETCODE mergeMultiples(
 
    *cutoff = FALSE;
 
-   if( consdata->merged ) 
+   if( consdata->merged )
       return SCIP_OKAY;
 
    if( consdata->nvars <= 1 )
@@ -6618,11 +6642,11 @@ SCIP_RETCODE mergeMultiples(
 
    assert(consdata->vars != NULL || consdata->nvars == 0);
 
-   /* sorting array after indices of variables, that's only for faster merging */ 
-   SCIPsortPtrPtrLongIntInt((void**)consdata->vars, (void**)consdata->eventdata, consdata->weights, 
+   /* sorting array after indices of variables, that's only for faster merging */
+   SCIPsortPtrPtrLongIntInt((void**)consdata->vars, (void**)consdata->eventdata, consdata->weights,
       consdata->cliquepartition, consdata->negcliquepartition, SCIPvarCompActiveAndNegated, consdata->nvars);
 
-   /* knapsack-sorting (decreasing weights) now lost */ 
+   /* knapsack-sorting (decreasing weights) now lost */
    consdata->sorted = FALSE;
 
    v = consdata->nvars - 1;
@@ -7037,7 +7061,7 @@ SCIP_RETCODE stableSort(
    int*                  cliquestartposs,    /**< starting position array for each clique */
    SCIP_Bool             usenegatedclique    /**< should negated or normal clique partition be used */
    )
-{ 
+{
    SCIP_VAR** origvars;
    int norigvars;
    SCIP_Longint* origweights;
@@ -7113,7 +7137,7 @@ SCIP_RETCODE stableSort(
       /* to reach the goal that all variables of each clique will be standing next to each other we will initialize the
        * starting pointers for each clique by adding the number of each clique to the last clique starting pointer
        * e.g. clique1 has 4 elements and clique2 has 3 elements the the starting pointer for clique1 will be the pointer
-       *      to vars[0], the starting pointer to clique2 will be the pointer to vars[4] and to clique3 it will be 
+       *      to vars[0], the starting pointer to clique2 will be the pointer to vars[4] and to clique3 it will be
        *      vars[7]
        *
        */
@@ -7303,7 +7327,7 @@ SCIP_RETCODE applyFixings(
                /* if the new coefficient is smaller than zero, we need to add the negated variable instead and adjust the capacity */
                if( SCIPisNegative(scip, weight * aggrscalars[i]) )
                {
-                  SCIP_CALL( SCIPgetNegatedVar(scip, aggrvars[i], &negvar));
+                  SCIP_CALL( SCIPgetNegatedVar(scip, aggrvars[i], &negvar) );
                   assert(negvar != NULL);
                   SCIP_CALL( addCoef(scip, cons, negvar, (SCIP_Longint)(SCIPfloor(scip, -weight * aggrscalars[i] + 0.5))) );
                   consdata->capacity -= (SCIP_Longint)(SCIPfloor(scip, weight * aggrscalars[i] + 0.5));
@@ -7880,10 +7904,11 @@ SCIP_RETCODE upgradeCons(
       SCIPfreeBufferArray(scip, &consvars);
    }
 
-   SCIP_CALL( SCIPaddCons(scip, newcons) );
-   SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
+   /* add the upgraded constraint to the problem */
+   SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &newcons) );
    ++(*naddconss);
 
+   /* remove the underlying constraint from the problem */
    SCIP_CALL( SCIPdelCons(scip, cons) );
    ++(*ndelconss);
 
@@ -8016,7 +8041,7 @@ SCIP_RETCODE deleteRedundantVars(
       SCIP_CALL( SCIPallocBufferArray(scip, &clqpart, len) );
 
       /* calculate clique partition */
-      SCIP_CALL( SCIPcalcCliquePartition(scip, &(consdata->vars[splitpos+1]), len, clqpart, &nclq) );
+      SCIP_CALL( SCIPcalcCliquePartition(scip, &(consdata->vars[splitpos+1]), len, &conshdlrdata->probtoidxmap, &conshdlrdata->probtoidxmapsize, clqpart, &nclq) );
 
       /* check if we found at least one clique */
       if( nclq < len )
@@ -8078,6 +8103,8 @@ SCIP_RETCODE deleteRedundantVars(
                         SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons),
                         SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
                         SCIPconsIsStickingAtNode(cons)) );
+
+                  /* add the special constraint to the problem */
                   SCIPdebugMsg(scip, " -> adding clique constraint: ");
                   SCIPdebugPrintCons(scip, cliquecons, NULL);
                   SCIP_CALL( SCIPaddCons(scip, cliquecons) );
@@ -8167,7 +8194,6 @@ SCIP_RETCODE detectRedundantVars(
    SCIP_Longint* weights;
    SCIP_Longint capacity;
    SCIP_Longint sum;
-   int noldchgcoefs;
    int nvars;
    int v;
    int w;
@@ -8184,7 +8210,6 @@ SCIP_RETCODE detectRedundantVars(
    assert(consdata->nvars >= 2);
    assert(consdata->weightsum > consdata->capacity);
 
-   noldchgcoefs = *nchgcoefs;
    vars = consdata->vars;
    weights = consdata->weights;
    nvars = consdata->nvars;
@@ -8198,7 +8223,7 @@ SCIP_RETCODE detectRedundantVars(
    assert(v < nvars);
 
    /* all but one variable fit into the knapsack, so we can upgrade this constraint to a logicor */
-   if( v == nvars - 1 )
+   if( SCIPconsGetNUpgradeLocks(cons) == 0 && v == nvars - 1 )
    {
       SCIP_CALL( upgradeCons(scip, cons, ndelconss, naddconss) );
       assert(SCIPconsIsDeleted(cons));
@@ -8213,7 +8238,7 @@ SCIP_RETCODE detectRedundantVars(
       assert(consdata->nvars > 1);
 
       /* all but one variable fit into the knapsack, so we can upgrade this constraint to a logicor */
-      if( v == consdata->nvars - 1 )
+      if( SCIPconsGetNUpgradeLocks(cons) == 0 && v == consdata->nvars - 1 )
       {
          SCIP_CALL( upgradeCons(scip, cons, ndelconss, naddconss) );
          assert(SCIPconsIsDeleted(cons));
@@ -8221,10 +8246,6 @@ SCIP_RETCODE detectRedundantVars(
 
       return SCIP_OKAY;
    }
-
-   /* if we already found some redundant variables, stop here */
-   if( *nchgcoefs > noldchgcoefs )
-      return SCIP_OKAY;
 
    assert(vars == consdata->vars);
    assert(weights == consdata->weights);
@@ -8271,7 +8292,7 @@ SCIP_RETCODE detectRedundantVars(
       /* if all items fit, then delete the whole constraint but create clique constraints which led to this
        * information
        */
-      if( conshdlrdata->disaggregation && w == nvars )
+      if( conshdlrdata->disaggregation && SCIPconsGetNUpgradeLocks(cons) == 0 && w == nvars )
       {
          SCIP_VAR** clqvars;
          int nclqvars;
@@ -8311,6 +8332,8 @@ SCIP_RETCODE detectRedundantVars(
                      SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons),
                      SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
                      SCIPconsIsStickingAtNode(cons)) );
+
+               /* add the special constraint to the problem */
                SCIPdebugMsg(scip, " -> adding clique constraint: ");
                SCIPdebugPrintCons(scip, cliquecons, NULL);
                SCIP_CALL( SCIPaddCons(scip, cliquecons) );
@@ -8320,7 +8343,7 @@ SCIP_RETCODE detectRedundantVars(
          }
 
          /* delete old constraint */
-         SCIP_CALL( SCIPdelConsLocal(scip, cons) );
+         SCIP_CALL( SCIPdelCons(scip, cons) );
          ++(*ndelconss);
 
          SCIPfreeBufferArray(scip, &clqvars);
@@ -8445,6 +8468,9 @@ SCIP_RETCODE dualWeightsTightening(
    assert(nchgsides != NULL);
    assert(naddconss != NULL);
 
+   if( SCIPconsGetNUpgradeLocks(cons) >= 1 )
+      return SCIP_OKAY;
+
 #ifndef NDEBUG
    oldnchgsides = *nchgsides;
 #endif
@@ -8481,10 +8507,11 @@ SCIP_RETCODE dualWeightsTightening(
             SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
             SCIPconsIsStickingAtNode(cons)) );
 
-      SCIP_CALL( SCIPaddCons(scip, newcons) );
-      SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
+      /* add the upgraded constraint to the problem */
+      SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &newcons) );
       ++(*naddconss);
 
+      /* remove the underlying constraint from the problem */
       SCIP_CALL( SCIPdelCons(scip, cons) );
       ++(*ndelconss);
 
@@ -8744,7 +8771,8 @@ SCIP_RETCODE dualWeightsTightening(
 
       return SCIP_OKAY;
    }
-   else /* v < nvars - 1 <=> at least two items with weight smaller than the dual capacity */
+   /* at least two items with weight smaller than the dual capacity */
+   else
    {
       /* @todo generalize the following algorithm for more than two variables */
 
@@ -9411,8 +9439,8 @@ SCIP_RETCODE simplifyInequalities(
    SCIP_Longint oldgcd;
    SCIP_Longint rest;
    SCIP_Longint gcd;
-   int oldnchgcoefs;
-   int oldnchgsides;
+   int oldnchgcoefs;  /* cppcheck-suppress unassignedVariable */
+   int oldnchgsides;  /* cppcheck-suppress unassignedVariable */
    int candpos;
    int candpos2;
    int offsetv;
@@ -10564,9 +10592,11 @@ SCIP_RETCODE tightenWeights(
    /* apply rule (2) (don't apply, if the knapsack has too many items for applying this costly method) */
    if( (presoltiming & SCIP_PRESOLTIMING_MEDIUM) != 0 )
    {
-      if( conshdlrdata->disaggregation && consdata->nvars - pos <= MAX_USECLIQUES_SIZE && consdata->nvars >= 2 &&
-         pos > 0 && (SCIP_Longint)consdata->nvars - pos <= consdata->capacity &&
-         consdata->weights[pos - 1] == consdata->capacity && (pos == consdata->nvars || consdata->weights[pos] == 1) )
+      if( conshdlrdata->disaggregation && SCIPconsGetNUpgradeLocks(cons) == 0
+         && consdata->nvars - pos <= MAX_USECLIQUES_SIZE && consdata->nvars >= 2 && pos > 0
+         && (SCIP_Longint)consdata->nvars - pos <= consdata->capacity
+         && consdata->weights[pos - 1] == consdata->capacity
+         && ( pos == consdata->nvars || consdata->weights[pos] == 1 ) )
       {
          SCIP_VAR** clqvars;
          SCIP_CONS* cliquecons;
@@ -10590,6 +10620,7 @@ SCIP_RETCODE tightenWeights(
                   SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
                   SCIPconsIsStickingAtNode(cons)) );
 
+            /* add the upgraded constraint to the problem */
             SCIP_CALL( SCIPaddCons(scip, cliquecons) );
             SCIP_CALL( SCIPreleaseCons(scip, &cliquecons) );
             ++(*naddconss);
@@ -10607,7 +10638,7 @@ SCIP_RETCODE tightenWeights(
          SCIP_CALL( SCIPallocBufferArray(scip, &clqpart, len) );
 
          /* calculate clique partition */
-         SCIP_CALL( SCIPcalcCliquePartition(scip, &(consdata->vars[pos]), len, clqpart, &nclq) );
+         SCIP_CALL( SCIPcalcCliquePartition(scip, &(consdata->vars[pos]), len, &conshdlrdata->probtoidxmap, &conshdlrdata->probtoidxmapsize, clqpart, &nclq) );
          assert(nclq <= len);
 
 #ifndef NDEBUG
@@ -10648,6 +10679,8 @@ SCIP_RETCODE tightenWeights(
                   SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons),
                   SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
                   SCIPconsIsStickingAtNode(cons)) );
+
+            /* add the special constraint to the problem */
             SCIPdebugMsg(scip, " -> adding clique constraint: ");
             SCIPdebugPrintCons(scip, cliquecons, NULL);
             SCIP_CALL( SCIPaddCons(scip, cliquecons) );
@@ -10833,12 +10866,16 @@ SCIP_RETCODE tightenWeights(
                               SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons),
                               SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
                               SCIPconsIsStickingAtNode(cons)) );
+
+                        /* add the special constraint to the problem */
                         SCIPdebugMsg(scip, " -> adding clique constraint: ");
                         SCIPdebugPrintCons(scip, cliquecons, NULL);
                         SCIP_CALL( SCIPaddCons(scip, cliquecons) );
                         SCIP_CALL( SCIPreleaseCons(scip, &cliquecons) );
+                        ++(*naddconss);
+
+                        /* free clique array */
                         SCIPfreeBufferArray(scip, &cliquevars);
-                        (*naddconss)++;
                      }
                   }
                }
@@ -11055,7 +11092,7 @@ SCIP_RETCODE addNegatedCliques(
             {
                /* if we would take the biggest weight instead of another what would we gain, take weight[v] instead of
                 * weight[w] (which are both in a negated clique) */
-               if( consdata->negcliquepartition[v] == consdata->negcliquepartition[w] 
+               if( consdata->negcliquepartition[v] == consdata->negcliquepartition[w]
                   && consdata->weights[v] > consdata->weights[w] )
                {
                   poscliquevars[nposcliquevars] = consdata->vars[w];
@@ -11122,7 +11159,7 @@ SCIP_RETCODE addNegatedCliques(
                }
             }
          }
-      }   
+      }
    }
 
  TERMINATE:
@@ -11403,12 +11440,12 @@ SCIP_RETCODE addCliques(
 static
 SCIP_DECL_HASHGETKEY(hashGetKeyKnapsackcons)
 {  /*lint --e{715}*/
-   /* the key is the element itself */ 
+   /* the key is the element itself */
    return elem;
 }
 
-/** returns TRUE iff both keys are equal; two constraints are equal if they have the same variables and the 
- * same coefficients 
+/** returns TRUE iff both keys are equal; two constraints are equal if they have the same variables and the
+ * same coefficients
  */
 static
 SCIP_DECL_HASHKEYEQ(hashKeyEqKnapsackcons)
@@ -11425,7 +11462,7 @@ SCIP_DECL_HASHKEYEQ(hashKeyEqKnapsackcons)
    assert(consdata1->sorted);
    assert(consdata2->sorted);
 #ifndef NDEBUG
-   scip = (SCIP*)userptr; 
+   scip = (SCIP*)userptr;
    assert(scip != NULL);
 #endif
 
@@ -11438,16 +11475,16 @@ SCIP_DECL_HASHKEYEQ(hashKeyEqKnapsackcons)
       /* tests if variables are equal */
       if( consdata1->vars[i] != consdata2->vars[i] )
       {
-         assert(SCIPvarCompare(consdata1->vars[i], consdata2->vars[i]) == 1 || 
+         assert(SCIPvarCompare(consdata1->vars[i], consdata2->vars[i]) == 1 ||
             SCIPvarCompare(consdata1->vars[i], consdata2->vars[i]) == -1);
          return FALSE;
       }
-      assert(SCIPvarCompare(consdata1->vars[i], consdata2->vars[i]) == 0); 
+      assert(SCIPvarCompare(consdata1->vars[i], consdata2->vars[i]) == 0);
 
-      /* tests if weights are equal too */  
+      /* tests if weights are equal too */
       if( consdata1->weights[i] != consdata2->weights[i] )
          return FALSE;
-   } 
+   }
 
    return TRUE;
 }
@@ -11470,7 +11507,7 @@ SCIP_DECL_HASHKEYVAL(hashKeyValKnapsackcons)
    assert(consdata->nvars > 0);
 
 #ifndef NDEBUG
-   scip = (SCIP*)userptr; 
+   scip = (SCIP*)userptr;
    assert(scip != NULL);
 #endif
 
@@ -11487,8 +11524,8 @@ SCIP_DECL_HASHKEYVAL(hashKeyValKnapsackcons)
    return SCIPhashSix(consdata->nvars, minidx, mididx, maxidx, firstweight>>32, firstweight);
 }
 
-/** compares each constraint with all other constraints for possible redundancy and removes or changes constraint 
- *  accordingly; in contrast to preprocessConstraintPairs(), it uses a hash table 
+/** compares each constraint with all other constraints for possible redundancy and removes or changes constraint
+ *  accordingly; in contrast to preprocessConstraintPairs(), it uses a hash table
  */
 static
 SCIP_RETCODE detectRedundantConstraints(
@@ -11556,7 +11593,7 @@ SCIP_RETCODE detectRedundantConstraints(
          assert(SCIPconsIsActive(cons1));
          assert(!SCIPconsIsModifiable(cons1));
 
-         /* constraint found: create a new constraint with same coefficients and best left and right hand side; 
+         /* constraint found: create a new constraint with same coefficients and best left and right hand side;
           * delete old constraints afterwards
           */
          consdata1 = SCIPconsGetData(cons1);
@@ -11583,8 +11620,8 @@ SCIP_RETCODE detectRedundantConstraints(
          }
          else
          {
-            consstay = cons1; 
-            consdel = cons0; 
+            consstay = cons1;
+            consdel = cons0;
          }
 
          /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
@@ -11598,7 +11635,7 @@ SCIP_RETCODE detectRedundantConstraints(
       }
       else
       {
-         /* no such constraint in current hash table: insert cons0 into hash table */  
+         /* no such constraint in current hash table: insert cons0 into hash table */
          SCIP_CALL( SCIPhashtableInsert(hashtable, (void*) cons0) );
       }
    }
@@ -11758,7 +11795,7 @@ SCIP_RETCODE preprocessConstraintPairs(
             }
             --v0;
             --v1;
-	    --v;
+            --v;
          }
          else
          {
@@ -11890,26 +11927,26 @@ SCIP_RETCODE createNormalizedKnapsack(
    SCIP_Real             rhs,                /**< right hand side of inequality */
    SCIP_Bool             initial,            /**< should the LP relaxation of constraint be in the initial LP?
                                               *   Usually set to TRUE. Set to FALSE for 'lazy constraints'. */
-   SCIP_Bool             separate,           /**< should the constraint be separated during LP processing? 
+   SCIP_Bool             separate,           /**< should the constraint be separated during LP processing?
                                               *   Usually set to TRUE. */
-   SCIP_Bool             enforce,            /**< should the constraint be enforced during node processing? 
+   SCIP_Bool             enforce,            /**< should the constraint be enforced during node processing?
                                               *   TRUE for model constraints, FALSE for additional, redundant constraints. */
    SCIP_Bool             check,              /**< should the constraint be checked for feasibility?
                                               *   TRUE for model constraints, FALSE for additional, redundant constraints. */
-   SCIP_Bool             propagate,          /**< should the constraint be propagated during node processing? 
+   SCIP_Bool             propagate,          /**< should the constraint be propagated during node processing?
                                               *   Usually set to TRUE. */
-   SCIP_Bool             local,              /**< is constraint only valid locally? 
+   SCIP_Bool             local,              /**< is constraint only valid locally?
                                               *   Usually set to FALSE. Has to be set to TRUE, e.g., for branching constraints. */
-   SCIP_Bool             modifiable,         /**< is constraint modifiable (subject to column generation)? 
+   SCIP_Bool             modifiable,         /**< is constraint modifiable (subject to column generation)?
                                               *   Usually set to FALSE. In column generation applications, set to TRUE if pricing
                                               *   adds coefficients to this constraint. */
    SCIP_Bool             dynamic,            /**< is constraint subject to aging?
-                                              *   Usually set to FALSE. Set to TRUE for own cuts which 
+                                              *   Usually set to FALSE. Set to TRUE for own cuts which
                                               *   are separated as constraints. */
    SCIP_Bool             removable,          /**< should the relaxation be removed from the LP due to aging or cleanup?
                                               *   Usually set to FALSE. Set to TRUE for 'lazy constraints' and 'user cuts'. */
    SCIP_Bool             stickingatnode      /**< should the constraint always be kept at the node where it was added, even
-                                              *   if it may be moved to a more global node? 
+                                              *   if it may be moved to a more global node?
                                               *   Usually set to FALSE. Set to TRUE to for constraints that represent node data. */
    )
 {
@@ -12007,6 +12044,58 @@ SCIP_DECL_LINCONSUPGD(linconsUpgdKnapsack)
    return SCIP_OKAY;
 }
 
+/** adds symmetry information of constraint to a symmetry detection graph */
+static
+SCIP_RETCODE addSymmetryInformation(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries that need to be added */
+   SCIP_CONS*            cons,               /**< constraint */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether symmetry information could be added */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** vars;
+   SCIP_Real* vals;
+   SCIP_Real constant = 0.0;
+   SCIP_Real rhs;
+   int nlocvars;
+   int nvars;
+   int i;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+   assert(graph != NULL);
+   assert(success != NULL);
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+   assert(graph != NULL);
+
+   /* get active variables of the constraint */
+   nvars = SCIPgetNVars(scip);
+   nlocvars = consdata->nvars;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &vars, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &vals, nvars) );
+
+   for( i = 0; i < consdata->nvars; ++i )
+   {
+      vars[i] = consdata->vars[i];
+      vals[i] = (SCIP_Real) consdata->weights[i];
+   }
+
+   SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+   rhs = (SCIP_Real) SCIPgetCapacityKnapsack(scip, cons) - constant;
+
+   SCIP_CALL( SCIPextendPermsymDetectionGraphLinear(scip, graph, vars, vals, nlocvars,
+         cons, -SCIPinfinity(scip), rhs, success) );
+
+   SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
+
+   return SCIP_OKAY;
+}
 
 /*
  * Callback methods of constraint handler
@@ -12019,7 +12108,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyKnapsack)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrKnapsack(scip) );
@@ -12041,6 +12131,7 @@ SCIP_DECL_CONSFREE(consFreeKnapsack)
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
 
+   SCIPfreeBlockMemoryArrayNull(scip, &conshdlrdata->probtoidxmap, conshdlrdata->probtoidxmapsize);
    SCIPfreeBlockMemory(scip, &conshdlrdata);
 
    SCIPconshdlrSetData(conshdlr, NULL);
@@ -12181,7 +12272,6 @@ SCIP_DECL_CONSEXITPRE(consExitpreKnapsack)
 static
 SCIP_DECL_CONSINITSOL(consInitsolKnapsack)
 {  /*lint --e{715}*/
-
    /* add nlrow representation to NLP, if NLP had been constructed */
    if( SCIPisNLPConstructed(scip) )
    {
@@ -12231,7 +12321,8 @@ SCIP_DECL_CONSDELETE(consDeleteKnapsack)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* get event handler */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -12254,10 +12345,11 @@ SCIP_DECL_CONSTRANS(consTransKnapsack)
    SCIP_CONSDATA* targetdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(SCIPgetStage(scip) == SCIP_STAGE_TRANSFORMING);
    assert(sourcecons != NULL);
    assert(targetcons != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    sourcedata = SCIPconsGetData(sourcecons);
    assert(sourcedata != NULL);
@@ -12270,13 +12362,13 @@ SCIP_DECL_CONSTRANS(consTransKnapsack)
 
    /* create target constraint data */
    SCIP_CALL( consdataCreate(scip, &targetdata,
-         sourcedata->nvars, sourcedata->vars, sourcedata->weights, sourcedata->capacity) ); 
+         sourcedata->nvars, sourcedata->vars, sourcedata->weights, sourcedata->capacity) );
 
    /* create target constraint */
    SCIP_CALL( SCIPcreateCons(scip, targetcons, SCIPconsGetName(sourcecons), conshdlr, targetdata,
          SCIPconsIsInitial(sourcecons), SCIPconsIsSeparated(sourcecons), SCIPconsIsEnforced(sourcecons),
          SCIPconsIsChecked(sourcecons), SCIPconsIsPropagated(sourcecons),
-         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons), 
+         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons),
          SCIPconsIsDynamic(sourcecons), SCIPconsIsRemovable(sourcecons), SCIPconsIsStickingAtNode(sourcecons)) );
 
    /* catch events for variables */
@@ -12470,10 +12562,10 @@ SCIP_DECL_CONSENFOPS(consEnfopsKnapsack)
          *result = SCIP_INFEASIBLE;
          return SCIP_OKAY;
       }
-   } 
+   }
    *result = SCIP_FEASIBLE;
 
-   return SCIP_OKAY;  
+   return SCIP_OKAY;
 }
 
 /** feasibility check method of constraint handler for integral solutions */
@@ -12675,7 +12767,7 @@ SCIP_DECL_CONSPRESOL(consPresolKnapsack)
             /* remove again all fixed variables, if further fixings were found */
             if( *nfixedvars > thisnfixedvars )
             {
-               SCIP_CALL(applyFixings(scip, cons, &cutoff));
+               SCIP_CALL( applyFixings(scip, cons, &cutoff) );
                if( cutoff )
                   break;
             }
@@ -12728,7 +12820,7 @@ SCIP_DECL_CONSPRESOL(consPresolKnapsack)
       oldnchgsides = *nchgsides;
       oldnchgcoefs = *nchgcoefs;
 
-      for( c = firstchange; c < nconss && !cutoff && !SCIPisStopped(scip); ++c )
+      for( c = firstchange; c < nconss && !SCIPisStopped(scip); ++c )
       {
          cons = conss[c];
          if( !SCIPconsIsActive(cons) || SCIPconsIsModifiable(cons) )
@@ -12795,6 +12887,10 @@ SCIP_DECL_CONSPRESOL(consPresolKnapsack)
 
             cons = conss[c];
             assert( cons != NULL );
+
+            if( SCIPconsGetNUpgradeLocks(cons) >= 1 )
+               continue;
+
             consdata = SCIPconsGetData(cons);
             assert( consdata != NULL );
 
@@ -12926,8 +13022,8 @@ SCIP_DECL_CONSPRESOL(consPresolKnapsack)
                SCIPprintCons(scip, cardcons, NULL);
                SCIPinfoMessage(scip, NULL, "\n");
 #endif
-               SCIP_CALL( SCIPaddCons(scip, cardcons) );
-               SCIP_CALL( SCIPreleaseCons(scip, &cardcons) );
+               /* add the upgraded constraint to the problem */
+               SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &cardcons) );
                ++(*nupgdconss);
 
                /* delete oknapsack constraint */
@@ -12990,7 +13086,7 @@ SCIP_DECL_CONSRESPROP(consRespropKnapsack)
    {
       for( i = 0; i < consdata->nvars; ++i )
       {
-         if( SCIPvarGetIndex(consdata->vars[i]) == inferinfo ) 
+         if( SCIPvarGetIndex(consdata->vars[i]) == inferinfo )
          {
             assert( SCIPgetVarUbAtIndex(scip, consdata->vars[i], bdchgidx, FALSE) < 0.5 );
             SCIP_CALL( SCIPaddConflictBinvar(scip, consdata->vars[i]) );
@@ -13002,7 +13098,7 @@ SCIP_DECL_CONSRESPROP(consRespropKnapsack)
    else
    {
       /* according to negated cliques the minweightsum and all variables which are fixed to one which led to a fixing of
-       * another negated clique variable to one, the inferinfo was chosen to be the negative of the position in the 
+       * another negated clique variable to one, the inferinfo was chosen to be the negative of the position in the
        * knapsack constraint, see one above call of SCIPinferBinvarCons
        */
       if( inferinfo < 0 )
@@ -13010,7 +13106,7 @@ SCIP_DECL_CONSRESPROP(consRespropKnapsack)
       else
       {
          /* locate the inference variable and calculate the capacity that has to be used up to conclude infervar == 0;
-          * inferinfo stores the position of the inference variable (but maybe the variables were resorted)
+          * inferinfo stores the position of the inference variable (but maybe the variables were re-sorted)
           */
          if( inferinfo < consdata->nvars && consdata->vars[inferinfo] == infervar )
             capsum = consdata->weights[inferinfo];
@@ -13079,7 +13175,6 @@ SCIP_DECL_CONSLOCK(consLockKnapsack)
 static
 SCIP_DECL_CONSACTIVE(consActiveKnapsack)
 {  /*lint --e{715}*/
-
    if( SCIPgetStage(scip) == SCIP_STAGE_SOLVING && SCIPisNLPConstructed(scip) )
    {
       SCIP_CALL( addNlrow(scip, cons) );
@@ -13156,34 +13251,80 @@ SCIP_DECL_CONSPRINT(consPrintKnapsack)
 static
 SCIP_DECL_CONSCOPY(consCopyKnapsack)
 {  /*lint --e{715}*/
+   SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_VAR** sourcevars;
    SCIP_Longint* weights;
-   SCIP_Real* coefs;
    const char* consname;
    int nvars;
-   int v;
 
-   /* get variables and coefficients of the source constraint */
+   assert(scip != NULL);
+   assert(sourcescip != NULL);
+   assert(sourcecons != NULL);
+   assert(valid != NULL);
+
+   conshdlrdata = SCIPconshdlrGetData(sourceconshdlr);
+   assert(conshdlrdata != NULL);
+
+   /* get variables and weights of the source constraint */
    sourcevars = SCIPgetVarsKnapsack(sourcescip, sourcecons);
    nvars = SCIPgetNVarsKnapsack(sourcescip, sourcecons);
    weights = SCIPgetWeightsKnapsack(sourcescip, sourcecons);
 
-   SCIP_CALL( SCIPallocBufferArray(scip, &coefs, nvars) );
-   for( v = 0; v < nvars; ++v )
-      coefs[v] = (SCIP_Real) weights[v];
+   if( conshdlrdata->copytypedcons )
+   {
+      SCIP_VAR** targetvars;
+      int v;
 
-   if( name != NULL )
-      consname = name;
+      *valid = TRUE;
+      assert(nvars >= 0);
+
+      /* allocate target variable array */
+      SCIP_CALL( SCIPallocBufferArray(scip, &targetvars, nvars) );
+
+      /* map source variables to target variables */
+      for( v = 0; v < nvars && *valid; ++v )
+      {
+         SCIP_CALL( SCIPgetVarCopy(sourcescip, scip, sourcevars[v], &targetvars[v], varmap, consmap, global, valid) );
+         assert(!(*valid) || targetvars[v] != NULL);
+      }
+
+      /* only create the target constraint if all variables were successfully copied */
+      if( *valid )
+      {
+         if( name != NULL )
+            consname = name;
+         else
+            consname = SCIPconsGetName(sourcecons);
+
+         SCIP_CALL( SCIPcreateConsKnapsack(scip, cons, consname, nvars, targetvars, weights,
+               SCIPgetCapacityKnapsack(sourcescip, sourcecons),
+               initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
+      }
+
+      SCIPfreeBufferArray(scip, &targetvars);
+   }
    else
-      consname = SCIPconsGetName(sourcecons);
+   {
+      SCIP_Real* coefs;
+      int v;
 
-   /* copy the logic using the linear constraint copy method */
-   SCIP_CALL( SCIPcopyConsLinear(scip, cons, sourcescip, consname, nvars, sourcevars, coefs,
-         -SCIPinfinity(scip), (SCIP_Real) SCIPgetCapacityKnapsack(sourcescip, sourcecons), varmap, consmap, 
-         initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode, global, valid) );
-   assert(cons != NULL);
+      SCIP_CALL( SCIPallocBufferArray(scip, &coefs, nvars) );
+      for( v = 0; v < nvars; ++v )
+         coefs[v] = (SCIP_Real) weights[v];
 
-   SCIPfreeBufferArray(scip, &coefs);
+      if( name != NULL )
+         consname = name;
+      else
+         consname = SCIPconsGetName(sourcecons);
+
+      /* copy the logic using the linear constraint copy method */
+      SCIP_CALL( SCIPcopyConsLinear(scip, cons, sourcescip, consname, nvars, sourcevars, coefs,
+            -SCIPinfinity(scip), (SCIP_Real) SCIPgetCapacityKnapsack(sourcescip, sourcecons), varmap, consmap,
+            initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode, global, valid) );
+      assert(cons != NULL);
+
+      SCIPfreeBufferArray(scip, &coefs);
+   }
 
    return SCIP_OKAY;
 }
@@ -13217,22 +13358,27 @@ SCIP_DECL_CONSPARSE(consParseKnapsack)
 
    while( *str != '\0' )
    {
-      /* try to parse coefficient, and stop if not successful (probably reached <=) */
-      if( sscanf(str, "%" SCIP_LONGINT_FORMAT "%n", &weight, &nread) < 1 )
-         break;
-
+      /* try to parse coefficient, and use 1 if not successful */
+      weight = 1;
+      nread = 0;
+      (void) sscanf(str, "%" SCIP_LONGINT_FORMAT "%n", &weight, &nread);
       str += nread;
-
-      /* skip whitespace */
-      while( isspace((int)*str) )
-         ++str;
 
       /* parse variable name */
       SCIP_CALL( SCIPparseVarName(scip, str, &var, &endptr) );
+
       if( var == NULL )
       {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "unknown variable name at '%s'\n", str);
-         *success = FALSE;
+         endptr = strchr(endptr, '<');
+
+         if( endptr == NULL )
+         {
+            SCIPerrorMessage("no capacity found\n");
+            *success = FALSE;
+         }
+         else
+            str = endptr;
+
          break;
       }
 
@@ -13251,35 +13397,37 @@ SCIP_DECL_CONSPARSE(consParseKnapsack)
       ++nvars;
 
       /* skip whitespace */
-      while( isspace((int)*str) )
-         ++str;
+      SCIP_CALL( SCIPskipSpace((char**)&str) );
    }
 
    if( *success )
    {
-      if( strncmp(str, "<= ", 3) != 0 )
+      if( strncmp(str, "<=", 2) != 0 )
       {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "expected '<= ' at begin of '%s'\n", str);
+         SCIPerrorMessage("expected '<=' at begin of '%s'\n", str);
          *success = FALSE;
       }
       else
       {
-         str += 3;
+         str += 2;
       }
    }
 
    if( *success )
    {
+      /* skip whitespace */
+      SCIP_CALL( SCIPskipSpace((char**)&str) );
+
       /* coverity[secure_coding] */
       if( sscanf(str, "%" SCIP_LONGINT_FORMAT, &capacity) != 1 )
       {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "error parsing capacity from '%s'\n", str);
+         SCIPerrorMessage("error parsing capacity from '%s'\n", str);
          *success = FALSE;
       }
       else
       {
-	 SCIP_CALL( SCIPcreateConsKnapsack(scip, cons, name, nvars, vars, weights, capacity,
-	       initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
+         SCIP_CALL( SCIPcreateConsKnapsack(scip, cons, name, nvars, vars, weights, capacity,
+               initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
       }
    }
 
@@ -13322,6 +13470,24 @@ SCIP_DECL_CONSGETNVARS(consGetNVarsKnapsack)
 
    (*nvars) = consdata->nvars;
    (*success) = TRUE;
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETPERMSYMGRAPH(consGetPermsymGraphKnapsack)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_PERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the signed permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(consGetSignedPermsymGraphKnapsack)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_SIGNPERM, cons, graph, success) );
 
    return SCIP_OKAY;
 }
@@ -13410,6 +13576,8 @@ SCIP_RETCODE SCIPincludeConshdlrKnapsack(
    conshdlrdata->eventhdlr = NULL;
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip, &(conshdlrdata->eventhdlr), EVENTHDLR_NAME, EVENTHDLR_DESC,
          eventExecKnapsack, eventhdlrdata) );
+   conshdlrdata->probtoidxmap = NULL;
+   conshdlrdata->probtoidxmapsize = 0;
 
    /* get event handler for bound change events */
    if( conshdlrdata->eventhdlr == NULL )
@@ -13452,6 +13620,8 @@ SCIP_RETCODE SCIPincludeConshdlrKnapsack(
          CONSHDLR_SEPAPRIORITY, CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransKnapsack) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxKnapsack) );
+   SCIP_CALL( SCIPsetConshdlrGetPermsymGraph(scip, conshdlr, consGetPermsymGraphKnapsack) );
+   SCIP_CALL( SCIPsetConshdlrGetSignedPermsymGraph(scip, conshdlr, consGetSignedPermsymGraphKnapsack) );
 
    if( SCIPfindConshdlr(scip,"linear") != NULL )
    {
@@ -13506,7 +13676,7 @@ SCIP_RETCODE SCIPincludeConshdlrKnapsack(
          &conshdlrdata->presolpairwise, TRUE, DEFAULT_PRESOLPAIRWISE, NULL, NULL) );
    SCIP_CALL( SCIPaddBoolParam(scip,
          "constraints/" CONSHDLR_NAME "/presolusehashing",
-         "should hash table be used for detecting redundant constraints in advance", 
+         "should hash table be used for detecting redundant constraints in advance",
          &conshdlrdata->presolusehashing, TRUE, DEFAULT_PRESOLUSEHASHING, NULL, NULL) );
    SCIP_CALL( SCIPaddBoolParam(scip,
          "constraints/" CONSHDLR_NAME "/dualpresolving",
@@ -13539,6 +13709,11 @@ SCIP_RETCODE SCIPincludeConshdlrKnapsack(
          "if TRUE then try to update knapsack constraints to cardinality constraints",
          &conshdlrdata->upgdcardinality, TRUE, DEFAULT_UPGDCARDINALITY, NULL, NULL) );
 #endif
+   SCIP_CALL( SCIPaddBoolParam(scip,
+         "constraints/" CONSHDLR_NAME "/copytypedcons",
+         "should knapsack constraints be copied as knapsack instead of as linear constraints?",
+         &conshdlrdata->copytypedcons, TRUE, DEFAULT_COPYTYPEDCONS, NULL, NULL) );
+
    return SCIP_OKAY;
 }
 
@@ -13583,6 +13758,7 @@ SCIP_RETCODE SCIPcreateConsKnapsack(
    SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_CONSHDLR* conshdlr;
    SCIP_CONSDATA* consdata;
+   int i;
 
    /* find the knapsack constraint handler */
    conshdlr = SCIPfindConshdlr(scip, CONSHDLR_NAME);
@@ -13590,6 +13766,17 @@ SCIP_RETCODE SCIPcreateConsKnapsack(
    {
       SCIPerrorMessage("knapsack constraint handler not found\n");
       return SCIP_PLUGINNOTFOUND;
+   }
+
+   /* check whether all variables are binary */
+   assert(vars != NULL || nvars == 0);
+   for( i = 0; i < nvars; ++i )
+   {
+      if( !SCIPvarIsBinary(vars[i]) )
+      {
+         SCIPerrorMessage("item <%s> is not binary\n", SCIPvarGetName(vars[i]));
+         return SCIP_INVALIDDATA;
+      }
    }
 
    /* get event handler */
@@ -13651,11 +13838,7 @@ SCIP_RETCODE SCIPaddCoefKnapsack(
    assert(var != NULL);
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack constraint\n");
-      return SCIP_INVALIDDATA;
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDDATA );
 
    SCIP_CALL( addCoef(scip, cons, var, weight) );
 
@@ -13672,12 +13855,7 @@ SCIP_Longint SCIPgetCapacityKnapsack(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack constraint\n");
-      SCIPABORT();
-      return 0;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, 0 );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -13699,11 +13877,7 @@ SCIP_RETCODE SCIPchgCapacityKnapsack(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack constraint\n");
-      return SCIP_INVALIDDATA;
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDDATA );
 
    if( SCIPgetStage(scip) != SCIP_STAGE_PROBLEM )
    {
@@ -13729,12 +13903,7 @@ int SCIPgetNVarsKnapsack(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack constraint\n");
-      SCIPABORT();
-      return -1;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, -1 );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -13752,12 +13921,7 @@ SCIP_VAR** SCIPgetVarsKnapsack(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -13775,12 +13939,7 @@ SCIP_Longint* SCIPgetWeightsKnapsack(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -13798,12 +13957,7 @@ SCIP_Real SCIPgetDualsolKnapsack(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -13824,12 +13978,7 @@ SCIP_Real SCIPgetDualfarkasKnapsack(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack constraint\n");
-      SCIPABORT();
-      return SCIP_INVALID;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALID );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -13852,12 +14001,7 @@ SCIP_ROW* SCIPgetRowKnapsack(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a knapsack\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -13865,11 +14009,43 @@ SCIP_ROW* SCIPgetRowKnapsack(
    return consdata->row;
 }
 
+/** creates and returns the row of the given knapsack constraint */
+SCIP_RETCODE SCIPcreateRowKnapsack(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS*            cons                /**< constraint data */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   int i;
+
+   assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_ERROR );
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+   assert(consdata->row == NULL);
+
+   SCIP_CALL( SCIPcreateEmptyRowCons(scip, &consdata->row, cons, SCIPconsGetName(cons),
+         -SCIPinfinity(scip), (SCIP_Real)consdata->capacity,
+         SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons), SCIPconsIsRemovable(cons)) );
+
+   SCIP_CALL( SCIPcacheRowExtensions(scip, consdata->row) );
+   for( i = 0; i < consdata->nvars; ++i )
+   {
+      SCIP_CALL( SCIPaddVarToRow(scip, consdata->row, consdata->vars[i], (SCIP_Real)consdata->weights[i]) );
+   }
+   SCIP_CALL( SCIPflushRowExtensions(scip, consdata->row) );
+
+   return SCIP_OKAY;
+}
+
 /** cleans up (multi-)aggregations and fixings from knapsack constraints */
 SCIP_RETCODE SCIPcleanupConssKnapsack(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_Bool             onlychecked,        /**< should only checked constraints be cleaned up? */
-   SCIP_Bool*            infeasible          /**< pointer to return whether the problem was detected to be infeasible */
+   SCIP_Bool*            infeasible,         /**< pointer to return whether the problem was detected to be infeasible */
+   int*                  ndelconss           /**< pointer to count number of deleted constraints */
    )
 {
    SCIP_CONSHDLR* conshdlr;
@@ -13887,12 +14063,19 @@ SCIP_RETCODE SCIPcleanupConssKnapsack(
    nconss = onlychecked ? SCIPconshdlrGetNCheckConss(conshdlr) : SCIPconshdlrGetNActiveConss(conshdlr);
    conss = onlychecked ? SCIPconshdlrGetCheckConss(conshdlr) : SCIPconshdlrGetConss(conshdlr);
 
-   for( i = 0; i < nconss; ++i )
+   /* loop backwards since then deleted constraints do not interfere with the loop */
+   for( i = nconss - 1; i >= 0; --i )
    {
       SCIP_CALL( applyFixings(scip, conss[i], infeasible) );
 
       if( *infeasible )
          break;
+
+      if( SCIPconsGetData(conss[i])->nvars >= 1 )
+         continue;
+
+      SCIP_CALL( SCIPdelCons(scip, conss[i]) );
+      ++(*ndelconss);
    }
 
    return SCIP_OKAY;

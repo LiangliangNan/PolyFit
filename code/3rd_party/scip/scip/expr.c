@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -40,11 +40,12 @@
 #include "scip/clock.h"
 #include "scip/set.h"
 #include "scip/pub_var.h"
+#include "scip/pub_message.h"
 #include "scip/sol.h"
 #include "scip/tree.h"
 #include "scip/struct_set.h"
 #include "scip/struct_stat.h"
-#include "scip/nlpi_ipopt.h" /* for LAPACK */
+#include "scip/lapack_calls.h"
 
 /*lint -e440*/
 /*lint -e441*/
@@ -268,6 +269,7 @@ SCIP_RETCODE evalAndDiff(
 #undef SCIPexprhdlrSetSimplify
 #undef SCIPexprhdlrSetReverseProp
 #undef SCIPexprhdlrSetEstimate
+#undef SCIPexprhdlrSetGetSymdata
 #undef SCIPexprhdlrGetName
 #undef SCIPexprhdlrGetDescription
 #undef SCIPexprhdlrGetPrecedence
@@ -380,10 +382,8 @@ void SCIPexprhdlrSetCopyFreeHdlr(
 /** set the expression handler callbacks to copy and free expression data */
 void SCIPexprhdlrSetCopyFreeData(
    SCIP_EXPRHDLR*        exprhdlr,           /**< expression handler */
-   SCIP_DECL_EXPRCOPYDATA((*copydata)),      /**< expression data copy callback (can be NULL for expressions
-                                                  without data) */
-   SCIP_DECL_EXPRFREEDATA((*freedata))       /**< expression data free callback (can be NULL if data does not
-                                                  need to be freed) */
+   SCIP_DECL_EXPRCOPYDATA((*copydata)),      /**< expression data copy callback (can be NULL for expressions without data) */
+   SCIP_DECL_EXPRFREEDATA((*freedata))       /**< expression data free callback (can be NULL if data does not need to be freed) */
    )
 {  /*lint --e{715}*/
    assert(exprhdlr != NULL);
@@ -515,6 +515,17 @@ void SCIPexprhdlrSetReverseProp(
    assert(exprhdlr != NULL);
 
    exprhdlr->reverseprop = reverseprop;
+}
+
+/** set the symmetry information callback of an expression handler */
+void SCIPexprhdlrSetGetSymdata(
+   SCIP_EXPRHDLR*        exprhdlr,           /**< expression handler */
+   SCIP_DECL_EXPRGETSYMDATA((*getsymdata))   /**< symmetry information callback (can be NULL) */
+   )
+{
+   assert(exprhdlr != NULL);
+
+   exprhdlr->getsymdata = getsymdata;
 }
 
 /** set the estimation callbacks of an expression handler */
@@ -668,6 +679,16 @@ SCIP_Bool SCIPexprhdlrHasReverseProp(
    assert(exprhdlr != NULL);
 
    return exprhdlr->reverseprop != NULL;
+}
+
+/** returns whether expression handler implements the symmetry information callback */
+SCIP_Bool SCIPexprhdlrHasGetSymData(
+   SCIP_EXPRHDLR*        exprhdlr            /**< expression handler */
+   )
+{
+   assert(exprhdlr != NULL);
+
+   return exprhdlr->getsymdata != NULL;
 }
 
 /** compares two expression handler w.r.t. their name */
@@ -1063,21 +1084,21 @@ SCIP_RETCODE SCIPexprhdlrIntegralityExpr(
    SCIP_EXPRHDLR*        exprhdlr,           /**< expression handler */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_EXPR*            expr,               /**< expression to check integrality for */
-   SCIP_Bool*            isintegral          /**< buffer to store whether expression is integral */
+   SCIP_IMPLINTTYPE*     integrality         /**< buffer to store the integrality level of the expression */
    )
 {
    assert(exprhdlr != NULL);
    assert(set != NULL);
    assert(expr != NULL);
    assert(expr->exprhdlr == exprhdlr);
-   assert(isintegral != NULL);
+   assert(integrality != NULL);
 
-   *isintegral = FALSE;
+   *integrality = SCIP_IMPLINTTYPE_NONE;
 
    /* check whether the expression handler implements the monotonicity callback */
    if( exprhdlr->integrality != NULL )
    {
-      SCIP_CALL( exprhdlr->integrality(set->scip, expr, isintegral) );
+      SCIP_CALL( exprhdlr->integrality(set->scip, expr, integrality) );
    }
 
    return SCIP_OKAY;
@@ -1260,7 +1281,7 @@ SCIP_RETCODE SCIPexprhdlrBwDiffExpr(
    )
 {
    SCIP_Real* origchildrenvals;
-   SCIP_Real origexprval;
+   SCIP_Real origexprval = SCIP_INVALID;
    int c;
 
    assert(exprhdlr != NULL);
@@ -1311,7 +1332,7 @@ SCIP_RETCODE SCIPexprhdlrBwDiffExpr(
          BMSfreeBufferMemoryArray(bufmem, &origchildrenvals);
       }
 
-      expr->evalvalue = origexprval;   /*lint !e644*/
+      expr->evalvalue = origexprval;
    }
 
    return SCIP_OKAY;
@@ -1369,13 +1390,10 @@ SCIP_RETCODE SCIPexprhdlrEvalFwDiffExpr(
    SCIP_EXPR*            expr,               /**< expression to be evaluated */
    SCIP_Real*            val,                /**< buffer to store value of expression */
    SCIP_Real*            dot,                /**< buffer to store derivative value */
-   SCIP_Real*            childrenvals,       /**< values for children, or NULL if values stored in children should
-                                                  be used */
+   SCIP_Real*            childrenvals,       /**< values for children, or NULL if values stored in children should be used */
    SCIP_SOL*             sol,                /**< solution that is evaluated (can be NULL) */
-   SCIP_Real*            childrendirs,       /**< directional derivatives for children, or NULL if dot-values stored
-                                                  in children should be used */
-   SCIP_SOL*             direction           /**< direction of the derivative (useful only for var expressions, can
-                                                  be NULL if childrendirs is given) */
+   SCIP_Real*            childrendirs,       /**< directional derivatives for children, or NULL if dot-values stored in children should be used */
+   SCIP_SOL*             direction           /**< direction of the derivative (useful only for var expressions, can be NULL if childrendirs is given) */
    )
 {
    SCIP_Real origval;
@@ -1664,10 +1682,8 @@ SCIP_RETCODE SCIPexprhdlrReversePropExpr(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_EXPR*            expr,               /**< expression to propagate */
    SCIP_INTERVAL         bounds,             /**< the bounds on the expression that should be propagated */
-   SCIP_INTERVAL*        childrenbounds,     /**< array to store computed bounds for children, initialized with
-                                                  current activity */
-   SCIP_Bool*            infeasible          /**< buffer to store whether a children bounds were propagated to
-                                                  an empty interval */
+   SCIP_INTERVAL*        childrenbounds,     /**< array to store computed bounds for children, initialized with current activity */
+   SCIP_Bool*            infeasible          /**< buffer to store whether a children bounds were propagated to an empty interval */
    )
 {
    assert(exprhdlr != NULL);
@@ -2059,20 +2075,20 @@ SCIP_RETCODE SCIPexprRelease(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< dynamic problem statistics */
    BMS_BLKMEM*           blkmem,             /**< block memory */
-   SCIP_EXPR**           rootexpr            /**< pointer to expression */
+   SCIP_EXPR**           expr                /**< pointer to expression */
    )
 {
    SCIP_EXPRITER* it;
-   SCIP_EXPR* expr;
+   SCIP_EXPR* expr2;
 
-   assert(rootexpr != NULL);
-   assert(*rootexpr != NULL);
-   assert((*rootexpr)->nuses > 0);
+   assert(expr != NULL);
+   assert(*expr != NULL);
+   assert((*expr)->nuses > 0);
 
-   if( (*rootexpr)->nuses > 1 )
+   if( (*expr)->nuses > 1 )
    {
-      --(*rootexpr)->nuses;
-      *rootexpr = NULL;
+      --(*expr)->nuses;
+      *expr = NULL;
 
       return SCIP_OKAY;
    }
@@ -2082,33 +2098,33 @@ SCIP_RETCODE SCIPexprRelease(
    /* call ownerfree callback, if given
     * we intentially call this also if ownerdata is NULL, so owner can be notified without storing data
     */
-   if( (*rootexpr)->ownerfree != NULL )
+   if( (*expr)->ownerfree != NULL )
    {
-      SCIP_CALL( (*rootexpr)->ownerfree(set->scip, *rootexpr, &(*rootexpr)->ownerdata) );
-      assert((*rootexpr)->ownerdata == NULL);
+      SCIP_CALL( (*expr)->ownerfree(set->scip, *expr, &(*expr)->ownerdata) );
+      assert((*expr)->ownerdata == NULL);
    }
 
    /* free quadratic info */
-   SCIPexprFreeQuadratic(blkmem, *rootexpr);
+   SCIPexprFreeQuadratic(blkmem, *expr);
 
    /* free expression data */
-   if( (*rootexpr)->exprdata != NULL )
+   if( (*expr)->exprdata != NULL )
    {
-      assert((*rootexpr)->exprhdlr->freedata != NULL);
-      SCIP_CALL( (*rootexpr)->exprhdlr->freedata(set->scip, *rootexpr) );
+      assert((*expr)->exprhdlr->freedata != NULL);
+      SCIP_CALL( (*expr)->exprhdlr->freedata(set->scip, *expr) );
    }
 
    /* now release and free children, where no longer in use */
    SCIP_CALL( SCIPexpriterCreate(stat, blkmem, &it) );
-   SCIP_CALL( SCIPexpriterInit(it, *rootexpr, SCIP_EXPRITER_DFS, TRUE) );
+   SCIP_CALL( SCIPexpriterInit(it, *expr, SCIP_EXPRITER_DFS, TRUE) );
    SCIPexpriterSetStagesDFS(it, SCIP_EXPRITER_VISITINGCHILD | SCIP_EXPRITER_VISITEDCHILD);
-   for( expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it) ; )
+   for( expr2 = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it) ; )
    {
       /* expression should be used by its parent and maybe by the iterator (only the root!)
        * in VISITEDCHILD we assert that expression is only used by its parent
        */
-      assert(expr != NULL);
-      assert(0 <= expr->nuses && expr->nuses <= 2);
+      assert(expr2 != NULL);
+      assert(0 <= expr2->nuses && expr2->nuses <= 2);
 
       switch( SCIPexpriterGetStageDFS(it) )
       {
@@ -2124,7 +2140,7 @@ SCIP_RETCODE SCIPexprRelease(
             {
                /* child is not going to be freed: just release it */
                SCIP_CALL( SCIPexprRelease(set, stat, blkmem, &child) );
-               expr = SCIPexpriterSkipDFS(it);
+               expr2 = SCIPexpriterSkipDFS(it);
                continue;
             }
 
@@ -2165,7 +2181,7 @@ SCIP_RETCODE SCIPexprRelease(
 
             /* free child expression */
             SCIP_CALL( freeExpr(blkmem, &child) );
-            expr->children[SCIPexpriterGetChildIdxDFS(it)] = NULL;
+            expr2->children[SCIPexpriterGetChildIdxDFS(it)] = NULL;
 
             break;
          }
@@ -2175,13 +2191,13 @@ SCIP_RETCODE SCIPexprRelease(
             break;
       }
 
-      expr = SCIPexpriterGetNext(it);
+      expr2 = SCIPexpriterGetNext(it);
    }
 
    SCIPexpriterFree(&it);
 
    /* handle the root expr separately: free its children and itself here */
-   SCIP_CALL( freeExpr(blkmem, rootexpr) );
+   SCIP_CALL( freeExpr(blkmem, expr) );
 
    return SCIP_OKAY;
 }
@@ -2389,7 +2405,7 @@ SCIP_RETCODE SCIPexprPrintDot(
       /* make up some color from the expression type (it's name) */
       color = 0.0;
       for( c = 0; expr->exprhdlr->name[c] != '\0'; ++c )
-         color += (tolower(expr->exprhdlr->name[c]) - 'a') / 26.0;
+         color += (tolower((unsigned char)expr->exprhdlr->name[c]) - 'a') / 26.0;
       color = SCIPsetFrac(set, color);
       fprintf(printdata->file, "n%p [fillcolor=\"%g,%g,%g\", label=\"", (void*)expr, color, color, color);
 
@@ -2568,17 +2584,17 @@ SCIP_RETCODE SCIPexprDismantle(
                SCIP_VAR* var;
 
                var = SCIPgetVarExprVar(expr);
-               SCIPmessageFPrintInfo(messagehdlr, file, "%s in [%g, %g]", SCIPvarGetName(var), SCIPvarGetLbLocal(var),
+               SCIPmessageFPrintInfo(messagehdlr, file, "%s in [%.15g, %.15g]", SCIPvarGetName(var), SCIPvarGetLbLocal(var),
                   SCIPvarGetUbLocal(var));
             }
             else if( SCIPexprIsSum(set, expr) )
-               SCIPmessageFPrintInfo(messagehdlr, file, "%g", SCIPgetConstantExprSum(expr));
+               SCIPmessageFPrintInfo(messagehdlr, file, "%.15g", SCIPgetConstantExprSum(expr));
             else if( SCIPexprIsProduct(set, expr) )
-               SCIPmessageFPrintInfo(messagehdlr, file, "%g", SCIPgetCoefExprProduct(expr));
+               SCIPmessageFPrintInfo(messagehdlr, file, "%.15g", SCIPgetCoefExprProduct(expr));
             else if( SCIPexprIsValue(set, expr) )
-               SCIPmessageFPrintInfo(messagehdlr, file, "%g", SCIPgetValueExprValue(expr));
+               SCIPmessageFPrintInfo(messagehdlr, file, "%.15g", SCIPgetValueExprValue(expr));
             else if( SCIPexprIsPower(set, expr) || strcmp(expr->exprhdlr->name, "signpower") == 0)
-               SCIPmessageFPrintInfo(messagehdlr, file, "%g", SCIPgetExponentExprPow(expr));
+               SCIPmessageFPrintInfo(messagehdlr, file, "%.15g", SCIPgetExponentExprPow(expr));
 
             SCIPmessageFPrintInfo(messagehdlr, file, "\n");
 
@@ -2598,7 +2614,7 @@ SCIP_RETCODE SCIPexprDismantle(
             if( SCIPexprIsSum(set, expr) )
             {
                SCIPmessageFPrintInfo(messagehdlr, file, "%*s   ", nspaces, "");
-               SCIPmessageFPrintInfo(messagehdlr, file, "[coef]: %g\n", SCIPgetCoefsExprSum(expr)[SCIPexpriterGetChildIdxDFS(it)]);
+               SCIPmessageFPrintInfo(messagehdlr, file, "[coef]: %.15g\n", SCIPgetCoefsExprSum(expr)[SCIPexpriterGetChildIdxDFS(it)]);
             }
 
             break;
@@ -2774,6 +2790,7 @@ SCIP_RETCODE SCIPexprEvalGradient(
    for( expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
    {
       assert(expr->evalvalue != SCIP_INVALID);
+      assert(expr->derivative != SCIP_INVALID);
 
       child = SCIPexpriterGetChildExprDFS(it);
       assert(child != NULL);
@@ -2801,6 +2818,8 @@ SCIP_RETCODE SCIPexprEvalGradient(
             rootexpr->derivative = SCIP_INVALID;
             break;
          }
+
+         assert(SCIPisFinite(derivative));  /* ensured in SCIPexprhdlrBwDiffExpr */
       }
 
       /* update partial derivative stored in the child expression
@@ -2811,6 +2830,14 @@ SCIP_RETCODE SCIPexprEvalGradient(
          child->derivative = expr->derivative * derivative;
       else
          child->derivative += expr->derivative * derivative;
+
+      /* even with expr->derivative and derivative being finite, the product may under- or overflow */
+      if( !SCIPisFinite(child->derivative) )
+      {
+         child->derivative = SCIP_INVALID;
+         rootexpr->derivative = SCIP_INVALID;
+         break;
+      }
    }
 
    SCIPexpriterFree(&it);
@@ -3018,7 +3045,7 @@ SCIP_RETCODE SCIPexprEvalActivity(
              * use SCIPceil and SCIPfloor for now the default intevalVar does not relax variables, so can omit
              * expressions without children (constants should be ok, too)
              */
-            if( expr->isintegral && expr->nchildren > 0 )
+            if( expr->integrality != SCIP_IMPLINTTYPE_NONE && expr->nchildren > 0 )
             {
                if( expr->activity.inf > -SCIP_INTERVAL_INFINITY )
                   expr->activity.inf = SCIPsetCeil(set, expr->activity.inf);
@@ -3260,6 +3287,35 @@ SCIP_RETCODE SCIPexprSimplify(
    return SCIP_OKAY;
 }
 
+/** method to retrieve symmetry information from an expression
+ *
+ *  @see SCIPgetSymDataExpr
+ */
+SCIP_RETCODE SCIPexprGetSymData(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_EXPR*            expr,               /**< expression from which information is retrieved */
+   SYM_EXPRDATA**        symdata             /**< buffer to store symmetry information */
+   )
+{
+   SCIP_EXPRHDLR* exprhdlr;
+
+   assert(set != NULL);
+   assert(expr != NULL);
+   assert(symdata != NULL);
+
+   exprhdlr = SCIPexprGetHdlr(expr);
+   assert(exprhdlr != NULL);
+
+   if( exprhdlr->getsymdata != NULL )
+   {
+      SCIP_CALL( exprhdlr->getsymdata(set->scip, expr, symdata) );
+   }
+   else
+      *symdata = NULL;
+
+   return SCIP_OKAY;
+}
+
 /** checks whether an expression is quadratic
  *
  * An expression is quadratic if it is either a power expression with exponent 2.0, a product of two expressions,
@@ -3355,9 +3411,14 @@ SCIP_RETCODE SCIPexprCheckQuadratic(
    for( c = 0; c < SCIPexprGetNChildren(expr); ++c )
    {
       SCIP_EXPR* child;
+      SCIP_Real coef;
 
       child = SCIPexprGetChildren(expr)[c];
       assert(child != NULL);
+
+      coef = SCIPgetCoefsExprSum(expr)[c];
+      if( coef == 0.0 )
+         continue;
 
       if( SCIPexprIsPower(set, child) && SCIPgetExponentExprPow(child) == 2.0 ) /* quadratic term */
       {
@@ -3419,10 +3480,11 @@ SCIP_RETCODE SCIPexprCheckQuadratic(
       SCIP_Real coef;
 
       child = SCIPexprGetChildren(expr)[c];
-      coef = SCIPgetCoefsExprSum(expr)[c];
-
       assert(child != NULL);
-      assert(coef != 0.0);
+
+      coef = SCIPgetCoefsExprSum(expr)[c];
+      if( coef == 0.0 )
+         continue;
 
       if( SCIPexprIsPower(set, child) && SCIPgetExponentExprPow(child) == 2.0 ) /* quadratic term */
       {
@@ -3557,7 +3619,8 @@ void SCIPexprFreeQuadratic(
    BMSfreeBlockMemoryArrayNull(blkmem, &expr->quaddata->lincoefs, expr->quaddata->nlinexprs);
    BMSfreeBlockMemoryArrayNull(blkmem, &expr->quaddata->bilinexprterms, expr->quaddata->nbilinexprterms);
    BMSfreeBlockMemoryArrayNull(blkmem, &expr->quaddata->eigenvalues, n);
-   BMSfreeBlockMemoryArrayNull(blkmem, &expr->quaddata->eigenvectors, n * n);  /*lint !e647*/
+   if( expr->quaddata->eigenvectors != NULL )  /* check for NULL here before calculating n*n to avoid (harmless) overflow in case of large n */
+      BMSfreeBlockMemoryArray(blkmem, &expr->quaddata->eigenvectors, n * n);  /*lint !e647*/
 
    for( i = 0; i < n; ++i )
    {
@@ -3629,10 +3692,10 @@ SCIP_RETCODE SCIPexprComputeQuadraticCurvature(
    n  = quaddata->nquadexprs;
 
    /* do not check curvature if nn will be too large
-    * we want nn * sizeof(real) to fit into an unsigned int, so n must be <= sqrt(unit_max/sizeof(real))
-    * sqrt(2*214748364/8) = 7327.1475350234
+    * we want nn * sizeof(real) to fit into an unsigned int, so n must be <= sqrt(uint_max/sizeof(real))
+    * sqrt(4294967295/8) = 23170.47500322339
     */
-   if( n > 7000 )
+   if( n > 23000 )
    {
       SCIPmessageFPrintVerbInfo(messagehdlr, set->disp_verblevel, SCIP_VERBLEVEL_FULL, NULL,
             "number of quadratic variables is too large (%d) to check the curvature\n", n);
@@ -3641,7 +3704,7 @@ SCIP_RETCODE SCIPexprComputeQuadraticCurvature(
 
    /* TODO do some simple tests first; like diagonal entries don't change sign, etc */
 
-   if( !SCIPisIpoptAvailableIpopt() )
+   if( ! SCIPlapackIsAvailable() )
       return SCIP_OKAY;
 
    nn = n * n;
@@ -3729,7 +3792,7 @@ SCIP_RETCODE SCIPexprComputeQuadraticCurvature(
    }
 
    /* compute eigenvalues */
-   if( SCIPcallLapackDsyevIpopt(storeeigeninfo, n, matrix, alleigval) != SCIP_OKAY )
+   if( SCIPlapackComputeEigenvalues(bufmem, storeeigeninfo, n, matrix, alleigval) != SCIP_OKAY )
    {
       SCIPmessagePrintWarning(messagehdlr, "Failed to compute eigenvalues of quadratic coefficient "
             "matrix --> don't know curvature\n");
@@ -3789,6 +3852,7 @@ CLEANUP:
 #undef SCIPexprSetActivity
 #undef SCIPexprGetCurvature
 #undef SCIPexprSetCurvature
+#undef SCIPexprGetIntegrality
 #undef SCIPexprIsIntegral
 #undef SCIPexprSetIntegrality
 #undef SCIPexprAreQuadraticExprsVariables
@@ -4023,25 +4087,35 @@ void SCIPexprSetCurvature(
    expr->curvature = curvature;
 }
 
-/** returns whether an expression is integral */
+/** returns implied integrality of an expression */
+SCIP_IMPLINTTYPE SCIPexprGetIntegrality(
+   SCIP_EXPR*            expr                /**< expression */
+   )
+{
+   assert(expr != NULL);
+
+   return expr->integrality;
+}
+
+/** returns whether an expression is integral, i.e. whether the integrality flag is not equal to SCIP_IMPLINTTYPE_NONE */
 SCIP_Bool SCIPexprIsIntegral(
    SCIP_EXPR*            expr                /**< expression */
    )
 {
    assert(expr != NULL);
 
-   return expr->isintegral;
+   return expr->integrality != SCIP_IMPLINTTYPE_NONE;
 }
 
 /** sets the integrality flag of an expression */
 void SCIPexprSetIntegrality(
    SCIP_EXPR*            expr,               /**< expression */
-   SCIP_Bool             isintegral          /**< integrality of the expression */
+   SCIP_IMPLINTTYPE      integrality         /**< integrality level of the expression */
    )
 {
    assert(expr != NULL);
 
-   expr->isintegral = isintegral;
+   expr->integrality = integrality;
 }
 
 /** gives the coefficients and expressions that define a quadratic expression
@@ -4068,10 +4142,8 @@ void SCIPexprGetQuadraticData(
    SCIP_EXPR*            expr,               /**< quadratic expression */
    SCIP_Real*            constant,           /**< buffer to store constant term, or NULL */
    int*                  nlinexprs,          /**< buffer to store number of expressions that appear linearly, or NULL */
-   SCIP_EXPR***          linexprs,           /**< buffer to store pointer to array of expressions that appear linearly,
-                                                  or NULL */
-   SCIP_Real**           lincoefs,           /**< buffer to store pointer to array of coefficients of expressions that
-                                                  appear linearly, or NULL */
+   SCIP_EXPR***          linexprs,           /**< buffer to store pointer to array of expressions that appear linearly, or NULL */
+   SCIP_Real**           lincoefs,           /**< buffer to store pointer to array of coefficients of expressions that appear linearly, or NULL */
    int*                  nquadexprs,         /**< buffer to store number of expressions in quadratic terms, or NULL */
    int*                  nbilinexprs,        /**< buffer to store number of bilinear expressions terms, or NULL */
    SCIP_Real**           eigenvalues,        /**< buffer to store pointer to array of eigenvalues of Q, or NULL */
@@ -4114,15 +4186,12 @@ void SCIPexprGetQuadraticData(
 void SCIPexprGetQuadraticQuadTerm(
    SCIP_EXPR*            quadexpr,           /**< quadratic expression */
    int                   termidx,            /**< index of quadratic term */
-   SCIP_EXPR**           expr,               /**< buffer to store pointer to argument expression (the 'x') of this term,
-                                                  or NULL */
+   SCIP_EXPR**           expr,               /**< buffer to store pointer to argument expression (the 'x') of this term, or NULL */
    SCIP_Real*            lincoef,            /**< buffer to store linear coefficient of variable, or NULL */
    SCIP_Real*            sqrcoef,            /**< buffer to store square coefficient of variable, or NULL */
-   int*                  nadjbilin,          /**< buffer to store number of bilinear terms this variable is involved in,
-                                                  or NULL */
+   int*                  nadjbilin,          /**< buffer to store number of bilinear terms this variable is involved in, or NULL */
    int**                 adjbilin,           /**< buffer to store pointer to indices of associated bilinear terms, or NULL */
-   SCIP_EXPR**           sqrexpr             /**< buffer to store pointer to square expression (the 'x^2') of this term
-                                                  or NULL if no square expression, or NULL */
+   SCIP_EXPR**           sqrexpr             /**< buffer to store pointer to square expression (the 'x^2') of this term or NULL if no square expression, or NULL */
    )
 {
    SCIP_QUADEXPR_QUADTERM* quadexprterm;
@@ -4160,10 +4229,8 @@ void SCIPexprGetQuadraticBilinTerm(
    SCIP_EXPR**           expr1,              /**< buffer to store first factor, or NULL */
    SCIP_EXPR**           expr2,              /**< buffer to store second factor, or NULL */
    SCIP_Real*            coef,               /**< buffer to coefficient, or NULL */
-   int*                  pos2,               /**< buffer to position of expr2 in quadexprterms array of quadratic
-                                                  expression, or NULL */
-   SCIP_EXPR**           prodexpr            /**< buffer to store pointer to expression that is product if first
-                                                  and second factor, or NULL */
+   int*                  pos2,               /**< buffer to position of expr2 in quadexprterms array of quadratic expression, or NULL */
+   SCIP_EXPR**           prodexpr            /**< buffer to store pointer to expression that is product if first and second factor, or NULL */
    )
 {
    SCIP_QUADEXPR_BILINTERM* bilinexprterm;
@@ -4200,6 +4267,61 @@ SCIP_Bool SCIPexprAreQuadraticExprsVariables(
    assert(expr->quaddata != NULL);
 
    return expr->quaddata->allexprsarevars;
+}
+
+/** returns a monomial representation of a product expression
+ *
+ * The array to store all factor expressions needs to be of size the number of
+ * children in the expression which is given by SCIPexprGetNChildren().
+ *
+ * Given a non-trivial monomial expression, the function finds its representation as \f$cx^\alpha\f$, where
+ * \f$c\f$ is a real coefficient, \f$x\f$ is a vector of auxiliary or original variables (where some entries can
+ * be NULL is the auxiliary variable has not been created yet), and \f$\alpha\f$ is a real vector of exponents.
+ *
+ * A non-trivial monomial is a product of a least two expressions.
+ */
+SCIP_RETCODE SCIPexprGetMonomialData(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_EXPR*            expr,               /**< expression */
+   SCIP_Real*            coef,               /**< coefficient \f$c\f$ */
+   SCIP_Real*            exponents,          /**< exponents \f$\alpha\f$ */
+   SCIP_EXPR**           factors             /**< factor expressions \f$x\f$ */
+   )
+{
+   SCIP_EXPR* child;
+   int c;
+   int nexprs;
+
+   assert(set != NULL);
+   assert(blkmem != NULL);
+   assert(expr != NULL);
+   assert(coef != NULL);
+   assert(exponents != NULL);
+   assert(factors != NULL);
+
+   assert(SCIPexprIsProduct(set, expr));
+
+   *coef = SCIPgetCoefExprProduct(expr);
+   nexprs = SCIPexprGetNChildren(expr);
+
+   for( c = 0; c < nexprs; ++c )
+   {
+      child = SCIPexprGetChildren(expr)[c];
+
+      if( SCIPexprIsPower(set, child) )
+      {
+         exponents[c] = SCIPgetExponentExprPow(child);
+         factors[c] = SCIPexprGetChildren(child)[0];
+      }
+      else
+      {
+         exponents[c] = 1.0;
+         factors[c] = child;
+      }
+   }
+
+   return SCIP_OKAY;
 }
 
 /**@} */

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -41,7 +41,7 @@
 namespace scip
 {
 
-/** @brief C++ wrapper for primal heuristics
+/** @brief C++ wrapper for node selectors
  *
  *  This class defines the interface for node selectors implemented in C++. Note that there is a pure virtual
  *  function (this function has to be implemented). This function is: scip_comp().
@@ -188,7 +188,7 @@ public:
  *
  *  The method should be called in one of the following ways:
  *
- *   1. The user is resposible of deleting the object:
+ *   1. The user is responsible of deleting the object:
  *       SCIP_CALL( SCIPcreate(&scip) );
  *       ...
  *       MyNodesel* mynodesel = new MyNodesel(...);

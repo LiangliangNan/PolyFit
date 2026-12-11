@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -40,9 +40,6 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <assert.h>
-#include <string.h>
-
 #include "blockmemshell/memory.h"
 #include "dijkstra/dijkstra.h"
 #include "scip/pub_implics.h"
@@ -68,7 +65,7 @@
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
 #include "scip/sepa_oddcycle.h"
-#include <string.h>
+
 
 #define SEPA_NAME              "oddcycle"
 #define SEPA_DESC              "odd cycle separator"
@@ -2324,7 +2321,7 @@ SCIP_RETCODE separateHeur(
    nbinvars = (unsigned int) nscipbinvars;
    for (l = nscipbinvars; l < nintegral; ++l)
    {
-      assert( SCIPvarGetType(scipvars[l]) != SCIP_VARTYPE_CONTINUOUS ); /*lint !e613*/
+      assert( SCIPvarIsIntegral(scipvars[l]) ); /*lint !e613*/
       if ( SCIPvarIsBinary(scipvars[l]) ) /*lint !e613*/
          vars[nbinvars++] = scipvars[l]; /*lint !e613*/
    }
@@ -2738,8 +2735,8 @@ SCIP_RETCODE separateHeur(
    SCIPfreeBufferArray(scip, &graph.level);
 
    SCIPfreeBufferArray(scip, &(sepadata->mapping));
-   SCIPfreeBufferArray(scip, &vars);
    SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
 
    return SCIP_OKAY;
 }
@@ -3056,7 +3053,7 @@ SCIP_RETCODE separateGLS(
    nbinvars = (unsigned int) nscipbinvars;
    for (k = nscipbinvars; k < nintegral; ++k)
    {
-      assert( SCIPvarGetType(scipvars[k]) != SCIP_VARTYPE_CONTINUOUS ); /*lint !e613*/
+      assert( SCIPvarIsIntegral(scipvars[k]) ); /*lint !e613*/
       if ( SCIPvarIsBinary(scipvars[k]) ) /*lint !e613*/
          vars[nbinvars++] = scipvars[k]; /*lint !e613*/
    }
@@ -3491,8 +3488,8 @@ SCIP_RETCODE separateGLS(
    SCIPfreeBufferArray(scip, &graph.outbeg);
    SCIPfreeBufferArray(scip, &incut);
    SCIPfreeBufferArray(scip, &(sepadata->mapping));
-   SCIPfreeBufferArray(scip, &vars);
    SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
 
    return SCIP_OKAY;
 }
@@ -3635,7 +3632,8 @@ SCIP_DECL_SEPACOPY(sepaCopyOddcycle)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaOddcycle(scip) );
@@ -3701,9 +3699,10 @@ static
 SCIP_DECL_SEPAEXECLP(sepaExeclpOddcycle)
 {  /*lint --e{715}*/
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( separateOddCycles(scip, sepa, NULL, depth, result) );
 
@@ -3715,9 +3714,10 @@ static
 SCIP_DECL_SEPAEXECSOL(sepaExecsolOddcycle)
 {  /*lint --e{715}*/
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( separateOddCycles(scip, sepa, sol, depth, result) );
 

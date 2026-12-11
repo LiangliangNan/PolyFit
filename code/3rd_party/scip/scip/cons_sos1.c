@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -111,10 +111,9 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
+#include "scip/symmetry_graph.h"
+#include "symmetry/struct_symmetry.h"
 #include "tclique/tclique.h"
-#include <ctype.h>
-#include <stdlib.h>
-#include <string.h>
 
 
 /* constraint handler properties */
@@ -551,7 +550,7 @@ SCIP_Bool varIsSOS1(
 }
 
 
-/** returns SOS1 index of variable or -1 if variable is not part of the SOS1 conflict graph */
+/** returns node of variable in the conflict graph or -1 if variable is not part of the SOS1 conflict graph */
 static
 int varGetNodeSOS1(
    SCIP_CONSHDLRDATA*    conshdlrdata,       /**< SOS1 constraint handler */
@@ -1783,10 +1782,9 @@ SCIP_RETCODE presolRoundConsSOS1(
          /* create, add, and release the logicor constraint */
          SCIP_CALL( SCIPcreateConsSetpack(scip, &setpackcons, SCIPconsGetName(cons), consdata->nvars, consdata->vars,
                SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons), SCIPconsIsChecked(cons),
-               SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), 
+               SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons),
                SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
-         SCIP_CALL( SCIPaddCons(scip, setpackcons) );
-         SCIP_CALL( SCIPreleaseCons(scip, &setpackcons) );
+         SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &setpackcons) );
 
          SCIPdebugMsg(scip, "Upgrading SOS1 constraint <%s> to set packing constraint.\n", SCIPconsGetName(cons));
 
@@ -2139,54 +2137,54 @@ SCIP_RETCODE performImplicationGraphAnalysis(
        * else if 'succnode' is not already complementary to 'givennode' then add a new complementarity constraint */
       if ( givennode == succnode || SCIPisFeasPositive(scip, impllbs[succnode]) || SCIPisFeasNegative(scip, implubs[succnode]) )
       {
-	*infeasible = TRUE;
-	return SCIP_OKAY;
+         *infeasible = TRUE;
+         return SCIP_OKAY;
       }
       else if ( ! isConnectedSOS1(adjacencymatrix, NULL, givennode, succnode) )
       {
-	char namesos[SCIP_MAXSTRLEN];
-	SCIP_CONS* soscons = NULL;
-	SCIP_VAR* var1;
-	SCIP_VAR* var2;
+         char namesos[SCIP_MAXSTRLEN];
+         SCIP_CONS* soscons = NULL;
+         SCIP_VAR* var1;
+         SCIP_VAR* var2;
 
-	/* update implied bounds of succnode */
-	impllbs[succnode] = 0;
-	implubs[succnode] = 0;
+         /* update implied bounds of succnode */
+         impllbs[succnode] = 0;
+         implubs[succnode] = 0;
 
-	/* add arcs to the conflict graph */
-	SCIP_CALL( SCIPdigraphAddArcSafe(conflictgraph, givennode, succnode, NULL) );
-	SCIP_CALL( SCIPdigraphAddArcSafe(conflictgraph, succnode, givennode, NULL) );
+         /* add arcs to the conflict graph */
+         SCIP_CALL( SCIPdigraphAddArcSafe(conflictgraph, givennode, succnode, NULL) );
+         SCIP_CALL( SCIPdigraphAddArcSafe(conflictgraph, succnode, givennode, NULL) );
 
-	/* resort successors */
-	SCIPsortInt(SCIPdigraphGetSuccessors(conflictgraph, givennode), SCIPdigraphGetNSuccessors(conflictgraph, givennode));
-	SCIPsortInt(SCIPdigraphGetSuccessors(conflictgraph, succnode), SCIPdigraphGetNSuccessors(conflictgraph, succnode));
+         /* resort successors */
+         SCIPsortInt(SCIPdigraphGetSuccessors(conflictgraph, givennode), SCIPdigraphGetNSuccessors(conflictgraph, givennode));
+         SCIPsortInt(SCIPdigraphGetSuccessors(conflictgraph, succnode), SCIPdigraphGetNSuccessors(conflictgraph, succnode));
 
-	/* update adjacencymatrix */
-	if ( givennode > succnode )
-	  adjacencymatrix[givennode][succnode] = 1;
-	else
-	  adjacencymatrix[succnode][givennode] = 1;
+         /* update adjacencymatrix */
+         if ( givennode > succnode )
+            adjacencymatrix[givennode][succnode] = 1;
+         else
+            adjacencymatrix[succnode][givennode] = 1;
 
-	var1 = SCIPnodeGetVarSOS1(conflictgraph, givennode);
-	var2 = SCIPnodeGetVarSOS1(conflictgraph, succnode);
+         var1 = SCIPnodeGetVarSOS1(conflictgraph, givennode);
+         var2 = SCIPnodeGetVarSOS1(conflictgraph, succnode);
 
-	/* create SOS1 constraint */
-	assert( SCIPgetDepth(scip) == 0 );
-	(void) SCIPsnprintf(namesos, SCIP_MAXSTRLEN, "presolved_sos1_%s_%s", SCIPvarGetName(var1), SCIPvarGetName(var2) );
-	SCIP_CALL( SCIPcreateConsSOS1(scip, &soscons, namesos, 0, NULL, NULL, TRUE, TRUE, TRUE, FALSE, TRUE,
-				      FALSE, FALSE, FALSE, FALSE) );
+         /* create SOS1 constraint */
+         assert( SCIPgetDepth(scip) == 0 );
+         (void) SCIPsnprintf(namesos, SCIP_MAXSTRLEN, "presolved_sos1_%s_%s", SCIPvarGetName(var1), SCIPvarGetName(var2) );
+         SCIP_CALL( SCIPcreateConsSOS1(scip, &soscons, namesos, 0, NULL, NULL, TRUE, TRUE, TRUE, FALSE, TRUE,
+            FALSE, FALSE, FALSE, FALSE) );
 
-	/* add variables to SOS1 constraint */
-	SCIP_CALL( addVarSOS1(scip, soscons, conshdlrdata, var1, 1.0) );
-	SCIP_CALL( addVarSOS1(scip, soscons, conshdlrdata, var2, 2.0) );
+         /* add variables to SOS1 constraint */
+         SCIP_CALL( addVarSOS1(scip, soscons, conshdlrdata, var1, 1.0) );
+         SCIP_CALL( addVarSOS1(scip, soscons, conshdlrdata, var2, 2.0) );
 
-	/* add constraint */
-	SCIP_CALL( SCIPaddCons(scip, soscons) );
+         /* add constraint */
+         SCIP_CALL( SCIPaddCons(scip, soscons) );
 
-	/* release constraint */
-	SCIP_CALL( SCIPreleaseCons(scip, &soscons) );
+         /* release constraint */
+         SCIP_CALL( SCIPreleaseCons(scip, &soscons) );
 
-	++(*naddconss);
+         ++(*naddconss);
       }
    }
 
@@ -2209,41 +2207,41 @@ SCIP_RETCODE performImplicationGraphAnalysis(
      /* if current lower bound is smaller than implied lower bound */
      if ( SCIPisFeasLT(scip, impllbs[succnode], data->lbimpl) )
      {
-	impllbs[succnode] = data->lbimpl;
+        impllbs[succnode] = data->lbimpl;
 
-	/* if node is SOS1 and implied to be nonzero for the first time, then this recursively may imply further bound changes */
-	if ( varGetNodeSOS1(conshdlrdata, totalvars[succnode]) >= 0 && ! implnodes[succnode] && SCIPisFeasPositive(scip, data->lbimpl) )
-	{
-	   /* by construction: nodes of SOS1 variables are equal for conflict graph and implication graph */
-	   assert( succnode == SCIPhashmapGetImageInt(implhash, SCIPnodeGetVarSOS1(conflictgraph, succnode)) );
-	   implnodes[succnode] = TRUE; /* in order to avoid cycling */
-	   SCIP_CALL( performImplicationGraphAnalysis(scip, conshdlrdata, conflictgraph, totalvars, implgraph, implhash, adjacencymatrix, givennode, succnode, impllbs, implubs, implnodes, naddconss, probingdepth, infeasible) );
-	   *probingdepth = oldprobingdepth;
+        /* if node is SOS1 and implied to be nonzero for the first time, then this recursively may imply further bound changes */
+        if ( varGetNodeSOS1(conshdlrdata, totalvars[succnode]) >= 0 && ! implnodes[succnode] && SCIPisFeasPositive(scip, data->lbimpl) )
+        {
+           /* by construction: nodes of SOS1 variables are equal for conflict graph and implication graph */
+           assert( succnode == SCIPhashmapGetImageInt(implhash, SCIPnodeGetVarSOS1(conflictgraph, succnode)) );
+           implnodes[succnode] = TRUE; /* in order to avoid cycling */
+           SCIP_CALL( performImplicationGraphAnalysis(scip, conshdlrdata, conflictgraph, totalvars, implgraph, implhash, adjacencymatrix, givennode, succnode, impllbs, implubs, implnodes, naddconss, probingdepth, infeasible) );
+           *probingdepth = oldprobingdepth;
 
-	   /* return if the subproblem is known to be infeasible */
-	   if ( *infeasible )
-	      return SCIP_OKAY;
-	}
+           /* return if the subproblem is known to be infeasible */
+           if ( *infeasible )
+              return SCIP_OKAY;
+        }
      }
 
      /* if current upper bound is larger than implied upper bound */
      if ( SCIPisFeasGT(scip, implubs[succnode], data->ubimpl) )
      {
-	implubs[succnode] = data->ubimpl;
+        implubs[succnode] = data->ubimpl;
 
-	/* if node is SOS1 and implied to be nonzero for the first time, then this recursively may imply further bound changes */
-	if ( varGetNodeSOS1(conshdlrdata, totalvars[succnode]) >= 0 && ! implnodes[succnode] && SCIPisFeasNegative(scip, data->ubimpl) )
-	{
-	   /* by construction: nodes of SOS1 variables are equal for conflict graph and implication graph */
-	   assert( succnode == SCIPhashmapGetImageInt(implhash, SCIPnodeGetVarSOS1(conflictgraph, succnode)) );
-	   implnodes[succnode] = TRUE; /* in order to avoid cycling */
-	   SCIP_CALL( performImplicationGraphAnalysis(scip, conshdlrdata, conflictgraph, totalvars, implgraph, implhash, adjacencymatrix, givennode, succnode, impllbs, implubs, implnodes, naddconss, probingdepth, infeasible) );
-	   *probingdepth = oldprobingdepth;
+        /* if node is SOS1 and implied to be nonzero for the first time, then this recursively may imply further bound changes */
+        if ( varGetNodeSOS1(conshdlrdata, totalvars[succnode]) >= 0 && ! implnodes[succnode] && SCIPisFeasNegative(scip, data->ubimpl) )
+        {
+           /* by construction: nodes of SOS1 variables are equal for conflict graph and implication graph */
+           assert( succnode == SCIPhashmapGetImageInt(implhash, SCIPnodeGetVarSOS1(conflictgraph, succnode)) );
+           implnodes[succnode] = TRUE; /* in order to avoid cycling */
+           SCIP_CALL( performImplicationGraphAnalysis(scip, conshdlrdata, conflictgraph, totalvars, implgraph, implhash, adjacencymatrix, givennode, succnode, impllbs, implubs, implnodes, naddconss, probingdepth, infeasible) );
+           *probingdepth = oldprobingdepth;
 
-	   /* return if the subproblem is known to be infeasible */
-	   if ( *infeasible )
-	      return SCIP_OKAY;
-	}
+           /* return if the subproblem is known to be infeasible */
+           if ( *infeasible )
+              return SCIP_OKAY;
+        }
      }
    }
 
@@ -2413,13 +2411,13 @@ SCIP_RETCODE updateImplicationGraphSOS1(
    SCIP_CONSHDLRDATA*    conshdlrdata,       /**< constraint handler data */
    SCIP_DIGRAPH*         conflictgraph,      /**< conflict graph */
    SCIP_Bool**           adjacencymatrix,    /**< adjacency matrix of conflict graph (lower half) */
-   SCIP_DIGRAPH*         implgraph,          /**< implication graph (@p j is successor of @p i if and only if \f$ x_i\not = 0 \Rightarrow x_j\not = 0\f$) */
+   SCIP_DIGRAPH*         implgraph,          /**< implication graph (\f$j\f$ is successor of \f$i\f$ if and only if \f$ x_i\not = 0 \Rightarrow x_j\not = 0\f$) */
    SCIP_HASHMAP*         implhash,           /**< hash map from variable to node in implication graph */
    SCIP_Bool*            implnodes,          /**< implnodes[i] = TRUE if the SOS1 variable corresponding to node i in the implication graph is implied to be nonzero */
    SCIP_VAR**            totalvars,          /**< problem and SOS1 variables */
    int**                 cliquecovers,       /**< clique covers of linear constraint */
    int*                  cliquecoversizes,   /**< size of clique covers */
-   int*                  varincover,         /**< array with varincover[i] = cover of SOS1 index @p i */
+   int*                  varincover,         /**< array with varincover[i] = cover of SOS1 index \f$i\f$ */
    SCIP_VAR**            vars,               /**< variables to be checked */
    SCIP_Real*            coefs,              /**< coefficients of variables in linear constraint */
    int                   nvars,              /**< number of variables to be checked */
@@ -2565,19 +2563,19 @@ SCIP_RETCODE updateImplicationGraphSOS1(
 
 /** search new disjoint clique that covers given node
  *
- *  For a given vertex @p v search for a clique of the conflict graph induced by the variables of a linear constraint that
- *  - covers @p v and
+ *  For a given vertex v search for a clique of the conflict graph induced by the variables of a linear constraint that
+ *  - covers v and
  *  - has an an empty intersection with already computed clique cover.
  */
 static
 SCIP_RETCODE computeVarsCoverSOS1(
    SCIP*                 scip,               /**< SCIP pointer */
-   SCIP_DIGRAPH*         conflictgraphroot,  /**< conflict graph of the root node (nodes: 1, ..., @p nsos1vars) */
-   SCIP_DIGRAPH*         conflictgraphlin,   /**< conflict graph of linear constraint (nodes: 1, ..., @p nlinvars) */
+   SCIP_DIGRAPH*         conflictgraphroot,  /**< conflict graph of the root node (nodes: 1, ..., nsos1vars) */
+   SCIP_DIGRAPH*         conflictgraphlin,   /**< conflict graph of linear constraint (nodes: 1, ..., nlinvars) */
    SCIP_VAR**            linvars,            /**< variables in linear constraint */
    SCIP_Bool*            coveredvars,        /**< states which variables of the linear constraint are currently covered by a clique */
    int*                  clique,             /**< array to store new clique in cover */
-   int*                  cliquesize,         /**< pointer to store the size of @p clique */
+   int*                  cliquesize,         /**< pointer to store the size of clique */
    int                   v,                  /**< position of variable in linear constraint that should be covered */
    SCIP_Bool             considersolvals     /**< TRUE if largest auxiliary bigM values of variables should be prefered */
    )
@@ -2806,15 +2804,15 @@ SCIP_RETCODE tightenVarsBoundsSOS1(
 
       /* transform linear constraint */
       constant = 0.0;
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, trafolinvars, trafolinvals, &ntrafolinvars, ntrafolinvars, &constant, &requiredsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, trafolinvars, trafolinvals, &ntrafolinvars, ntrafolinvars, &constant, &requiredsize) );
       if( requiredsize > ntrafolinvars )
       {
          SCIP_CALL( SCIPreallocBufferArray(scip, &trafolinvars, requiredsize + 1) );
          SCIP_CALL( SCIPreallocBufferArray(scip, &trafolinvals, requiredsize + 1) );
 
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, trafolinvars, trafolinvals, &ntrafolinvars, requiredsize, &constant, &requiredsize, TRUE) );
-         assert( requiredsize <= ntrafolinvars );
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, trafolinvars, trafolinvals, &ntrafolinvars, requiredsize, &constant, &requiredsize) );
       }
+      assert(requiredsize == ntrafolinvars);
       if( !SCIPisInfinity(scip, -trafolhs) )
          trafolhs -= constant;
       if( !SCIPisInfinity(scip,  traforhs) )
@@ -3464,35 +3462,35 @@ SCIP_RETCODE presolRoundVarsSOS1(
       naddconsssave = *naddconss;
       for (i = 0; i < nsos1vars; ++i)
       {
-	 /* initialize data for implication graph analysis */
-	 infeasible = FALSE;
-	 probingdepth = 0;
+         /* initialize data for implication graph analysis */
+         infeasible = FALSE;
+         probingdepth = 0;
          for (j = 0; j < nsos1vars; ++j)
             implnodes[j] = FALSE;
-	 for (j = 0; j < ntotalvars; ++j)
-	 {
-	    impllbs[j] = SCIPvarGetLbLocal(totalvars[j]);
-	    implubs[j] = SCIPvarGetUbLocal(totalvars[j]);
-	 }
+         for (j = 0; j < ntotalvars; ++j)
+         {
+            impllbs[j] = SCIPvarGetLbLocal(totalvars[j]);
+            implubs[j] = SCIPvarGetUbLocal(totalvars[j]);
+         }
 
-	 /* try to update the conflict graph based on the information of the implication graph */
-	 SCIP_CALL( performImplicationGraphAnalysis(scip, conshdlrdata, conflictgraph, totalvars, implgraph, implhash, adjacencymatrix, i, i, impllbs, implubs, implnodes, naddconss, &probingdepth, &infeasible) );
+         /* try to update the conflict graph based on the information of the implication graph */
+         SCIP_CALL( performImplicationGraphAnalysis(scip, conshdlrdata, conflictgraph, totalvars, implgraph, implhash, adjacencymatrix, i, i, impllbs, implubs, implnodes, naddconss, &probingdepth, &infeasible) );
 
-	 /* if the subproblem turned out to be infeasible then fix variable to zero */
-	 if ( infeasible )
-	 {
-	    SCIP_CALL( SCIPfixVar(scip, totalvars[i], 0.0, &infeasible, &fixed) );
+         /* if the subproblem turned out to be infeasible then fix variable to zero */
+         if ( infeasible )
+         {
+            SCIP_CALL( SCIPfixVar(scip, totalvars[i], 0.0, &infeasible, &fixed) );
 
-	    if ( fixed )
-	    {
-	       SCIPdebugMsg(scip, "fixed variable %s with lower bound %f and upper bound %f to zero\n",
-				SCIPvarGetName(totalvars[i]), SCIPvarGetLbLocal(totalvars[i]), SCIPvarGetUbLocal(totalvars[i]));
-	       ++(*nfixedvars);
-	    }
+            if ( fixed )
+            {
+               SCIPdebugMsg(scip, "fixed variable %s with lower bound %f and upper bound %f to zero\n",
+                  SCIPvarGetName(totalvars[i]), SCIPvarGetLbLocal(totalvars[i]), SCIPvarGetUbLocal(totalvars[i]));
+               ++(*nfixedvars);
+            }
 
-	    if ( infeasible )
-	       cutoff = TRUE;
-	 }
+            if ( infeasible )
+               cutoff = TRUE;
+         }
       }
 
       if ( *naddconss > naddconsssave )
@@ -5421,12 +5419,12 @@ SCIP_RETCODE enforceConflictgraph(
       if ( cutoff )
       {
          *result = SCIP_CUTOFF;
-	 break;
+         break;
       }
       if ( ngen > 0 )
       {
          *result = SCIP_REDUCEDDOM;
-	 break;
+         break;
       }
       assert( ngen == 0 );
 
@@ -5505,8 +5503,8 @@ SCIP_RETCODE enforceConflictgraph(
       /* remove local conflicts from conflict graph */
       if ( conshdlrdata->isconflocal )
       {
-	 SCIP_CALL( resetConflictgraphSOS1(conflictgraph, conshdlrdata->localconflicts, nsos1vars) );
-	 conshdlrdata->isconflocal = FALSE;
+         SCIP_CALL( resetConflictgraphSOS1(conflictgraph, conshdlrdata->localconflicts, nsos1vars) );
+         conshdlrdata->isconflocal = FALSE;
       }
       return SCIP_OKAY;
    }
@@ -5617,8 +5615,8 @@ SCIP_RETCODE enforceConflictgraph(
       /* remove local conflicts from conflict graph */
       if ( conshdlrdata->isconflocal )
       {
-	 SCIP_CALL( resetConflictgraphSOS1(conflictgraph, conshdlrdata->localconflicts, nsos1vars) );
-	 conshdlrdata->isconflocal = FALSE;
+         SCIP_CALL( resetConflictgraphSOS1(conflictgraph, conshdlrdata->localconflicts, nsos1vars) );
+         conshdlrdata->isconflocal = FALSE;
       }
 
       /* free memory */
@@ -5981,9 +5979,9 @@ SCIP_RETCODE enforceConssSOS1(
       SCIP_Real w;
       int j;
       int ind;
-      int cnt;
-
-      cnt = 0;
+#ifndef NDEBUG
+      int cnt = 0;
+#endif
 
       weight1 = 0.0;
       weight2 = 0.0;
@@ -5995,8 +5993,10 @@ SCIP_RETCODE enforceConssSOS1(
          weight1 += val * (SCIP_Real) j;
          weight2 += val;
 
+#ifndef NDEBUG
          if ( ! SCIPisFeasZero(scip, val) )
             ++cnt;
+#endif
       }
 
       assert( cnt >= 2 );
@@ -6069,7 +6069,7 @@ SCIP_RETCODE enforceSOS1(
    assert( conshdlr != NULL );
    assert( conss != NULL );
    assert( result != NULL );
-   
+
    /* get constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -6851,7 +6851,8 @@ SCIP_RETCODE generateBoundInequalityFromSOS1Cons(
    /* get constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* allocate buffer array */
    SCIP_CALL( SCIPallocBufferArray(scip, &nodes, nvars) );
@@ -8921,7 +8922,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopySOS1)
 {  /*lint --e{715}*/
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrSOS1(scip) );
@@ -8940,7 +8942,8 @@ SCIP_DECL_CONSFREE(consFreeSOS1)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -8962,7 +8965,8 @@ SCIP_DECL_CONSINITSOL(consInitsolSOS1)
 
     assert( scip != NULL );
     assert( conshdlr != NULL );
-    assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+    SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
     conshdlrdata = SCIPconshdlrGetData(conshdlr);
     assert( conshdlrdata != NULL );
@@ -9016,7 +9020,9 @@ SCIP_DECL_CONSEXITSOL(consExitsolSOS1)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 
@@ -9087,7 +9093,8 @@ SCIP_DECL_CONSDELETE(consDeleteSOS1)
    assert( conshdlr != NULL );
    assert( cons != NULL );
    assert( consdata != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Deleting SOS1 constraint <%s>.\n", SCIPconsGetName(cons) );
 
@@ -9145,9 +9152,10 @@ SCIP_DECL_CONSTRANS(consTransSOS1)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( sourcecons != NULL );
    assert( targetcons != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* get constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -9240,8 +9248,9 @@ SCIP_DECL_CONSPRESOL(consPresolSOS1)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -9270,14 +9279,14 @@ SCIP_DECL_CONSPRESOL(consPresolSOS1)
       assert( eventhdlr != NULL );
 
       /* initialize conflict graph */
-      SCIP_CALL( initConflictgraph(scip, conshdlrdata, conss, nconss));
+      SCIP_CALL( initConflictgraph(scip, conshdlrdata, conss, nconss) );
 
       /* get conflict graph and number of SOS1 variables */
       conflictgraph = conshdlrdata->conflictgraph;
       nsos1vars = conshdlrdata->nsos1vars;
       if ( nsos1vars < 2 )
       {
-         SCIP_CALL( freeConflictgraph(scip, conshdlrdata));
+         SCIP_CALL( freeConflictgraph(scip, conshdlrdata) );
          return SCIP_OKAY;
       }
 
@@ -9335,7 +9344,7 @@ SCIP_DECL_CONSPRESOL(consPresolSOS1)
       }
 
       /* free memory allocated in function initConflictgraph() */
-      SCIP_CALL( freeConflictgraph(scip, conshdlrdata));
+      SCIP_CALL( freeConflictgraph(scip, conshdlrdata) );
    }
    (*nchgcoefs) += nremovedvars;
 
@@ -9354,7 +9363,8 @@ SCIP_DECL_CONSINITLP(consInitlpSOS1)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -9378,8 +9388,9 @@ SCIP_DECL_CONSSEPALP(consSepalpSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( separateSOS1(scip, conshdlr, NULL, nconss, conss, result) );
 
@@ -9394,8 +9405,9 @@ SCIP_DECL_CONSSEPASOL(consSepasolSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( separateSOS1(scip, conshdlr, sol, nconss, conss, result) );
 
@@ -9410,8 +9422,9 @@ SCIP_DECL_CONSENFOLP(consEnfolpSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( enforceSOS1(scip, conshdlr, nconss, conss, NULL, result) );
 
@@ -9426,8 +9439,9 @@ SCIP_DECL_CONSENFORELAX(consEnforelaxSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( enforceSOS1(scip, conshdlr, nconss, conss, sol, result) );
 
@@ -9442,8 +9456,9 @@ SCIP_DECL_CONSENFOPS(consEnfopsSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( enforceSOS1(scip, conshdlr, nconss, conss, NULL, result) );
 
@@ -9463,8 +9478,9 @@ SCIP_DECL_CONSCHECK(consCheckSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_FEASIBLE;
 
@@ -9538,9 +9554,10 @@ SCIP_DECL_CONSPROP(consPropSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( conss != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( result != NULL );
    assert( SCIPisTransformed(scip) );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* return if number of SOS1 constraints is zero */
    if ( nconss < 1 )
@@ -9680,10 +9697,11 @@ SCIP_DECL_CONSRESPROP(consRespropSOS1)
 
    assert( scip != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( infervar != NULL );
    assert( bdchgidx != NULL );
    assert( result != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTFIND;
    SCIPdebugMsg(scip, "Propagation resolution method of SOS1 constraint <%s>.\n", SCIPconsGetName(cons));
@@ -9760,8 +9778,9 @@ SCIP_DECL_CONSLOCK(consLockSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert(locktype == SCIP_LOCKTYPE_MODEL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -9804,7 +9823,8 @@ SCIP_DECL_CONSPRINT(consPrintSOS1)
    assert( scip != NULL );
    assert( conshdlr != NULL );
    assert( cons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -9839,8 +9859,9 @@ SCIP_DECL_CONSCOPY(consCopySOS1)
    assert( scip != NULL );
    assert( sourcescip != NULL );
    assert( sourcecons != NULL );
-   assert( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(sourcecons)), CONSHDLR_NAME) == 0 );
    assert( valid != NULL );
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(sourcecons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *valid = TRUE;
 
@@ -9899,9 +9920,10 @@ SCIP_DECL_CONSPARSE(consParseSOS1)
 
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert(cons != NULL);
    assert(success != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *success = TRUE;
    s = str;
@@ -9910,43 +9932,69 @@ SCIP_DECL_CONSPARSE(consParseSOS1)
    SCIP_CALL( SCIPcreateConsSOS1(scip, cons, name, 0, NULL, NULL, initial, separate, enforce, check, propagate, local, dynamic, removable, stickingatnode) );
 
    /* loop through string */
-   do
+   while( *s != '\0' )
    {
       /* parse variable name */
       SCIP_CALL( SCIPparseVarName(scip, s, &var, &t) );
-      s = t;
+
+      if( var == NULL )
+         break;
 
       /* skip until beginning of weight */
-      while ( *s != '\0' && *s != '(' )
-         ++s;
+      t = strchr(t, '(');
 
-      if ( *s == '\0' )
+      if( t == NULL )
       {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "Syntax error: expected weight at input: %s\n", s);
+         SCIPerrorMessage("Syntax error: expected opening '(' at input: %s\n", s);
          *success = FALSE;
-         return SCIP_OKAY;
+         break;
       }
+
+      s = t;
+
       /* skip '(' */
       ++s;
 
       /* find weight */
       weight = strtod(s, &t);
-      if ( t == NULL )
+
+      if( t == NULL )
       {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "Syntax error during parsing of the weight: %s\n", s);
+         SCIPerrorMessage("Syntax error during parsing of the weight: %s\n", s);
          *success = FALSE;
-         return SCIP_OKAY;
+         break;
       }
+
       s = t;
 
-      /* skip white space, ',', and ')' */
-      while ( *s != '\0' && ( isspace((unsigned char)*s) ||  *s == ',' || *s == ')' ) )
+      /* skip until ending of weight */
+      t = strchr(t, ')');
+
+      if( t == NULL )
+      {
+         SCIPerrorMessage("Syntax error: expected closing ')' at input %s\n", s);
+         *success = FALSE;
+         break;
+      }
+
+      s = t;
+
+      /* skip ')' */
+      ++s;
+
+      /* skip white space */
+      SCIP_CALL( SCIPskipSpace((char**)&s) );
+
+      /* skip ',' */
+      if( *s == ',' )
          ++s;
 
       /* add variable */
       SCIP_CALL( SCIPaddVarSOS1(scip, *cons, var, weight) );
    }
-   while ( *s != '\0' );
+
+   if( !*success )
+      SCIP_CALL( SCIPreleaseCons(scip, cons) );
 
    return SCIP_OKAY;
 }
@@ -10011,8 +10059,9 @@ SCIP_DECL_EVENTEXEC(eventExecSOS1)
 
    assert( eventhdlr != NULL );
    assert( eventdata != NULL );
-   assert( strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0 );
    assert( event != NULL );
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    cons = (SCIP_CONS*)eventdata;
    assert( cons != NULL );
@@ -10126,19 +10175,17 @@ SCIP_DECL_CONSGETDIVEBDCHGS(consGetDiveBdChgsSOS1)
 
    assert( scip != NULL );
    assert( conshdlr != NULL );
-   assert( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0 );
    assert( diveset != NULL );
    assert( success != NULL );
    assert( infeasible != NULL );
 
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
+
    *infeasible = FALSE;
    *success = FALSE;
 
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("not an SOS1 constraint handler.\n");
-      return SCIP_INVALIDDATA;
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDDATA );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 
@@ -10153,6 +10200,177 @@ SCIP_DECL_CONSGETDIVEBDCHGS(consGetDiveBdChgsSOS1)
    {
       SCIP_CALL( getDiveBdChgsSOS1conflictgraph(scip, conshdlr, diveset, sol, success) );
    }
+
+   return SCIP_OKAY;
+}
+
+
+/** constraint handler method which returns the permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETPERMSYMGRAPH(consGetPermsymGraphSOS1)
+{  /*lint --e{715}*/
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** consvars;
+   SCIP_VAR** locvars;
+   SCIP_Real* locvals;
+   SCIP_Real constant;
+   int consnodeidx;
+   int nodeidx;
+   int nconsvars;
+   int nlocvars;
+   int nvars;
+   int i;
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+
+   /* get active variables of the constraint */
+   nvars = SCIPgetNVars(scip);
+   nconsvars = consdata->nvars;
+   consvars = SCIPgetVarsSOS1(scip, cons);
+   assert(consvars != NULL);
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &locvars, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &locvals, nvars) );
+
+   /* add node initializing constraint (with artificial rhs) */
+   SCIP_CALL( SCIPaddSymgraphConsnode(scip, graph, cons, 0.0, 0.0, &consnodeidx) );
+
+   /* for all (aggregations of) variables, add a node to graph and connect it with the root */
+   for( i = 0; i < nconsvars; ++i )
+   {
+      locvars[0] = consvars[i];
+      locvals[0] = 1.0;
+      constant = 0.0;
+      nlocvars = 1;
+
+      /* ignore weights of SOS1 constraint (variables are sorted according to these weights) */
+      SCIP_CALL( SCIPgetSymActiveVariables(scip, SYM_SYMTYPE_PERM, &locvars, &locvals,
+            &nlocvars, &constant, SCIPisTransformed(scip)) );
+
+      if( nlocvars == 1 && SCIPisZero(scip, constant) && SCIPisEQ(scip, locvals[0], 1.0) )
+      {
+         nodeidx = SCIPgetSymgraphVarnodeidx(scip, graph, locvars[0]);
+         SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, nodeidx, FALSE, 0.0) );
+      }
+      else
+      {
+         SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_SUM, &nodeidx) ); /*lint !e641*/
+         SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, nodeidx, FALSE, 0.0) );
+         SCIP_CALL( SCIPaddSymgraphVarAggregation(scip, graph, nodeidx, locvars, locvals, nlocvars, constant) );
+      }
+   }
+
+   SCIPfreeBufferArray(scip, &locvals);
+   SCIPfreeBufferArray(scip, &locvars);
+
+   assert(success != NULL);
+   *success = TRUE;
+
+   return SCIP_OKAY;
+}
+
+
+/** constraint handler method which returns the signed permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(consGetSignedPermsymGraphSOS1)
+{  /*lint --e{715}*/
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** consvars;
+   SCIP_VAR** locvars;
+   SCIP_Real* locvals;
+   SCIP_Real constant;
+   int consnodeidx;
+   int nodeidx;
+   int nconsvars;
+   int nlocvars;
+   int nvars;
+   int i;
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+
+   /* get active variables of the constraint */
+   nvars = SCIPgetNVars(scip);
+   nconsvars = consdata->nvars;
+   consvars = SCIPgetVarsSOS1(scip, cons);
+   assert(consvars != NULL);
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &locvars, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &locvals, nvars) );
+
+   /* add node initializing constraint (with artificial rhs) */
+   SCIP_CALL( SCIPaddSymgraphConsnode(scip, graph, cons, 0.0, 0.0, &consnodeidx) );
+
+   /* for all (aggregation of) variables, add a node to graph and connect it with the root */
+   for( i = 0; i < nconsvars; ++i )
+   {
+      locvars[0] = consvars[i];
+      locvals[0] = 1.0;
+      constant = 0.0;
+      nlocvars = 1;
+
+      /* ignore weights of SOS1 constraint (variables are sorted according to these weights) */
+
+      /* use SYM_SYMTYPE_PERM here to NOT center variable domains at 0, as the latter might not preserve
+       * SOS1 constraints */
+      SCIP_CALL( SCIPgetSymActiveVariables(scip, SYM_SYMTYPE_PERM, &locvars, &locvals,
+            &nlocvars, &constant, SCIPisTransformed(scip)) );
+
+      if( nlocvars == 1 && SCIPisZero(scip, constant) && SCIPisEQ(scip, locvals[0], 1.0) )
+      {
+         SCIP_Bool allownegation = FALSE;
+
+         /* a negation is allowed if it is centered around 0 */
+         if ( SCIPisInfinity(scip, -SCIPvarGetLbGlobal(locvars[0])) == SCIPisInfinity(scip, SCIPvarGetUbGlobal(locvars[0]))
+            && (SCIPisInfinity(scip, SCIPvarGetUbGlobal(locvars[0]))
+               || SCIPisZero(scip, (SCIPvarGetLbGlobal(locvars[0]) + SCIPvarGetUbGlobal(locvars[0]))/2)) )
+            allownegation = TRUE;
+
+         nodeidx = SCIPgetSymgraphVarnodeidx(scip, graph, locvars[0]);
+         SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, nodeidx, TRUE, 1.0) );
+
+         nodeidx = SCIPgetSymgraphNegatedVarnodeidx(scip, graph, locvars[0]);
+         if( allownegation )
+         {
+            SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, nodeidx, TRUE, 1.0) );
+         }
+         else
+         {
+            SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, nodeidx, TRUE, -1.0) );
+         }
+      }
+      else
+      {
+         int sumnodeidx;
+         int j;
+
+         SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_SUM, &sumnodeidx) ); /*lint !e641*/
+         SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, sumnodeidx, FALSE, 0.0) );
+
+         /* add nodes and edges for variables in aggregation, do not add edges to negated variables
+          * since this might not necessarily be a symmetry of the SOS1 constraint; therefore,
+          * do not use SCIPaddSymgraphVarAggregation() */
+         for( j = 0; j < nlocvars; ++j )
+         {
+            nodeidx = SCIPgetSymgraphVarnodeidx(scip, graph, locvars[j]);
+            SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, sumnodeidx, nodeidx, TRUE, locvals[j]) );
+         }
+
+         /* possibly add node for constant */
+         if( ! SCIPisZero(scip, constant) )
+         {
+            SCIP_CALL( SCIPaddSymgraphValnode(scip, graph, constant, &nodeidx) );
+            SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, sumnodeidx, nodeidx, FALSE, 0.0) );
+         }
+      }
+   }
+
+   SCIPfreeBufferArray(scip, &locvals);
+   SCIPfreeBufferArray(scip, &locvars);
+
+   assert(success != NULL);
+   *success = TRUE;
 
    return SCIP_OKAY;
 }
@@ -10187,6 +10405,7 @@ SCIP_RETCODE SCIPincludeConshdlrSOS1(
    conshdlrdata->tcliquedata = NULL;
    conshdlrdata->cntextsos1 = -1;
    conshdlrdata->varhash = NULL;
+   conshdlrdata->nsos1vars = 0;
 
    /* create event handler for bound change events */
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip, &conshdlrdata->eventhdlr, EVENTHDLR_NAME, EVENTHDLR_DESC, eventExecSOS1, NULL) );
@@ -10220,6 +10439,8 @@ SCIP_RETCODE SCIPincludeConshdlrSOS1(
    SCIP_CALL( SCIPsetConshdlrSepa(scip, conshdlr, consSepalpSOS1, consSepasolSOS1, CONSHDLR_SEPAFREQ, CONSHDLR_SEPAPRIORITY, CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransSOS1) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxSOS1) );
+   SCIP_CALL( SCIPsetConshdlrGetPermsymGraph(scip, conshdlr, consGetPermsymGraphSOS1) );
+   SCIP_CALL( SCIPsetConshdlrGetSignedPermsymGraph(scip, conshdlr, consGetSignedPermsymGraphSOS1) );
 
    /* add SOS1 constraint handler parameters */
 
@@ -10424,6 +10645,15 @@ SCIP_RETCODE SCIPcreateConsSOS1(
    /* are we in the transformed problem? */
    transformed = SCIPgetStage(scip) >= SCIP_STAGE_TRANSFORMED;
 
+#ifndef NDEBUG
+   /* Check that the weights are sensible (not nan or inf); although not strictly needed, such values are likely a mistake. */
+   if ( nvars > 0 && weights != NULL )
+   {
+      for (v = 0; v < nvars; ++v)
+         assert( SCIPisFinite(weights[v]) );
+   }
+#endif
+
    /* create constraint data */
    SCIP_CALL( SCIPallocBlockMemory(scip, &consdata) );
    consdata->vars = NULL;
@@ -10493,7 +10723,7 @@ SCIP_RETCODE SCIPcreateConsSOS1(
 /** creates and captures a SOS1 constraint with all constraint flags set to their default values.
  *
  *  @warning Do NOT set the constraint to be modifiable manually, because this might lead
- *  to wrong results as the variable array will not be resorted
+ *  to wrong results as the variable array will not be re-sorted
  *
  *  @note the constraint gets captured, hence at one point you have to release it using the method SCIPreleaseCons()
  */
@@ -10526,16 +10756,15 @@ SCIP_RETCODE SCIPaddVarSOS1(
    assert( scip != NULL );
    assert( var != NULL );
    assert( cons != NULL );
+   /* Check weight is sensible (not nan or inf); although not strictly needed, such values are likely a mistake. */
+   assert( SCIPisFinite(weight) );
 
    SCIPdebugMsg(scip, "adding variable <%s> to constraint <%s> with weight %g\n", SCIPvarGetName(var), SCIPconsGetName(cons), weight);
 
    conshdlr = SCIPconsGetHdlr(cons);
    assert( conshdlr != NULL );
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not an SOS1 constraint.\n");
-      return SCIP_INVALIDDATA;
-   }
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDDATA );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -10564,11 +10793,8 @@ SCIP_RETCODE SCIPappendVarSOS1(
 
    conshdlr = SCIPconsGetHdlr(cons);
    assert( conshdlr != NULL );
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not an SOS1 constraint.\n");
-      return SCIP_INVALIDDATA;
-   }
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDDATA );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
@@ -10590,12 +10816,7 @@ int SCIPgetNVarsSOS1(
    assert( scip != NULL );
    assert( cons != NULL );
 
-   if ( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not an SOS1 constraint.\n");
-      SCIPABORT();
-      return -1;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, -1 );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -10615,12 +10836,7 @@ SCIP_VAR** SCIPgetVarsSOS1(
    assert( scip != NULL );
    assert( cons != NULL );
 
-   if ( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not an SOS1 constraint.\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -10640,12 +10856,7 @@ SCIP_Real* SCIPgetWeightsSOS1(
    assert( scip != NULL );
    assert( cons != NULL );
 
-   if ( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not an SOS1 constraint.\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert( consdata != NULL );
@@ -10666,12 +10877,8 @@ SCIP_DIGRAPH* SCIPgetConflictgraphSOS1(
 
    assert( conshdlr != NULL );
 
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("not an SOS1 constraint handler.\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, NULL );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 
@@ -10688,12 +10895,8 @@ int SCIPgetNSOS1Vars(
 
    assert( conshdlr != NULL );
 
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("not an SOS1 constraint handler.\n");
-      SCIPABORT();
-      return -1; /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, -1 );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 
@@ -10712,12 +10915,8 @@ SCIP_Bool SCIPvarIsSOS1(
    assert( var != NULL );
    assert( conshdlr != NULL );
 
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("not an SOS1 constraint handler.\n");
-      SCIPABORT();
-      return FALSE; /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, FALSE );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 
@@ -10725,7 +10924,7 @@ SCIP_Bool SCIPvarIsSOS1(
 }
 
 
-/** returns SOS1 index of variable or -1 if variable is not part of the SOS1 conflict graph */
+/** returns node of variable in the conflict graph or -1 if variable is not part of the SOS1 conflict graph */
 int SCIPvarGetNodeSOS1(
    SCIP_CONSHDLR*        conshdlr,           /**< SOS1 constraint handler */
    SCIP_VAR*             var                 /**< variable */
@@ -10736,12 +10935,8 @@ int SCIPvarGetNodeSOS1(
    assert( conshdlr != NULL );
    assert( var != NULL );
 
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("Not an SOS1 constraint handler.\n");
-      SCIPABORT();
-      return -1;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, -1 );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 
@@ -10801,11 +10996,8 @@ SCIP_RETCODE SCIPmakeSOS1sFeasible(
    assert( changed != NULL );
    assert( success != NULL );
 
-   if ( strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("Not an SOS1 constraint handler.\n");
-      return SCIP_PARAMETERWRONGVAL;
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_PARAMETERWRONGVAL );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert( conshdlrdata != NULL );
 

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -61,7 +61,9 @@
 #include "scip/type_nlpi.h"
 #include "scip/type_concsolver.h"
 #include "scip/type_benders.h"
+#include "scip/type_iisfinder.h"
 #include "scip/type_expr.h"
+#include "scip/type_message.h"
 #include "scip/debug.h"
 
 #ifdef __cplusplus
@@ -95,6 +97,7 @@ struct SCIP_Set
    SCIP_NODESEL**        nodesels;           /**< node selectors */
    SCIP_NODESEL*         nodesel;            /**< currently used node selector, or NULL if invalid */
    SCIP_BRANCHRULE**     branchrules;        /**< branching rules */
+   SCIP_IISFINDER**      iisfinders;         /**< irreducible infeasible subsystem (IIS) rules */
    SCIP_DISP**           disps;              /**< display columns */
    SCIP_TABLE**          tables;             /**< statistics tables */
    SCIP_DIALOG**         dialogs;            /**< dialogs */
@@ -141,6 +144,8 @@ struct SCIP_Set
    int                   nodeselssize;       /**< size of nodesels array */
    int                   nbranchrules;       /**< number of branching rules */
    int                   branchrulessize;    /**< size of branchrules array */
+   int                   niisfinders;        /**< number of IIS rules */
+   int                   iisfinderssize;     /**< size of IIS finders array */
    int                   ndisps;             /**< number of display columns */
    int                   dispssize;          /**< size of disps array */
    int                   ntables;            /**< number of statistics tables */
@@ -182,6 +187,7 @@ struct SCIP_Set
    SCIP_Bool             comprsnamesorted;   /**< are the compressions sorted by name? */
    SCIP_Bool             branchrulessorted;  /**< are the branching rules sorted by priority? */
    SCIP_Bool             branchrulesnamesorted;/**< are the branching rules sorted by name? */
+   SCIP_Bool             iisfinderssorted;   /**< are the IIS rules sorted by priority */
    SCIP_Bool             tablessorted;       /**< are the tables sorted by position? */
    SCIP_Bool             exprhdlrssorted;    /**< are the expression handlers sorted by name? */
    SCIP_Bool             nlpissorted;        /**< are the NLPIs sorted by priority? */
@@ -202,6 +208,7 @@ struct SCIP_Set
    char                  branch_lpgainnorm;  /**< strategy for normalizing LP gain when updating pseudo costs of continuous variables */
    SCIP_Bool             branch_delaypscost; /**< whether to delay pseudo costs updates for continuous variables to after separation */
    SCIP_Bool             branch_divingpscost;/**< should pseudo costs be updated also in diving and probing mode? */
+   SCIP_Bool             branch_collectancpscost;  /**< should ancestral pseudo costs be updated? */
    SCIP_Bool             branch_forceall;    /**< should all strong branching children be regarded even if
                                               *   one is detected to be infeasible? (only with propagation) */
    SCIP_Bool             branch_checksbsol;  /**< should LP solutions during strong branching with propagation be checked for feasibility? */
@@ -210,6 +217,7 @@ struct SCIP_Set
 
    /* conflict analysis settings */
    SCIP_Real             conf_maxvarsfac;    /**< maximal fraction of variables involved in a conflict constraint */
+   SCIP_Real             conf_maxvarsfracres;/**< maximal fraction of variables involved in a resolution conflict constraint */
    int                   conf_minmaxvars;    /**< minimal absolute maximum of variables involved in a conflict constraint */
    int                   conf_maxlploops;    /**< maximal number of LP resolving loops during conflict analysis
                                               *   (-1: no limit) */
@@ -217,6 +225,8 @@ struct SCIP_Set
                                               *   (-1: no limit) */
    int                   conf_fuiplevels;    /**< number of depth levels up to which first UIP's are used in conflict
                                               *   analysis (-1: use All-FirstUIP rule) */
+   int                   conf_resfuiplevels; /**< number of depth levels up to which first UIP's are used in resolution
+                                              *   conflict analysis (-1: use All-FirstUIP rule) */
    int                   conf_interconss;    /**< maximal number of intermediate conflict constraints generated in conflict
                                               *   graph (-1: use every intermediate constraint) */
    int                   conf_maxconss;      /**< maximal number of conflict constraints accepted at an infeasible node
@@ -227,6 +237,7 @@ struct SCIP_Set
    SCIP_Bool             conf_enable;        /**< should conflict analysis be enabled? */
    SCIP_Bool             conf_cleanbnddepend;/**< should conflicts related to an old cutoff bound be removed? */
    SCIP_Bool             conf_useprop;       /**< should propagation conflict analysis be used? (uses conflict graph only) */
+   SCIP_Bool             conf_usegenres;     /**< should generalized resolution conflict analysis be used? */
    char                  conf_useinflp;      /**< should infeasible LP conflict analysis be used?
                                               *   ('o'ff, 'c'onflict graph, 'd'ual ray, 'b'oth conflict graph and dual ray)
                                               */
@@ -235,6 +246,10 @@ struct SCIP_Set
                                               */
    SCIP_Bool             conf_usesb;         /**< should infeasible/bound exceeding strong branching conflict analysis be
                                               *   used? */
+   char                  conf_reduction;     /**< which reduction should be used?
+                                                  * ('o'ff, 'm'ir)
+                                                  */
+   SCIP_Bool             conf_mbreduction;   /**< should apply the mixed binary reduction? */
    SCIP_Bool             conf_usepseudo;     /**< should pseudo solution conflict analysis be used? */
    SCIP_Bool             conf_prefinfproof;  /**< prefer infeasibility proof to boundexceeding proof */
    SCIP_Bool             conf_preferbinary;  /**< should binary conflicts be preferred? */
@@ -277,7 +292,10 @@ struct SCIP_Set
                                               *   a previous incumbent.
                                               */
    SCIP_Bool             conf_uselocalrows;  /**< use local rows to construct infeasibility proofs */
-
+   SCIP_Real             conf_maxcoefquot;   /**< largest allowed quotient of max, min coefficient in a conflict
+                                                     *   constraint generated by generalized resolution.
+                                                     */
+   SCIP_Bool             conf_fixandcontinue;/**< should we fix unresolvable bound changes and continue? */
    /* constraint settings */
    int                   cons_agelimit;      /**< maximum age an unnecessary constraint can reach before it is deleted
                                               *   (0: dynamic, -1: disable aging) */
@@ -302,24 +320,34 @@ struct SCIP_Set
    SCIP_Bool             history_allowmerge; /**< should variable histories be merged from sub-SCIPs whenever possible? */
    SCIP_Bool             history_allowtransfer; /**< should variable histories be transferred to initialize SCIP copies? */
 
+   /* IIS settings */
+   SCIP_Bool             iisfinder_irreducible;   /**< should the resultant infeasible set be irreducible, i.e., an IIS not an IS */
+   SCIP_Bool             iisfinder_removebounds;  /**< should bounds of the problem be considered for removal */
+   SCIP_Bool             iisfinder_silent;        /**< should the IIS finders be run silently */
+   SCIP_Bool             iisfinder_stopafterone;  /**< should the IIS search stop after a single IIS finder is run (excluding post processing) */
+   SCIP_Bool             iisfinder_removeunusedvars; /**< should vars that do not feature in any constraints be removed at the end of the IIS process */
+   SCIP_Real             iisfinder_time;          /**< maximal time in seconds for all IIS finders to run */
+   SCIP_Longint          iisfinder_nodes;         /**< maximal number of nodes to process for all IIS finders (-1: no limit) */
+
    /* limit settings */
    SCIP_Real             limit_time;         /**< maximal time in seconds to run */
    SCIP_Real             limit_memory;       /**< maximal memory usage in MB */
    SCIP_Real             limit_gap;          /**< solving stops, if the given gap is reached */
    SCIP_Real             limit_absgap;       /**< solving stops, if the absolute difference between primal and dual bound
                                               *   reaches this value */
+   SCIP_Real             limit_primal;       /**< solving stops, if primal bound is at least as good as given value */
+   SCIP_Real             limit_dual;         /**< solving stops, if dual bound is at least as good as given value */
    SCIP_Longint          limit_nodes;        /**< maximal number of nodes to process (-1: no limit) */
    SCIP_Longint          limit_totalnodes;   /**< maximal number of total nodes (incl. restarts) to process (-1: no limit) */
    SCIP_Longint          limit_stallnodes;   /**< solving stops, if the given number of nodes was processed since the
                                               *   last improvement of the primal solution value (-1: no limit) */
-   int                   limit_solutions;    /**< solving stops, if the given number of solutions were found (-1: no limit) */
+   int                   limit_solutions;    /**< solving stops, if the given number of solutions were found; this limit is first checked in presolving (-1: no limit) */
    int                   limit_bestsol;      /**< solving stops, if the given number of solution improvements were found
                                               *   (-1: no limit) */
    int                   limit_maxsol;       /**< maximal number of solutions to store in the solution storage */
    int                   limit_maxorigsol;   /**< maximal number of solutions candidates to store in the solution storage of the original problem */
    int                   limit_restarts;     /**< solving stops, if the given number of restarts was triggered (-1: no limit) */
-   int                   limit_autorestartnodes;/**< nodes to trigger automatic restart */
-
+   int                   limit_autorestartnodes; /**< nodes to trigger automatic restart */
    SCIP_Bool             istimelimitfinite;  /**< is the time limit finite */
 
    /* LP settings */
@@ -327,6 +355,7 @@ struct SCIP_Set
    SCIP_Longint          lp_iterlim;         /**< iteration limit for each single LP solve; -1: no limit */
    SCIP_Longint          lp_rootiterlim;     /**< iteration limit for initial root LP solve; -1: no limit */
    int                   lp_solvedepth;      /**< maximal depth for solving LP at the nodes (-1: no depth limit) */
+   int                   lp_minsolvedepth;   /**< minimal depth for solving LP at the nodes */
    char                  lp_initalgorithm;   /**< LP algorithm for solving initial LP relaxations ('s'implex, 'b'arrier,
                                               *   barrier with 'c'rossover) */
    char                  lp_resolvealgorithm;/**< LP algorithm for resolving LP relaxations if a starting basis exists
@@ -341,7 +370,7 @@ struct SCIP_Set
                                               *   freed at end of diving? */
    int                   lp_colagelimit;     /**< maximum age a column can reach before it is deleted from the SCIP_LP
                                               *   (-1: don't delete columns due to aging) */
-   int                   lp_rowagelimit;     /**< maximum age a row can reach before it is deleted from the LP 
+   int                   lp_rowagelimit;     /**< maximum age a row can reach before it is deleted from the LP
                                               *   (-1: don't delete rows due to aging) */
    SCIP_Bool             lp_cleanupcols;     /**< should new non-basic columns be removed after LP solving? */
    SCIP_Bool             lp_cleanupcolsroot; /**< should new non-basic columns be removed after root LP solving? */
@@ -390,7 +419,6 @@ struct SCIP_Set
    SCIP_Bool             misc_usevartable;   /**< should a hashtable be used to map from variable names to variables? */
    SCIP_Bool             misc_useconstable;  /**< should a hashtable be used to map from constraint names to constraints? */
    SCIP_Bool             misc_usesmalltables;/**< should smaller hashtables be used? yields better performance for small problems with about 100 variables */
-   SCIP_Bool             misc_exactsolve;    /**< should the problem be solved exactly (with proven dual bounds)? */
    SCIP_Bool             misc_resetstat;     /**< should the statistics be reset if the transformed problem is freed
                                               *   otherwise the statistics get reset after original problem is freed (in
                                               *   case of bender decomposition this parameter should be set to FALSE and
@@ -417,6 +445,7 @@ struct SCIP_Set
 
    /* randomization parameters */
    int                   random_randomseedshift;/**< global shift of all random seeds in the plugins, this will have no impact on the permutation and LP seeds */
+   int                   random_randomseedshiftmultiplier; /**< multiplier for global shift random_randomseedshift */
    int                   random_permutationseed;/**< seed value for permuting the problem after reading/transformation
                                                  *   (0: no permutation) */
    int                   random_randomseed;     /**< random seed for LP solver, e.g. for perturbations in the simplex (0: LP default) */
@@ -512,7 +541,7 @@ struct SCIP_Set
    SCIP_Bool             reopt_commontimelimit;/**< time limit over all reoptimization rounds? */
    SCIP_Bool             reopt_enable;       /**< enable reoptimization */
    SCIP_Bool             reopt_reducetofrontier; /**< delete stored nodes which were not reoptimized */
-   SCIP_Bool             reopt_saveconsprop; /**< save constraint propagations */
+   SCIP_Bool             reopt_saveprop;     /**< save constraint and propagator propagations */
    SCIP_Bool             reopt_sbinit;       /**< try to fix variables before reoptimizing by probing like strong
                                               *   branching
                                               */
@@ -541,8 +570,6 @@ struct SCIP_Set
    SCIP_Real             sepa_maxcoefratiofacrowprep; /**< maximal ratio between coefficients (as factor of 1/feastol) to ensure in rowprep cleanup */
    SCIP_Real             sepa_minefficacy;   /**< minimal efficacy for a cut to enter the LP */
    SCIP_Real             sepa_minefficacyroot; /**< minimal efficacy for a cut to enter the LP in the root node */
-   SCIP_Real             sepa_minortho;      /**< minimal orthogonality for a cut to enter the LP */
-   SCIP_Real             sepa_minorthoroot;  /**< minimal orthogonality for a cut to enter the LP in the root node */
    SCIP_Real             sepa_minactivityquot; /**< minimum cut activity quotient to convert cuts into constraints
                                                 *   during a restart (0.0: all cuts are converted) */
    char                  sepa_orthofunc;     /**< function used for calc. scalar prod. in orthogonality test ('e'uclidean, 'd'iscrete) */
@@ -561,6 +588,10 @@ struct SCIP_Set
                                               *   or integrality improvement (-1: no additional restriction) */
    int                   sepa_maxstallroundsroot;/**< maximal number of consecutive separation rounds without objective
                                               *   or integrality improvement (-1: no additional restriction) */
+   SCIP_Real             sepa_maxcutsgenfactor; /**< factor w.r.t. maxcuts for maximal number of cuts generated per
+                                                 * separation round (-1.0: no limit, >= 0.0: valid finite limit) */
+   SCIP_Real             sepa_maxcutsrootgenfactor; /**< factor w.r.t. maxcutsroot for maximal number of generated cuts
+                                                     * at the root node (-1.0: no limit, >= 0.0: valid finite limit) */
    int                   sepa_maxcuts;       /**< maximal number of cuts separated per separation round */
    int                   sepa_maxcutsroot;   /**< maximal number of separated cuts at the root node */
    int                   sepa_cutagelimit;   /**< maximum age a cut can reach before it is deleted from the global cut pool */
@@ -577,6 +608,7 @@ struct SCIP_Set
    SCIP_Bool             concurrent_changechildsel; /**< change the child selection rule in different solvers? */
    SCIP_Bool             concurrent_commvarbnds;    /**< should the concurrent solvers communicate global variable bound changes? */
    SCIP_Bool             concurrent_presolvebefore; /**< should the problem be presolved before it is copied to the concurrent solvers? */
+   SCIP_Bool             concurrent_symmetrybefore; /**< should symmetry be computed before concurrent solving? */
    int                   concurrent_initseed;       /**< the seed for computing the concurrent solver seeds */
    SCIP_Real             concurrent_freqinit;       /**< initial frequency of synchronization */
    SCIP_Real             concurrent_freqmax;        /**< maximal frequency of synchronization */
@@ -599,7 +631,6 @@ struct SCIP_Set
 
    /* tree compression parameters (for reoptimization) */
    SCIP_Bool             compr_enable;       /**< should automatic tree compression after presolving be enabled? (only for reoptimization) */
-   SCIP_Real             compr_time;         /**< maximum time to run tree compression heuristics */
 
    /* visualization settings */
    char*                 visual_vbcfilename; /**< name of the VBC tool output file, or - if no VBC output should be created */
@@ -608,6 +639,27 @@ struct SCIP_Set
    SCIP_Bool             visual_dispsols;    /**< should the node where solutions are found be visualized? */
    SCIP_Bool             visual_displb;      /**< should lower bound information be visualized? */
    SCIP_Bool             visual_objextern;   /**< should be output the external value of the objective? */
+
+   /* exact SCIP settings */
+   SCIP_Bool             exact_enable;       /**< should the problem be solved exactly (without numerical tolerances)? */
+   SCIP_Bool             exact_improvingsols; /**< should only exact solutions be checked which improve the primal bound? */
+   int                   exact_interleavedbstrat; /**< strategy to interleave safe dual bounding with exact LP
+                                              *   solve (0: never, 1: only close to cutoff bound, 2: only at depth lvl 2,4,8,16,...,
+                                              *   3: close to cutoff bound OR at depth lvl 2,4,8,16,...) */
+   char                  exact_safedbmethod; /**< method for computing safe dual bounds
+                                              *   ('n'eumaier-shcherbina, 'p'roject-and-shift, 'e'xact LP, 'a'utomatic) */
+   int                   exact_psdualcolselection; /**< strategy for dual column selection in project-and-shift to compute interior point
+                                              *   (0: no sel, 1: active rows of inexact primal LP, 2: active rows of exact primal LP) */
+   SCIP_Bool             exact_lpinfo;       /**< should exact the LP solver display status messages? */
+   SCIP_Bool             exact_allownegslack;/**< should negative slack variables be used for gomory cuts in exact solving mode? */
+   SCIP_Longint          exact_cutmaxdenom;  /**< maximal denominator in cut coefficients, leading to slightly
+                                              *   weaker but numerically better cuts (0: disabled) */
+   SCIP_Longint          exact_cutapproxmaxboundval; /**< maximal absolute bound value for wich cut coefficient should
+                                              *   be approximated with bounded denominator (0: no restriction) */
+
+   /* certificate settings */
+   char*                 certificate_filename;/**< name of the certificate file, or "-" if no output should be created */
+   SCIP_Real             certificate_maxfilesize;/**< maximum size of the certificate file in MB (stop printing when reached) */
 
    /* Reading */
    SCIP_Bool             read_initialconss;  /**< should model constraints be marked as initial? */
@@ -621,6 +673,11 @@ struct SCIP_Set
    int                   write_genoffset;    /**< when writing the problem with generic names, we start with index
                                               *   0; using this parameter we can change the starting index to be
                                               *   different */
+   int                   write_implintlevel; /**< should integrality constraints (i.c.) be written for implied integral
+                                              *   variables? (0: use original i.c., 1: add i.c. to strongly implied integral
+                                              *   vars, 2: add i.c. to all implied integral vars, -1: remove i.c. from
+                                              *   strongly implied integral vars, -2: remove i.c. from all implied integral
+                                              *   vars)" */
 };
 
 #ifdef __cplusplus

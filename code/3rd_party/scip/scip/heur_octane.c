@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -48,7 +48,7 @@
 #include "scip/scip_prob.h"
 #include "scip/scip_sol.h"
 #include "scip/scip_solvingstats.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "octane"
 #define HEUR_DESC             "octane primal heuristic for pure {0;1}-problems based on Balas et al."
@@ -313,7 +313,7 @@ SCIP_RETCODE generateAverageRay(
          if( SCIPisFeasZero(scip, rownorm[i]) )
             continue;
          else
-            rownorm[i] = SQRT(rownorm[i]);
+            rownorm[i] = sqrt(rownorm[i]);
 
          if( weighted )
          {
@@ -359,7 +359,7 @@ SCIP_RETCODE generateAverageRay(
             continue;
          }
          else
-            rownorm[r] = SQRT(rownorm[r]);
+            rownorm[r] = sqrt(rownorm[r]);
 
          if( weighted )
          {
@@ -491,7 +491,7 @@ SCIP_RETCODE generateAverageNBRay(
       else
       {
          assert(rownorm > 0);
-         rownorm = SQRT(rownorm);
+         rownorm = sqrt(rownorm);
       }
 
       for( j = nnonz - 1; j >= 0; --j )
@@ -670,7 +670,7 @@ SCIP_Bool isZero(
 
    assert(scip != NULL);
    assert(raydirection != NULL);
-   iszero = TRUE; 
+   iszero = TRUE;
    for( v = nsubspacevars - 1; v >= 0; --v )
    {
       assert(!SCIPisInfinity(scip, raydirection[v]));
@@ -694,7 +694,8 @@ SCIP_DECL_HEURCOPY(heurCopyOctane)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurOctane(scip) );
@@ -709,8 +710,9 @@ SCIP_DECL_HEURFREE(heurFreeOctane)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -729,7 +731,8 @@ SCIP_DECL_HEURINIT(heurInitOctane)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -754,7 +757,8 @@ SCIP_DECL_HEUREXIT(heurExitOctane)
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -810,10 +814,11 @@ SCIP_DECL_HEUREXEC(heurExecOctane)
    int* fracspace;       /* maps the variables of the subspace to the original variables */
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
    assert(SCIPhasCurrentNodeLP(scip));
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DELAYED;
 
@@ -1213,6 +1218,9 @@ SCIP_RETCODE SCIPincludeHeurOctane(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecOctane, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyOctane) );

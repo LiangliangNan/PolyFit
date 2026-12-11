@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -70,9 +70,9 @@ extern "C" {
  * @{
  */
 
-/** returns complete SCIP version number in the format "major . minor tech"
+/** returns SCIP version number as major + minor / 100
  *
- *  @return complete SCIP version
+ *  @return SCIP major and minor version number
  */
 SCIP_EXPORT
 SCIP_Real SCIPversion(
@@ -97,7 +97,7 @@ int SCIPminorVersion(
    void
    );
 
-/** returns SCIP technical version
+/** returns SCIP technical (or patch) version
  *
  *  @return technical SCIP version
  */
@@ -109,8 +109,11 @@ int SCIPtechVersion(
 /** returns SCIP sub version number
  *
  *  @return subversion SCIP version
+ *
+ *  @deprecated SCIPsubversion() always returns 0 and will be removed in a future release.
  */
 SCIP_EXPORT
+SCIP_DEPRECATED
 int SCIPsubversion(
    void
    );
@@ -232,6 +235,12 @@ SCIP_STATUS SCIPgetStatus(
    SCIP*                 scip                /**< SCIP data structure */
    );
 
+/** gets name for a solution status */
+SCIP_EXPORT
+const char* SCIPstatusName(
+   SCIP_STATUS           status              /**< SCIP status code */
+   );
+
 /** outputs solution status
  *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
@@ -251,17 +260,6 @@ SCIP_RETCODE SCIPprintStatus(
  */
 SCIP_EXPORT
 SCIP_Bool SCIPisTransformed(
-   SCIP*                 scip                /**< SCIP data structure */
-   );
-
-/** returns whether the solution process is arithmetically exact, i.e., not subject to roundoff errors
- *
- *  @note This feature is not supported yet!
- *
- *  @return Returns TRUE if \SCIP is exact solving mode, otherwise FALSE
- */
-SCIP_EXPORT
-SCIP_Bool SCIPisExactSolve(
    SCIP*                 scip                /**< SCIP data structure */
    );
 
@@ -364,7 +362,8 @@ void SCIPprintExternalCodes(
  */
 #ifdef NDEBUG
 
-#define SCIPgetStage(scip)                        (((scip)->set)->stage)
+#define SCIPgetStage(scip)                        ((scip)->set->stage)
+#define SCIPgetStatus(scip)                       ((scip)->stat != NULL ? (scip)->stat->status : SCIP_STATUS_UNKNOWN)
 #define SCIPhasPerformedPresolve(scip)            ((scip)->stat->performpresol)
 #define SCIPisStopped(scip)                       SCIPsolveIsStopped((scip)->set, (scip)->stat, 0)
 

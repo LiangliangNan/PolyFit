@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -36,9 +36,9 @@
 #include "scip/heuristics.h"
 #include "scip/pub_bandit_epsgreedy.h"
 #include "scip/pub_bandit_exp3.h"
+#include "scip/pub_bandit_exp3ix.h"
 #include "scip/pub_bandit.h"
 #include "scip/pub_bandit_ucb.h"
-#include "scip/pub_cons.h"
 #include "scip/pub_event.h"
 #include "scip/pub_heur.h"
 #include "scip/pub_message.h"
@@ -68,11 +68,7 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
 
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <strings.h> /*lint --e{766}*/ /* needed for strncasecmp() */
-#endif
 
 #define HEUR_NAME             "alns"
 #define HEUR_DESC             "Large neighborhood search heuristic that orchestrates the popular neighborhoods Local Branching, RINS, RENS, DINS etc."
@@ -118,7 +114,7 @@
  * bandit algorithm parameters
  */
 #define DEFAULT_BESTSOLWEIGHT  1
-#define DEFAULT_BANDITALGO     'u'  /**< the default bandit algorithm: (u)pper confidence bounds, (e)xp.3, epsilon (g)reedy */
+#define DEFAULT_BANDITALGO     'i'  /**< the default bandit algorithm: (u)pper confidence bounds, (e)xp.3, epsilon (g)reedy, exp.3-(i)x */
 #define DEFAULT_REWARDCONTROL  0.8  /**< reward control to increase the weight of the simple solution indicator and decrease the weight of the closed gap reward */
 #define DEFAULT_SCALEBYEFFORT  TRUE /**< should the reward be scaled by the effort? */
 #define DEFAULT_RESETWEIGHTS   TRUE /**< should the bandit algorithms be reset when a new problem is read? */
@@ -218,14 +214,14 @@
 #define TABLE_POSITION_NEIGHBORHOOD              12500                  /**< the position of the statistics table */
 #define TABLE_EARLIEST_STAGE_NEIGHBORHOOD        SCIP_STAGE_TRANSFORMED /**< output of the statistics table is only printed from this stage onwards */
 
-
 /** reward types of ALNS */
-enum RewardType {
-   REWARDTYPE_TOTAL,                         /**< combination of the other rewards */
-   REWARDTYPE_BESTSOL,                       /**< 1, if a new solution was found, 0 otherwise */
-   REWARDTYPE_CLOSEDGAP,                           /**< 0 if no solution was found, closed gap otherwise */
-   REWARDTYPE_NOSOLPENALTY,                  /**< 1 if a solution was found, otherwise between 0 and 1 depending on the effort spent  */
-   NREWARDTYPES
+enum RewardType /*lint !e753*/
+{
+   REWARDTYPE_TOTAL        = 0,         /**< combination of the other rewards */
+   REWARDTYPE_BESTSOL      = 1,         /**< 1, if a new solution was found, 0 otherwise */
+   REWARDTYPE_CLOSEDGAP    = 2,         /**< 0 if no solution was found, closed gap otherwise */
+   REWARDTYPE_NOSOLPENALTY = 3,         /**< 1 if a solution was found, otherwise between 0 and 1 depending on the effort spent  */
+   NREWARDTYPES            = 4
 };
 
 /*
@@ -616,6 +612,8 @@ void updateFixingRate(
    case SCIP_STATUS_TIMELIMIT:
    case SCIP_STATUS_MEMLIMIT:
    case SCIP_STATUS_GAPLIMIT:
+   case SCIP_STATUS_PRIMALLIMIT:
+   case SCIP_STATUS_DUALLIMIT:
    case SCIP_STATUS_RESTARTLIMIT:
    case SCIP_STATUS_UNBOUNDED:
    default:
@@ -668,7 +666,6 @@ void updateTargetNodeLimit(
    case SCIP_STATUS_INFORUNBD:
    case SCIP_STATUS_SOLLIMIT:
    case SCIP_STATUS_BESTSOLLIMIT:
-      break;
    case SCIP_STATUS_USERINTERRUPT:
    case SCIP_STATUS_TERMINATE:
    case SCIP_STATUS_UNKNOWN:
@@ -676,9 +673,10 @@ void updateTargetNodeLimit(
    case SCIP_STATUS_TIMELIMIT:
    case SCIP_STATUS_MEMLIMIT:
    case SCIP_STATUS_GAPLIMIT:
+   case SCIP_STATUS_PRIMALLIMIT:
+   case SCIP_STATUS_DUALLIMIT:
    case SCIP_STATUS_RESTARTLIMIT:
    case SCIP_STATUS_UNBOUNDED:
-      break;
    default:
       break;
    }
@@ -760,6 +758,8 @@ void updateMinimumImprovement(
    case SCIP_STATUS_TIMELIMIT:
    case SCIP_STATUS_MEMLIMIT:
    case SCIP_STATUS_GAPLIMIT:
+   case SCIP_STATUS_PRIMALLIMIT:
+   case SCIP_STATUS_DUALLIMIT:
    case SCIP_STATUS_RESTARTLIMIT:
    case SCIP_STATUS_UNBOUNDED:
    case SCIP_STATUS_TERMINATE:
@@ -1006,10 +1006,11 @@ SCIP_DECL_EVENTEXEC(eventExecAlns)
 {
    assert(eventhdlr != NULL);
    assert(eventdata != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
    assert(event != NULL);
    assert(SCIPeventGetType(event) & SCIP_EVENTTYPE_ALNS);
    assert(eventdata != NULL);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    /* treat the different atomic events */
    switch( SCIPeventGetType(event) )
@@ -1104,8 +1105,8 @@ void printNeighborhoodStatistics(
    if( ! heurdata->shownbstats )
       return;
 
-   SCIPinfoMessage(scip, file, "Neighborhoods      : %10s %10s %10s %10s %10s %10s %10s %10s %10s %10s %4s %4s %4s %4s %4s %4s %4s %4s\n",
-            "Calls", "SetupTime", "SolveTime", "SolveNodes", "Sols", "Best", "Exp3", "EpsGreedy", "UCB", "TgtFixRate",
+   SCIPinfoMessage(scip, file, "Neighborhoods      : %10s %10s %10s %10s %10s %10s %10s %10s %10s %10s %10s %4s %4s %4s %4s %4s %4s %4s %4s\n",
+            "Calls", "SetupTime", "SolveTime", "SolveNodes", "Sols", "Best", "Exp3", "Exp3-IX", "EpsGreedy", "UCB", "TgtFixRate",
             "Opt", "Inf", "Node", "Stal", "Sol", "Usr", "Othr", "Actv");
 
    /* loop over neighborhoods and fill in statistics */
@@ -1113,6 +1114,7 @@ void printNeighborhoodStatistics(
    {
       NH* neighborhood;
       SCIP_Real proba;
+      SCIP_Real probaix;
       SCIP_Real ucb;
       SCIP_Real epsgreedyweight;
 
@@ -1126,6 +1128,7 @@ void printNeighborhoodStatistics(
       SCIPinfoMessage(scip, file, " %10" SCIP_LONGINT_FORMAT, neighborhood->stats.nbestsolsfound);
 
       proba = 0.0;
+      probaix = 0.0;
       ucb = 1.0;
       epsgreedyweight = -1.0;
 
@@ -1142,12 +1145,16 @@ void printNeighborhoodStatistics(
          case 'e':
             proba = SCIPgetProbabilityExp3(heurdata->bandit, i);
             break;
+         case 'i':
+            probaix = SCIPgetProbabilityExp3IX(heurdata->bandit, i);
+            break;
          default:
             break;
          }
       }
 
       SCIPinfoMessage(scip, file, " %10.5f", proba);
+      SCIPinfoMessage(scip, file, " %10.5f", probaix);
       SCIPinfoMessage(scip, file, " %10.5f", epsgreedyweight);
       SCIPinfoMessage(scip, file, " %10.5f", ucb);
       SCIPinfoMessage(scip, file, " %10.3f", neighborhood->fixingrate.targetfixingrate);
@@ -1332,7 +1339,7 @@ SCIP_Real getVariablePscostScore(
    SCIP_Bool             uselocallpsol       /**< should local LP solution be used? */
    )
 {
-   SCIP_Real lpsolval;
+   SCIP_Real soldiff;
 
    assert(scip != NULL);
    assert(var != NULL);
@@ -1341,13 +1348,13 @@ SCIP_Real getVariablePscostScore(
    if( SCIPvarGetStatus(var) != SCIP_VARSTATUS_COLUMN )
       return 0.0;
 
-   lpsolval = uselocallpsol ? SCIPvarGetLPSol(var) : SCIPvarGetRootSol(var);
+   soldiff = refsolval - (uselocallpsol ? SCIPvarGetLPSol(var) : SCIPvarGetRootSol(var));
 
    /* the score is 0.0 if the values are equal */
-   if( SCIPisEQ(scip, lpsolval, refsolval) )
+   if( SCIPisFeasZero(scip, soldiff) )
       return 0.0;
    else
-      return SCIPgetVarPseudocostVal(scip, var, refsolval - lpsolval);
+      return SCIPgetVarPseudocostVal(scip, var, soldiff);
 }
 
 /** add variable and solution value to buffer data structure for variable fixings. The method checks if
@@ -1364,7 +1371,8 @@ void tryAdd2variableBuffer(
    SCIP_Bool             integer             /**< is this an integer variable? */
    )
 {
-   assert(SCIPisFeasIntegral(scip, val) || ! SCIPvarIsIntegral(var));
+   assert(integer == (SCIPvarGetType(var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER));
+   assert(!integer || SCIPisFeasIntegral(scip, val));
    assert(*nfixings < SCIPgetNVars(scip));
 
    /* round the value to its nearest integer */
@@ -1532,6 +1540,12 @@ SCIP_RETCODE alnsFixMoreVariables(
       if( solvals[b] < SCIPvarGetLbGlobal(var) - 0.5 || solvals[b] > SCIPvarGetUbGlobal(var) + 0.5 )
          continue;
 
+      /* filter variables with a fractional solution value
+       * (could be a solution that was found before variables were upgraded to integral type)
+       */
+      if( !SCIPisFeasIntegral(scip, solvals[b]) )
+         continue;
+
       redcostscores[nunfixedvars] = getVariableRedcostScore(scip, var, solvals[b], heurdata->uselocalredcost);
       pscostscores[nunfixedvars] = getVariablePscostScore(scip, var, solvals[b], heurdata->uselocalredcost);
 
@@ -1556,11 +1570,11 @@ SCIP_RETCODE alnsFixMoreVariables(
    varprio.redcostscores = redcostscores;
    varprio.pscostscores = pscostscores;
 
-   nvarstoadd = MIN(nunfixedvars, nvarstoadd);
-
    /* select the first nvarstoadd many variables according to the score */
    if( nvarstoadd < nunfixedvars )
       SCIPselectInd(perm, sortIndCompAlns, &varprio, nvarstoadd, nunfixedvars);
+   else
+      nvarstoadd = nunfixedvars;
 
    /* loop over the first elements of the selection defined in permutation. They represent the best variables */
    for( b = 0; b < nvarstoadd; ++b )
@@ -1608,9 +1622,14 @@ SCIP_RETCODE createBandit(
             heurdata->exp3_gamma, heurdata->exp3_beta, heurdata->nactiveneighborhoods, initseed) );
       break;
 
+   case 'i':
+      SCIP_CALL( SCIPcreateBanditExp3IX(scip, &heurdata->bandit, priorities,
+            heurdata->nactiveneighborhoods, initseed) );
+      break;
+
    case 'g':
       SCIP_CALL( SCIPcreateBanditEpsgreedy(scip, &heurdata->bandit, priorities,
-            heurdata->epsgreedy_eps, FALSE, 0.9, 0, heurdata->nactiveneighborhoods, initseed) );
+            heurdata->epsgreedy_eps, FALSE, FALSE, 0.9, 0, heurdata->nactiveneighborhoods, initseed) );
       break;
 
    default:
@@ -1631,7 +1650,8 @@ SCIP_DECL_HEURCOPY(heurCopyAlns)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurAlns(scip) );
@@ -1941,7 +1961,7 @@ SCIP_RETCODE setLimits(
    assert(solvelimits->nodelimit >= solvelimits->stallnodes);
 
    SCIP_CALL( SCIPsetLongintParam(subscip, "limits/nodes", solvelimits->nodelimit) );
-   SCIP_CALL( SCIPsetLongintParam(subscip, "limits/stallnodes", solvelimits->stallnodes));
+   SCIP_CALL( SCIPsetLongintParam(subscip, "limits/stallnodes", solvelimits->stallnodes) );
    SCIP_CALL( SCIPsetRealParam(subscip, "limits/time", solvelimits->timelimit) );
    SCIP_CALL( SCIPsetRealParam(subscip, "limits/memory", solvelimits->memorylimit) );
 
@@ -2258,7 +2278,7 @@ SCIP_RETCODE setupSubScip(
       /* if the objective changed between the source and the target SCIP, encode the cutoff as a constraint */
       if( ! objchgd )
       {
-         SCIP_CALL(SCIPsetObjlimit(subscip, cutoff));
+         SCIP_CALL( SCIPsetObjlimit(subscip, cutoff) );
 
          SCIPdebugMsg(scip, "Cutoff added as Objective Limit\n");
       }
@@ -2758,9 +2778,13 @@ DECL_VARFIXINGS(varFixingsRens)
    /* loop over binary and integer variables; determine those that should be fixed in the sub-SCIP */
    for( nfracs = 0, i = 0; i < nbinvars + nintvars; ++i )
    {
-      SCIP_VAR* var = vars[i];
-      SCIP_Real lpsolval = SCIPvarGetLPSol(var);
-      assert((i < nbinvars && SCIPvarIsBinary(var)) || (i >= nbinvars && SCIPvarIsIntegral(var)));
+      SCIP_VAR* var;
+      SCIP_Real lpsolval;
+
+      var = vars[i];
+      assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER);
+      assert((i < nbinvars) == (SCIPvarGetType(var) == SCIP_VARTYPE_BINARY));
+      lpsolval = SCIPvarGetLPSol(var);
 
       /* fix all binary and integer variables with integer LP solution value */
       if( SCIPisFeasIntegral(scip, lpsolval) )
@@ -2881,19 +2905,19 @@ SCIP_RETCODE fixMatchingSolutionValues(
    /* loop over integer and binary variables and check if their solution values match in all solutions */
    for( v = 0; v < nvars; ++v )
    {
-      SCIP_Real solval;
       SCIP_VAR* var;
+      SCIP_Real solval;
       int s;
 
       var = vars[v];
-      assert((v < SCIPgetNBinVars(scip) && SCIPvarIsBinary(var)) || (v >= SCIPgetNBinVars(scip) && SCIPvarIsIntegral(var)));
+      assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER);
+      assert((v < SCIPgetNBinVars(scip)) == (SCIPvarGetType(var) == SCIP_VARTYPE_BINARY));
       solval = SCIPgetSolVal(scip, firstsol, var);
 
       /* determine if solution values match in all given solutions */
       for( s = 1; s < nsols; ++s )
       {
-         SCIP_Real solval2 = SCIPgetSolVal(scip, sols[s], var);
-         if( ! SCIPisEQ(scip, solval, solval2) )
+         if( !SCIPisFeasZero(scip, solval - SCIPgetSolVal(scip, sols[s], var)) )
             break;
       }
 
@@ -2945,8 +2969,9 @@ DECL_VARFIXINGS(varFixingsRins)
    if( nbinvars + nintvars == 0 )
       return SCIP_OKAY;
 
-   sols[0] = NULL;
-   sols[1] = incumbent;
+   /* incumbent is reference */
+   sols[0] = incumbent;
+   sols[1] = NULL;
 
    SCIP_CALL( fixMatchingSolutionValues(scip, sols, 2, vars, nbinvars + nintvars, varbuf, valbuf, nfixings) );
 
@@ -3346,7 +3371,6 @@ DECL_CHANGESUBSCIP(changeSubscipProximity)
 static
 DECL_CHANGESUBSCIP(changeSubscipZeroobjective)
 {  /*lint --e{715}*/
-   SCIP_CONSHDLR* conshdlrnl;
    SCIP_VAR** vars;
    int nvars;
    int i;
@@ -3357,13 +3381,6 @@ DECL_CHANGESUBSCIP(changeSubscipZeroobjective)
 
    /* do not run if no objective variables are present */
    if( SCIPgetNObjVars(sourcescip) == 0 )
-      return SCIP_OKAY;
-
-   /* zeroobj may trigger fixing objvar in nonlinear constraint to infinity,
-    * which expr_var.c:simplify cannot handle at the moment; also #3273
-    */
-   conshdlrnl = SCIPfindConshdlr(sourcescip, "nonlinear");
-   if( conshdlrnl != NULL && SCIPconshdlrGetNActiveConss(conshdlrnl) > 0 )
       return SCIP_OKAY;
 
    /* loop over the variables and change their objective coefficients to 0 */
@@ -3402,7 +3419,7 @@ void computeIntegerVariableBoundsDins(
    lbglobal = SCIPvarGetLbGlobal(var);
    ubglobal = SCIPvarGetUbGlobal(var);
 
-   assert(SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER);
+   assert(SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER && !SCIPvarIsImpliedIntegral(var));
    /* get the current LP solution for each variable */
    lpsol = SCIPvarGetLPSol(var);
 
@@ -3502,11 +3519,11 @@ DECL_VARFIXINGS(varFixingsDins)
    nsols = nmipsols + 2;
 
    SCIP_CALL( SCIPallocBufferArray(scip, &sols, nsols) );
-   sols[0] = NULL; /* node LP solution */
-   sols[1] = rootlpsol;
 
-   /* copy the remaining MIP solutions after the LP solutions */
-   BMScopyMemoryArray(&sols[2], SCIPgetSols(scip), nmipsols); /*lint !e866*/
+   /* incumbent is reference */
+   BMScopyMemoryArray(sols, SCIPgetSols(scip), nmipsols); /*lint !e866*/
+   sols[nmipsols] = NULL;
+   sols[nmipsols + 1] = rootlpsol;
 
    /* 1. Binary variables are fixed if their values agree in all the solutions */
    if( nbinvars > 0 )
@@ -3600,6 +3617,16 @@ static
 DECL_CHANGESUBSCIP(changeSubscipTrustregion)
 {  /*lint --e{715}*/
    DATA_TRUSTREGION* data;
+
+   assert(success != NULL);
+
+   if( !SCIPgetBestSol(sourcescip) )
+   {
+      SCIPdebugMsg(sourcescip, "changeSubscipTrustregion unsuccessful, because it was called without incumbent being present\n");
+      *success = FALSE;
+
+      return SCIP_OKAY;
+   }
 
    data = neighborhood->data.trustregion;
 
@@ -3794,7 +3821,7 @@ SCIP_DECL_HEURINIT(heurInitAlns)
    }
 
    /* open reward file for reading */
-   if( strncasecmp(heurdata->rewardfilename, DEFAULT_REWARDFILENAME, strlen(DEFAULT_REWARDFILENAME)) != 0 )
+   if( strcmp(heurdata->rewardfilename, DEFAULT_REWARDFILENAME) != 0 )
    {
       heurdata->rewardfile = fopen(heurdata->rewardfilename, "w");
 
@@ -4005,6 +4032,9 @@ SCIP_RETCODE SCIPincludeHeurAlns(
 
    assert(heur != NULL);
 
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
+
    /* include all neighborhoods */
    SCIP_CALL( includeNeighborhoods(scip, heurdata) );
 
@@ -4060,8 +4090,8 @@ SCIP_RETCODE SCIPincludeHeurAlns(
          &heurdata->nsolslim, FALSE, DEFAULT_NSOLSLIM, -1, INT_MAX, NULL, NULL) );
 
    SCIP_CALL( SCIPaddCharParam(scip, "heuristics/" HEUR_NAME "/banditalgo",
-         "the bandit algorithm: (u)pper confidence bounds, (e)xp.3, epsilon (g)reedy",
-         &heurdata->banditalgo, TRUE, DEFAULT_BANDITALGO, "ueg", NULL, NULL) );
+         "the bandit algorithm: (u)pper confidence bounds, (e)xp.3, epsilon (g)reedy, exp.3-(i)x",
+         &heurdata->banditalgo, TRUE, DEFAULT_BANDITALGO, "uegi", NULL, NULL) );
 
    SCIP_CALL( SCIPaddRealParam(scip, "heuristics/" HEUR_NAME "/gamma",
          "weight between uniform (gamma ~ 1) and weight driven (gamma ~ 0) probability distribution for exp3",
@@ -4161,13 +4191,14 @@ SCIP_RETCODE SCIPincludeHeurAlns(
    SCIP_CALL( SCIPaddBoolParam(scip, "heuristics/" HEUR_NAME "/usepscost",
          "should pseudo cost scores be used for variable priorization?",
          &heurdata->usepscost, TRUE, DEFAULT_USEPSCOST, NULL, NULL) );
+
    SCIP_CALL( SCIPaddBoolParam(scip, "heuristics/" HEUR_NAME "/initduringroot",
          "should the heuristic be executed multiple times during the root node?",
          &heurdata->initduringroot, TRUE, DEFAULT_INITDURINGROOT, NULL, NULL) );
 
    assert(SCIPfindTable(scip, TABLE_NAME_NEIGHBORHOOD) == NULL);
    SCIP_CALL( SCIPincludeTable(scip, TABLE_NAME_NEIGHBORHOOD, TABLE_DESC_NEIGHBORHOOD, TRUE,
-         NULL, NULL, NULL, NULL, NULL, NULL, tableOutputNeighborhood,
+         NULL, NULL, NULL, NULL, NULL, NULL, tableOutputNeighborhood, NULL,
          NULL, TABLE_POSITION_NEIGHBORHOOD, TABLE_EARLIEST_STAGE_NEIGHBORHOOD) );
 
    return SCIP_OKAY;

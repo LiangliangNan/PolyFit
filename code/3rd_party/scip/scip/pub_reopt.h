@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -84,17 +84,6 @@ SCIP_Real SCIPreoptnodeGetLowerbound(
 SCIP_EXPORT
 SCIP_REOPTTYPE SCIPreoptnodeGetType(
    SCIP_REOPTNODE*       reoptnode           /**< node of the reoptimization tree */
-   );
-
-/** create the constraint which splits the node stored at ID id on the basis of the stored dual information. */
-SCIP_EXPORT
-void SCIPreoptnodeGetSplitCons(
-   SCIP_REOPTNODE*       reoptnode,          /**< node of the reoptimization tree */
-   SCIP_VAR**            vars,               /**< array to store the variables of the constraint */
-   SCIP_Real*            vals,               /**< array to store the coefficients of the variables */
-   REOPT_CONSTYPE*       constype,           /**< type of the constraint */
-   int                   conssize,           /**< size of the arrays */
-   int*                  nvars               /**< pointer to store the size of the constraints */
    );
 
 /** returns all added constraints at ID id */

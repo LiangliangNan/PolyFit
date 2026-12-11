@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -64,6 +64,7 @@ struct SCIP_Pricer
    SCIP_Bool             delay;              /**< should the pricer be delayed until no other pricers or already existing
                                               *   problem variables with negative reduced costs are found */
    SCIP_Bool             active;             /**< is variable pricer in use for the current problem? */
+   SCIP_Bool             exact;              /**< is variable pricer safe to be used in exact solving mode? */
    SCIP_Bool             initialized;        /**< is variable pricer initialized? */
 };
 

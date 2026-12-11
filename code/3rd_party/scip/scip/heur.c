@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -138,13 +138,13 @@ SCIP_RETCODE SCIPdivesetReset(
    assert(diveset->randnumgen != NULL);
 
    /* reset diveset statistics for all contexts */
-   for( d = 0; d < 3; ++d )
+   for( d = 0; d < 4; ++d )
    {
       resetDivesetStats(diveset->divesetstats[d]);
    }
 
    /* reset the random number generator */
-   SCIPrandomSetSeed(diveset->randnumgen, (unsigned int) SCIPsetInitializeRandomSeed(set, diveset->initialseed));
+   SCIPrandomSetSeed(diveset->randnumgen, SCIPsetInitializeRandomSeed(set, diveset->initialseed));
 
    return SCIP_OKAY;
 }
@@ -193,7 +193,8 @@ SCIP_DIVESETSTATS* divesetGetStats(
    assert(diveset != NULL);
    assert(divecontext == SCIP_DIVECONTEXT_ADAPTIVE ||
          divecontext == SCIP_DIVECONTEXT_SINGLE ||
-         divecontext == SCIP_DIVECONTEXT_TOTAL);
+         divecontext == SCIP_DIVECONTEXT_TOTAL ||
+         divecontext == SCIP_DIVECONTEXT_SCHEDULER );
 
    return diveset->divesetstats[(int)divecontext];
 }
@@ -216,7 +217,8 @@ void SCIPdivesetUpdateStats(
    SCIP_DIVECONTEXT updatecontexts[] = {SCIP_DIVECONTEXT_TOTAL, divecontext};
 
    assert(diveset != NULL);
-   assert(divecontext == SCIP_DIVECONTEXT_ADAPTIVE || divecontext == SCIP_DIVECONTEXT_SINGLE);
+   assert(divecontext == SCIP_DIVECONTEXT_ADAPTIVE || divecontext == SCIP_DIVECONTEXT_SINGLE
+         || divecontext == SCIP_DIVECONTEXT_SCHEDULER);
 
    /* update statistics for total context and given context */
    for( c = 0; c < 2; ++c )
@@ -327,7 +329,7 @@ SCIP_RETCODE SCIPdivesetCreate(
    diveset->ispublic = ispublic;
 
    /* allocate memory for diveset statistics */
-   for( c = 0; c < 3; ++c )
+   for( c = 0; c < 4; ++c )
    {
       SCIP_DIVESETSTATS** divesetstatsptr = &diveset->divesetstats[c];
       SCIP_ALLOC( BMSallocBlockMemory(blkmem, divesetstatsptr) );
@@ -790,7 +792,8 @@ void SCIPdivesetUpdateLPStats(
    )
 {
    assert(diveset != NULL);
-   assert(divecontext == SCIP_DIVECONTEXT_ADAPTIVE || divecontext == SCIP_DIVECONTEXT_SINGLE);
+   assert(divecontext == SCIP_DIVECONTEXT_ADAPTIVE || divecontext == SCIP_DIVECONTEXT_SINGLE
+         || divecontext == SCIP_DIVECONTEXT_SCHEDULER);
 
    /* update statistics for total context and given context */
    updateDivesetstatsLP(divesetGetStats(diveset, divecontext), niterstoadd);
@@ -817,7 +820,7 @@ void divesetFree(
    SCIPrandomFree(&diveset->randnumgen, blkmem);
 
    /* free all diveset statistics */
-   for( c = 0; c < 3; ++c )
+   for( c = 0; c < 4; ++c )
    {
       SCIP_DIVESETSTATS** divesetstatsptr = &diveset->divesetstats[c];
       BMSfreeBlockMemory(blkmem, divesetstatsptr);
@@ -956,6 +959,7 @@ SCIP_RETCODE doHeurCreate(
    (*heur)->ncalls = 0;
    (*heur)->nsolsfound = 0;
    (*heur)->nbestsolsfound = 0;
+   (*heur)->exact = FALSE;
    (*heur)->initialized = FALSE;
    (*heur)->divesets = NULL;
    (*heur)->ndivesets = 0;
@@ -1209,15 +1213,15 @@ SCIP_Bool SCIPheurShouldBeExecuted(
        || ((heur->timingmask & SCIP_HEURTIMING_DURINGPRESOLLOOP) && heurtiming == SCIP_HEURTIMING_DURINGPRESOLLOOP) )
    {
       /* heuristic may be executed before/during presolving. Do so, if it was not disabled by setting the frequency to -1 */
-      execute = heur->freq >= 0; 
-   } 
+      execute = heur->freq >= 0;
+   }
    else if( (heur->timingmask & SCIP_HEURTIMING_AFTERPSEUDONODE) == 0
       && (heurtiming == SCIP_HEURTIMING_AFTERLPNODE || heurtiming == SCIP_HEURTIMING_AFTERLPPLUNGE) )
    {
       /* heuristic was skipped on intermediate pseudo nodes: check, if a node matching the execution frequency lies
        * between the current node and the last LP node of the path
        */
-      execute = (heur->freq > 0 && depth >= heur->freqofs 
+      execute = (heur->freq > 0 && depth >= heur->freqofs
          && ((depth + heur->freq - heur->freqofs) / heur->freq
             != (lpstateforkdepth + heur->freq - heur->freqofs) / heur->freq));
    }
@@ -1286,6 +1290,9 @@ SCIP_RETCODE SCIPheurExec(
 
    *result = SCIP_DIDNOTRUN;
 
+   if( set->exact_enable && !heur->exact )
+      return SCIP_OKAY;
+
    delayed = FALSE;
    execute = SCIPheurShouldBeExecuted(heur, depth, lpstateforkdepth, heurtiming, &delayed);
 
@@ -1321,7 +1328,7 @@ SCIP_RETCODE SCIPheurExec(
          && *result != SCIP_DELAYED
          && *result != SCIP_UNBOUNDED )
       {
-         SCIPerrorMessage("execution method of primal heuristic <%s> returned invalid result <%d>\n", 
+         SCIPerrorMessage("execution method of primal heuristic <%s> returned invalid result <%d>\n",
             heur->name, *result);
          return SCIP_INVALIDRESULT;
       }
@@ -1444,6 +1451,16 @@ void SCIPheurSetExitsol(
    assert(heur != NULL);
 
    heur->heurexitsol = heurexitsol;
+}
+
+/** marks the primal heuristic as safe to use in exact solving mode */
+void SCIPheurMarkExact(
+   SCIP_HEUR*            heur                /**< primal heuristic */
+   )
+{
+   assert(heur != NULL);
+
+   heur->exact = TRUE;
 }
 
 /** gets name of primal heuristic */
@@ -1696,21 +1713,18 @@ SCIP_RETCODE SCIPvariablegraphBreadthFirst(
    )
 {
    SCIP_VAR** vars;
-
+   SCIP_VAR** varbuffer;
    int* queue;
-   int  nvars;
-   int i;
+   SCIP_Bool localvargraph;
+   int nvars;
+   int nbinintvars;
    int currlvlidx;
    int nextlvlidx;
    int increment = 1;
    int currentdistance;
    int nbinintvarshit;
    int nvarshit;
-   int nbinvars;
-   int nintvars;
-   int nbinintvars;
-   SCIP_VAR** varbuffer;
-   SCIP_Bool localvargraph;
+   int i;
 
    assert(scip != NULL);
    assert(startvars != NULL);
@@ -1719,12 +1733,14 @@ SCIP_RETCODE SCIPvariablegraphBreadthFirst(
    assert(maxdistance >= 0);
 
    /* get variable data */
-   SCIP_CALL( SCIPgetVarsData(scip, &vars, &nvars, &nbinvars, &nintvars, NULL, NULL) );
+   vars = SCIPgetVars(scip);
+   nvars = SCIPgetNVars(scip);
 
    if( nvars == 0 )
       return SCIP_OKAY;
 
-   nbinintvars = nbinvars + nintvars;
+   nbinintvars = nvars - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+   assert(nbinintvars >= 0);
 
    SCIP_CALL( SCIPallocBufferArray(scip, &queue, nvars) );
    SCIP_CALL( SCIPallocClearBufferArray(scip, &varbuffer, nvars) );
@@ -1733,11 +1749,13 @@ SCIP_RETCODE SCIPvariablegraphBreadthFirst(
    if( vargraph == NULL )
    {
       SCIP_CALL( SCIPvariableGraphCreate(scip, &vargraph, FALSE, 1.0, NULL) );
+      assert(vargraph != NULL);
       localvargraph = TRUE;
    }
    else
       localvargraph = FALSE;
 
+   /* coverity[var_deref_op] */
    SCIPhashtableRemoveAll(vargraph->visitedconss);
 
    /* initialize distances to -1 */

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -66,6 +66,8 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
+#define _USE_MATH_DEFINES   /* to get M_SQRT2 on Windows */  /*lint !750 */
+
 #include "scip/branch_distribution.h"
 #include "scip/pub_branch.h"
 #include "scip/pub_event.h"
@@ -84,7 +86,8 @@
 #include "scip/scip_pricer.h"
 #include "scip/scip_prob.h"
 #include "scip/scip_probing.h"
-#include <string.h>
+
+#include <math.h>
 
 
 #define BRANCHRULE_NAME            "distribution"
@@ -96,8 +99,6 @@
 #define SCOREPARAM_VALUES          "dhlvw"
 #define DEFAULT_SCOREPARAM         'v'
 #define DEFAULT_PRIORITY           2.0
-#define SQRTOFTWO                  1.4142136
-#define SQUARED(x) ((x) * (x))
 #define DEFAULT_ONLYACTIVEROWS     FALSE     /**< should only rows which are active at the current node be considered? */
 #define DEFAULT_USEWEIGHTEDSCORE   FALSE     /**< should the branching score weigh up- and down-scores of a variable */
 
@@ -262,6 +263,7 @@ void SCIPvarCalcDistributionParameters(
    SCIP_Real             varlb,              /**< variable lower bound */
    SCIP_Real             varub,              /**< variable upper bound */
    SCIP_VARTYPE          vartype,            /**< type of the variable */
+   SCIP_IMPLINTTYPE      impltype,           /**< implied integral type of the variable */
    SCIP_Real*            mean,               /**< pointer to store mean value */
    SCIP_Real*            variance            /**< pointer to store the variance of the variable uniform distribution */
    )
@@ -285,10 +287,10 @@ void SCIPvarCalcDistributionParameters(
    else
    {
       /* if the variable is continuous, we assume a continuous uniform distribution, otherwise a discrete one */
-      if( vartype == SCIP_VARTYPE_CONTINUOUS )
-         *variance = SQUARED(varub - varlb);
+      if( vartype == SCIP_VARTYPE_CONTINUOUS && impltype == SCIP_IMPLINTTYPE_NONE )
+         *variance = SQR(varub - varlb);
       else
-         *variance = SQUARED(varub - varlb + 1) - 1;
+         *variance = SQR(varub - varlb + 1.0) - 1.0;
       *variance /= 12.0;
       *mean = (varub + varlb) * .5;
    }
@@ -330,7 +332,7 @@ SCIP_Real SCIPcalcCumulativeDistribution(
    assert( std != 0.0 ); /* for lint */
 
    /* scale and translate to standard normal distribution. Factor sqrt(2) is needed for SCIPerf() function */
-   normvalue = (value - mean)/(std * SQRTOFTWO);
+   normvalue = (value - mean)/(std * M_SQRT2);
 
    SCIPdebugMsg(scip, " Normalized value %g = ( %g - %g ) / (%g * 1.4142136)\n", normvalue, value, mean, std);
 
@@ -527,13 +529,14 @@ void rowCalculateGauss(
                ++(*rowinfinitiesup);
          }
       }
-      SCIPvarCalcDistributionParameters(scip, colvarlb, colvarub, SCIPvarGetType(colvar), &varmean, &varvariance);
+      SCIPvarCalcDistributionParameters(scip, colvarlb, colvarub, SCIPvarGetType(colvar), SCIPvarGetImplType(colvar),
+            &varmean, &varvariance);
 
       /* actual values are updated; the contribution of the variable to mu is the arithmetic mean of its bounds */
       *mu += colval * varmean;
 
       /* the variance contribution of a variable is c^2 * (u - l)^2 / 12.0 for continuous and c^2 * ((u - l + 1)^2 - 1) / 12.0 for integer */
-      squarecoeff = SQUARED(colval);
+      squarecoeff = SQR(colval);
       *sigma2 += squarecoeff * varvariance;
 
       assert(!SCIPisFeasNegative(scip, *sigma2));
@@ -640,6 +643,7 @@ SCIP_RETCODE calcBranchScore(
    SCIP_Real meanup;           /* mean value of variable uniform distribution after branching up */
    SCIP_Real meandown;         /* mean value of variable uniform distribution after branching down*/
    SCIP_VARTYPE vartype;
+   SCIP_IMPLINTTYPE impltype;
    int ncolrows;
    int i;
 
@@ -662,11 +666,12 @@ SCIP_RETCODE calcBranchScore(
    varub = SCIPvarGetUbLocal(var);
    assert(SCIPisFeasLT(scip, varlb, varub));
    vartype = SCIPvarGetType(var);
+   impltype = SCIPvarGetImplType(var);
 
    /* calculate mean and variance of variable uniform distribution before and after branching */
    currentmean = 0.0;
    squaredbounddiff = 0.0;
-   SCIPvarCalcDistributionParameters(scip, varlb, varub, vartype, &currentmean, &squaredbounddiff);
+   SCIPvarCalcDistributionParameters(scip, varlb, varub, vartype, impltype, &currentmean, &squaredbounddiff);
 
    newlb = SCIPfeasCeil(scip, lpsolval);
    newub = SCIPfeasFloor(scip, lpsolval);
@@ -674,12 +679,12 @@ SCIP_RETCODE calcBranchScore(
    /* calculate the variable's uniform distribution after branching up and down, respectively. */
    squaredbounddiffup = 0.0;
    meanup = 0.0;
-   SCIPvarCalcDistributionParameters(scip, newlb, varub, vartype, &meanup, &squaredbounddiffup);
+   SCIPvarCalcDistributionParameters(scip, newlb, varub, vartype, impltype, &meanup, &squaredbounddiffup);
 
    /* calculate the distribution mean and variance for a variable with finite lower bound */
    squaredbounddiffdown = 0.0;
    meandown = 0.0;
-   SCIPvarCalcDistributionParameters(scip, varlb, newub, vartype, &meandown, &squaredbounddiffdown);
+   SCIPvarCalcDistributionParameters(scip, varlb, newub, vartype, impltype, &meandown, &squaredbounddiffdown);
 
    /* initialize the variable's up and down score */
    *upscore = 0.0;
@@ -736,7 +741,7 @@ SCIP_RETCODE calcBranchScore(
             rowinfinitiesdown, rowinfinitiesup);
 
       /* get variable's current expected contribution to row activity */
-      squaredcoeff = SQUARED(rowval);
+      squaredcoeff = SQR(rowval);
 
       /* first, get the probability change for the row if the variable is branched on upwards. The probability
        * can only be affected if the variable upper bound is finite
@@ -823,6 +828,12 @@ void branchruledataFreeArrays(
       SCIPfreeBlockMemoryArray(scip, &branchruledata->rowvariances, branchruledata->memsize);
       SCIPfreeBlockMemoryArray(scip, &branchruledata->rowinfinitiesup, branchruledata->memsize);
       SCIPfreeBlockMemoryArray(scip, &branchruledata->rowinfinitiesdown, branchruledata->memsize);
+
+      SCIPfreeBlockMemoryArray(scip, &branchruledata->varfilterposs, branchruledata->varpossmemsize);
+      SCIPfreeBlockMemoryArray(scip, &branchruledata->varposs, branchruledata->varpossmemsize);
+      SCIPfreeBlockMemoryArray(scip, &branchruledata->updatedvars, branchruledata->varpossmemsize);
+      SCIPfreeBlockMemoryArray(scip, &branchruledata->currentubs, branchruledata->varpossmemsize);
+      SCIPfreeBlockMemoryArray(scip, &branchruledata->currentlbs, branchruledata->varpossmemsize);
 
       branchruledata->memsize = 0;
    }
@@ -921,6 +932,7 @@ SCIP_RETCODE varProcessBoundChanges(
    SCIP_Real oldub;
    SCIP_Real newub;
    SCIP_VARTYPE vartype;
+   SCIP_IMPLINTTYPE impltype;
    int ncolrows;
    int r;
    int varindex;
@@ -960,8 +972,9 @@ SCIP_RETCODE varProcessBoundChanges(
    oldmean = 0.0;
    newmean = 0.0;
    vartype = SCIPvarGetType(var);
-   SCIPvarCalcDistributionParameters(scip, oldlb, oldub, vartype, &oldmean, &oldvariance);
-   SCIPvarCalcDistributionParameters(scip, newlb, newub, vartype, &newmean, &newvariance);
+   impltype = SCIPvarGetImplType(var);
+   SCIPvarCalcDistributionParameters(scip, oldlb, oldub, vartype, impltype, &oldmean, &oldvariance);
+   SCIPvarCalcDistributionParameters(scip, newlb, newub, vartype, impltype, &newmean, &newvariance);
 
    /* loop over all rows of this variable and update activity distribution */
    for( r = 0; r < ncolrows; ++r )
@@ -984,7 +997,7 @@ SCIP_RETCODE varProcessBoundChanges(
                && SCIPisFeasGE(scip, branchruledata->rowvariances[rowpos], 0.0));
 
          coeff = colvals[r];
-         coeffsquared = SQUARED(coeff);
+         coeffsquared = SQR(coeff);
 
          /* update variable contribution to row activity distribution */
          branchruledata->rowmeans[rowpos] += coeff * (newmean - oldmean);
@@ -1065,13 +1078,11 @@ SCIP_DECL_BRANCHEXITSOL(branchExitsolDistribution)
    SCIP_BRANCHRULEDATA* branchruledata;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    branchruledata = SCIPbranchruleGetData(branchrule);
    assert(branchruledata != NULL);
-
-   /* free row arrays when branch-and-bound data is freed */
-   branchruledataFreeArrays(scip, branchruledata);
 
    /* drop variable events at the end of branch and bound process (cannot be used after restarts, anyway) */
    if( branchruledata->varfilterposs != NULL)
@@ -1088,8 +1099,11 @@ SCIP_DECL_BRANCHEXITSOL(branchExitsolDistribution)
       {
          SCIP_CALL( SCIPdropVarEvent(scip, vars[v], EVENT_DISTRIBUTION, branchruledata->eventhdlr, NULL, branchruledata->varfilterposs[v]) );
       }
-      SCIPfreeBlockMemoryArray(scip, &(branchruledata->varfilterposs), nvars);
    }
+
+   /* free row arrays when branch-and-bound data is freed */
+   branchruledataFreeArrays(scip, branchruledata);
+
    return SCIP_OKAY;
 }
 
@@ -1100,7 +1114,8 @@ SCIP_DECL_BRANCHFREE(branchFreeDistribution)
    SCIP_BRANCHRULEDATA* branchruledata;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    branchruledata = SCIPbranchruleGetData(branchrule);
    assert(branchruledata != NULL);
@@ -1131,9 +1146,10 @@ SCIP_DECL_BRANCHEXECLP(branchExeclpDistribution)
    int c;
 
    assert(branchrule != NULL);
-   assert(strcmp(SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPbranchruleGetName(branchrule), BRANCHRULE_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -1353,7 +1369,7 @@ SCIP_RETCODE SCIPincludeBranchruleDistribution(
 
    /* include branching rule */
    SCIP_CALL( SCIPincludeBranchruleBasic(scip, &branchrule, BRANCHRULE_NAME, BRANCHRULE_DESC, BRANCHRULE_PRIORITY, BRANCHRULE_MAXDEPTH,
-	 BRANCHRULE_MAXBOUNDDIST, branchruledata) );
+         BRANCHRULE_MAXBOUNDDIST, branchruledata) );
 
    assert(branchrule != NULL);
    SCIP_CALL( SCIPsetBranchruleCopy(scip, branchrule, branchCopyDistribution) );

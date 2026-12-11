@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -43,15 +43,18 @@
 #include "scip/tree.h"
 #include "scip/reopt.h"
 #include "scip/lp.h"
+#include "scip/primal.h"
 #include "scip/scip.h"
 #include "scip/nodesel.h"
 #include "scip/pub_message.h"
 #include "scip/pub_misc.h"
+#include "scip/event.h"
 
-#include "scip/struct_nodesel.h"
 #include "scip/struct_scip.h"
+#include "scip/struct_nodesel.h"
+#include "scip/struct_event.h"
 
-/* 
+/*
  * node priority queue methods
  */
 
@@ -143,8 +146,8 @@ SCIP_RETCODE SCIPnodepqFree(
    BMS_BLKMEM*           blkmem,             /**< block memory buffers */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_LP*              lp                  /**< current LP data */
    )
@@ -153,7 +156,7 @@ SCIP_RETCODE SCIPnodepqFree(
    assert(*nodepq != NULL);
 
    /* free the nodes of the queue */
-   SCIP_CALL( SCIPnodepqClear(*nodepq, blkmem, set, stat, eventfilter, eventqueue, tree, lp) );
+   SCIP_CALL( SCIPnodepqClear(*nodepq, blkmem, set, stat, eventqueue, eventfilter, tree, lp) );
 
    /* free the queue data structure */
    SCIPnodepqDestroy(nodepq);
@@ -167,8 +170,8 @@ SCIP_RETCODE SCIPnodepqClear(
    BMS_BLKMEM*           blkmem,             /**< block memory buffers */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_LP*              lp                  /**< current LP data */
    )
@@ -191,7 +194,7 @@ SCIP_RETCODE SCIPnodepqClear(
          assert(nodepq->slots[i] != NULL);
          assert(SCIPnodeGetType(nodepq->slots[i]) == SCIP_NODETYPE_LEAF);
 
-         SCIP_CALL( SCIPnodeFree(&nodepq->slots[i], blkmem, set, stat, eventfilter, eventqueue, tree, lp) );
+         SCIP_CALL( SCIPnodeFree(&nodepq->slots[i], blkmem, set, stat, eventqueue, eventfilter, tree, lp) );
       }
    }
 
@@ -287,7 +290,6 @@ SCIP_RETCODE SCIPnodepqInsert(
    SCIP_NODE** slots;
    int* bfsposs;
    int* bfsqueue;
-   SCIP_Real lowerbound;
    int pos;
    int bfspos;
 
@@ -319,18 +321,33 @@ SCIP_RETCODE SCIPnodepqInsert(
    slots[pos] = node;
 
    /* insert the final position into the bfs index queue */
-   lowerbound = SCIPnodeGetLowerbound(node);
    bfspos = nodepq->len-1;
-   while( bfspos > 0 && lowerbound < SCIPnodeGetLowerbound(slots[bfsqueue[PQ_PARENT(bfspos)]]) )
+   if( set->exact_enable )
    {
-      bfsqueue[bfspos] = bfsqueue[PQ_PARENT(bfspos)];
-      bfsposs[bfsqueue[bfspos]] = bfspos;
-      bfspos = PQ_PARENT(bfspos);
+      SCIP_RATIONAL* lowerbound = SCIPnodeGetLowerboundExact(node);
+      while( bfspos > 0 && SCIPrationalIsLT(lowerbound, SCIPnodeGetLowerboundExact(slots[bfsqueue[PQ_PARENT(bfspos)]])) )
+      {
+         bfsqueue[bfspos] = bfsqueue[PQ_PARENT(bfspos)];
+         bfsposs[bfsqueue[bfspos]] = bfspos;
+         bfspos = PQ_PARENT(bfspos);
+      }
+
+      SCIPrationalDebugMessage("inserted node %p[%q] at pos %d and bfspos %d of node queue\n", (void*)node, lowerbound, pos, bfspos);
+   }
+   else
+   {
+      SCIP_Real lowerbound = SCIPnodeGetLowerbound(node);
+      while( bfspos > 0 && lowerbound < SCIPnodeGetLowerbound(slots[bfsqueue[PQ_PARENT(bfspos)]]) )
+      {
+         bfsqueue[bfspos] = bfsqueue[PQ_PARENT(bfspos)];
+         bfsposs[bfsqueue[bfspos]] = bfspos;
+         bfspos = PQ_PARENT(bfspos);
+      }
+
+      SCIPsetDebugMsg(set, "inserted node %p[%g] at pos %d and bfspos %d of node queue\n", (void*)node, lowerbound, pos, bfspos);
    }
    bfsqueue[bfspos] = pos;
    bfsposs[pos] = bfspos;
-
-   SCIPsetDebugMsg(set, "inserted node %p[%g] at pos %d and bfspos %d of node queue\n", (void*)node, lowerbound, pos, bfspos);
 
    return SCIP_OKAY;
 }
@@ -446,44 +463,84 @@ SCIP_Bool nodepqDelPos(
    bfsparentfelldown = FALSE;
    if( freebfspos < nodepq->len )
    {
-      SCIP_Real lastlowerbound;
       int parentpos;
 
       /* try to move parents downwards to insert last queue index */
-      lastlowerbound = SCIPnodeGetLowerbound(slots[lastbfsqueueidx]);
       parentpos = PQ_PARENT(freebfspos);
-      while( freebfspos > 0 && lastlowerbound < SCIPnodeGetLowerbound(slots[bfsqueue[parentpos]]) )
+      if( set->exact_enable )
       {
-         bfsqueue[freebfspos] = bfsqueue[parentpos];
-         bfsposs[bfsqueue[freebfspos]] = freebfspos;
-         freebfspos = parentpos;
-         parentpos = PQ_PARENT(freebfspos);
-         bfsparentfelldown = TRUE;
-      }
-      if( !bfsparentfelldown )
-      {
-         /* downward moving of parents was not successful -> move children upwards */
-         while( freebfspos <= PQ_PARENT(nodepq->len-1) ) /* as long as free slot has children... */
+         SCIP_RATIONAL* lastlowerbound = SCIPnodeGetLowerboundExact(slots[lastbfsqueueidx]);
+         while( freebfspos > 0 && SCIPrationalIsLT(lastlowerbound, SCIPnodeGetLowerboundExact(slots[bfsqueue[parentpos]])) )
          {
-            int childpos;
-            int brotherpos;
-
-            /* select the better child of free slot */
-            childpos = PQ_LEFTCHILD(freebfspos);
-            assert(childpos < nodepq->len);
-            brotherpos = PQ_RIGHTCHILD(freebfspos);
-            if( brotherpos < nodepq->len
-               && SCIPnodeGetLowerbound(slots[bfsqueue[brotherpos]]) < SCIPnodeGetLowerbound(slots[bfsqueue[childpos]]) )
-               childpos = brotherpos;
-
-            /* exit search loop if better child is not better than last node */
-            if( lastlowerbound <= SCIPnodeGetLowerbound(slots[bfsqueue[childpos]]) )
-               break;
-
-            /* move better child upwards, free slot is now the better child's slot */
-            bfsqueue[freebfspos] = bfsqueue[childpos];
+            bfsqueue[freebfspos] = bfsqueue[parentpos];
             bfsposs[bfsqueue[freebfspos]] = freebfspos;
-            freebfspos = childpos;
+            freebfspos = parentpos;
+            parentpos = PQ_PARENT(freebfspos);
+            bfsparentfelldown = TRUE;
+         }
+         if( !bfsparentfelldown )
+         {
+            /* downward moving of parents was not successful -> move children upwards */
+            while( freebfspos <= PQ_PARENT(nodepq->len-1) ) /* as long as free slot has children... */
+            {
+               int childpos;
+               int brotherpos;
+
+               /* select the better child of free slot */
+               childpos = PQ_LEFTCHILD(freebfspos);
+               assert(childpos < nodepq->len);
+               brotherpos = PQ_RIGHTCHILD(freebfspos);
+               if( brotherpos < nodepq->len
+                  && SCIPrationalIsLT(SCIPnodeGetLowerboundExact(slots[bfsqueue[brotherpos]]), SCIPnodeGetLowerboundExact(slots[bfsqueue[childpos]])) )
+                  childpos = brotherpos;
+
+               /* exit search loop if better child is not better than last node */
+               if( SCIPrationalIsLE(lastlowerbound, SCIPnodeGetLowerboundExact(slots[bfsqueue[childpos]])) )
+                  break;
+
+               /* move better child upwards, free slot is now the better child's slot */
+               bfsqueue[freebfspos] = bfsqueue[childpos];
+               bfsposs[bfsqueue[freebfspos]] = freebfspos;
+               freebfspos = childpos;
+            }
+         }
+      }
+      else
+      {
+         SCIP_Real lastlowerbound = SCIPnodeGetLowerbound(slots[lastbfsqueueidx]);
+         while( freebfspos > 0 && lastlowerbound < SCIPnodeGetLowerbound(slots[bfsqueue[parentpos]]) )
+         {
+            bfsqueue[freebfspos] = bfsqueue[parentpos];
+            bfsposs[bfsqueue[freebfspos]] = freebfspos;
+            freebfspos = parentpos;
+            parentpos = PQ_PARENT(freebfspos);
+            bfsparentfelldown = TRUE;
+         }
+         if( !bfsparentfelldown )
+         {
+            /* downward moving of parents was not successful -> move children upwards */
+            while( freebfspos <= PQ_PARENT(nodepq->len-1) ) /* as long as free slot has children... */
+            {
+               int childpos;
+               int brotherpos;
+
+               /* select the better child of free slot */
+               childpos = PQ_LEFTCHILD(freebfspos);
+               assert(childpos < nodepq->len);
+               brotherpos = PQ_RIGHTCHILD(freebfspos);
+               if( brotherpos < nodepq->len
+                  && SCIPnodeGetLowerbound(slots[bfsqueue[brotherpos]]) < SCIPnodeGetLowerbound(slots[bfsqueue[childpos]]) )
+                  childpos = brotherpos;
+
+               /* exit search loop if better child is not better than last node */
+               if( lastlowerbound <= SCIPnodeGetLowerbound(slots[bfsqueue[childpos]]) )
+                  break;
+
+               /* move better child upwards, free slot is now the better child's slot */
+               bfsqueue[freebfspos] = bfsqueue[childpos];
+               bfsposs[bfsqueue[freebfspos]] = freebfspos;
+               freebfspos = childpos;
+            }
          }
       }
       assert(0 <= freebfspos && freebfspos < nodepq->len);
@@ -601,6 +658,29 @@ SCIP_Real SCIPnodepqGetLowerbound(
       return SCIPsetInfinity(set);
 }
 
+/** gets the minimal exact lower bound of all nodes in the queue or NULL if empty */
+SCIP_RATIONAL* SCIPnodepqGetLowerboundExact(
+   SCIP_NODEPQ*          nodepq,             /**< node priority queue */
+   SCIP_SET*             set                 /**< global SCIP settings */
+   )
+{
+   assert(nodepq != NULL);
+   assert(nodepq->nodesel != NULL);
+   assert(set != NULL);
+
+   if( nodepq->len > 0 )
+   {
+      int bfspos;
+
+      bfspos = nodepq->bfsqueue[0];
+      assert(0 <= bfspos && bfspos < nodepq->len);
+      assert(nodepq->slots[bfspos] != NULL);
+      return SCIPnodeGetLowerboundExact(nodepq->slots[bfspos]);
+   }
+   else
+      return NULL;
+}
+
 /** gets the node with minimal lower bound of all nodes in the queue */
 SCIP_NODE* SCIPnodepqGetLowerboundNode(
    SCIP_NODEPQ*          nodepq,             /**< node priority queue */
@@ -641,8 +721,8 @@ SCIP_RETCODE SCIPnodepqBound(
    BMS_BLKMEM*           blkmem,             /**< block memory buffer */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< dynamic problem statistics */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
@@ -651,68 +731,131 @@ SCIP_RETCODE SCIPnodepqBound(
 {
    SCIP_NODE* node;
    int pos;
-   SCIP_Bool parentfelldown;
 
    assert(nodepq != NULL);
+   assert(set != NULL);
 
    SCIPsetDebugMsg(set, "bounding node queue of length %d with cutoffbound=%g\n", nodepq->len, cutoffbound);
-   pos = nodepq->len-1;
+
+   pos = nodepq->len - 1;
+
    while( pos >= 0 )
    {
       assert(pos < nodepq->len);
       node = nodepq->slots[pos];
       assert(node != NULL);
       assert(SCIPnodeGetType(node) == SCIP_NODETYPE_LEAF);
-      if( SCIPsetIsInfinity(set, SCIPnodeGetLowerbound(node)) || SCIPsetIsGE(set, SCIPnodeGetLowerbound(node), cutoffbound) )
+
+      /* cut off node */
+      if( set->exact_enable ? SCIPrationalIsGEReal(SCIPnodeGetLowerboundExact(node), cutoffbound)
+                             : SCIPsetIsGE(set, SCIPnodeGetLowerbound(node), cutoffbound) )
       {
-         SCIPsetDebugMsg(set, "free node in slot %d (len=%d) at depth %d with lowerbound=%g\n",
-            pos, nodepq->len, SCIPnodeGetDepth(node), SCIPnodeGetLowerbound(node));
-
-         /* cut off node; because we looped from back to front, the existing children of the node must have a smaller
-          * lower bound than the cut off value
+         /* because we loop from back to front, the existing children of the node must have a smaller lower bound
+          * than the cut off value
           */
+         assert(!node->active);
+         assert(node->depth != 0 || tree->focusnode == NULL);
          assert(PQ_LEFTCHILD(pos) >= nodepq->len
-            || SCIPsetIsLT(set, SCIPnodeGetLowerbound(nodepq->slots[PQ_LEFTCHILD(pos)]), cutoffbound));
+            || SCIPsetIsLT(set, SCIPnodeGetLowerbound(nodepq->slots[PQ_LEFTCHILD(pos)]), cutoffbound)
+            || (set->exact_enable && SCIPnodeGetLowerbound(nodepq->slots[PQ_LEFTCHILD(pos)]) < cutoffbound));
          assert(PQ_RIGHTCHILD(pos) >= nodepq->len
-            || SCIPsetIsLT(set, SCIPnodeGetLowerbound(nodepq->slots[PQ_RIGHTCHILD(pos)]), cutoffbound));
+            || SCIPsetIsLT(set, SCIPnodeGetLowerbound(nodepq->slots[PQ_RIGHTCHILD(pos)]), cutoffbound)
+            || (set->exact_enable && SCIPnodeGetLowerbound(nodepq->slots[PQ_RIGHTCHILD(pos)]) < cutoffbound));
 
-         /* free the slot in the node PQ */
-         parentfelldown = nodepqDelPos(nodepq, set, pos);
+         SCIPsetDebugMsg(set, "cutting off leaf node in slot %d (queuelen=%d) at depth %d with lowerbound=%g\n",
+            pos, SCIPnodepqLen(nodepq), SCIPnodeGetDepth(node), SCIPnodeGetLowerbound(node));
 
-         /* - if the slot was occupied by the parent, we have to check this slot (the parent) again; unfortunately,
+         /* check if the node should be stored for reoptimization */
+         if( set->reopt_enable )
+         {
+            SCIP_CALL( SCIPreoptCheckCutoff(reopt, set, blkmem, node, SCIP_EVENTTYPE_NODEINFEASIBLE, lp,
+               SCIPlpGetSolstat(lp), tree->root == node, FALSE, node->lowerbound, tree->effectiverootdepth) );
+         }
+
+         /* remove node from the queue
+          * - if the slot was occupied by the parent, we have to check this slot (the parent) again; unfortunately,
           *   we will check the node which occupied the parent's slot again, even though it cannot be cut off;
           * - otherwise, the slot was the last slot or it was occupied by a node with a position greater than
           *   the current position; this node was already checked and we can decrease the position
           */
-         if( !parentfelldown )
-            pos--;
+         if( !nodepqDelPos(nodepq, set, pos) )
+            --pos;
 
-         SCIPvisualCutoffNode(stat->visual, set, stat, node, FALSE);
+         node->cutoff = TRUE;
+         if( set->exact_enable )
+            SCIPrationalSetInfinity(node->lowerboundexact);
+         node->lowerbound = SCIPsetInfinity(set);
+         node->estimate = SCIPsetInfinity(set);
 
-         if( set->reopt_enable )
+         if( node->depth == 0 )
+            stat->rootlowerbound = SCIPsetInfinity(set);
+
+         if( set->exact_enable )
          {
-            assert(reopt != NULL);
-            SCIP_CALL( SCIPreoptCheckCutoff(reopt, set, blkmem, node, SCIP_EVENTTYPE_NODEINFEASIBLE, lp,
-                  SCIPlpGetSolstat(lp), SCIPnodeGetDepth(node) == 0, SCIPtreeGetFocusNode(tree) == node,
-                  SCIPnodeGetLowerbound(node), SCIPtreeGetEffectiveRootDepth(tree)));
+            SCIP_RATIONAL* lowerboundexact = SCIPtreeGetLowerboundExact(tree, set);
+
+            assert(SCIPrationalIsGEReal(lowerboundexact, SCIPtreeGetLowerbound(tree, set)));
+
+            /* exact lower bound improved */
+            if( SCIPrationalIsLT(stat->lastlowerboundexact, lowerboundexact) )
+            {
+               /* throw improvement event if upper bound not already exceeded */
+               if( SCIPrationalIsLT(stat->lastlowerboundexact, set->scip->primal->upperboundexact) )
+               {
+                  SCIP_EVENT event;
+
+                  SCIP_CALL( SCIPeventChgType(&event, SCIP_EVENTTYPE_DUALBOUNDIMPROVED) );
+                  SCIP_CALL( SCIPeventProcess(&event, set, NULL, NULL, NULL, eventfilter) );
+               }
+
+               /* update exact last lower bound */
+               SCIPrationalSetRational(stat->lastlowerboundexact, lowerboundexact);
+            }
          }
 
-         /* free memory of the node */
-         SCIP_CALL( SCIPnodeFree(&node, blkmem, set, stat, eventfilter, eventqueue, tree, lp) );
+         SCIP_Real lowerbound = SCIPtreeGetLowerbound(tree, set);
+
+         assert(lowerbound <= SCIPsetInfinity(set));
+
+         /* lower bound improved */
+         if( stat->lastlowerbound < lowerbound )
+         {
+            /* throw improvement event if not already done exactly */
+            if( !set->exact_enable && stat->lastlowerbound < set->scip->primal->upperbound )
+            {
+               SCIP_EVENT event;
+
+               SCIP_CALL( SCIPeventChgType(&event, SCIP_EVENTTYPE_DUALBOUNDIMPROVED) );
+               SCIP_CALL( SCIPeventProcess(&event, set, NULL, NULL, NULL, eventfilter) );
+            }
+
+            /* update primal-dual integrals */
+            if( set->misc_calcintegral )
+            {
+               SCIPstatUpdatePrimalDualIntegrals(stat, set, set->scip->transprob, set->scip->origprob, SCIPsetInfinity(set), lowerbound);
+               assert(stat->lastlowerbound == lowerbound); /*lint !e777*/
+            }
+            else
+               stat->lastlowerbound = lowerbound;
+         }
+
+         SCIPvisualCutoffNode(stat->visual, set, stat, node, TRUE);
+
+         /* free node memory */
+         SCIP_CALL( SCIPnodeFree(&node, blkmem, set, stat, eventqueue, eventfilter, tree, lp) );
       }
       else
-         pos--;
+         --pos;
    }
+
    SCIPsetDebugMsg(set, " -> bounded node queue has length %d\n", nodepq->len);
 
    return SCIP_OKAY;
 }
 
 
-
-
 /*
- * node selector methods 
+ * node selector methods
  */
 
 /** method to call, when the standard mode priority of a node selector was changed */

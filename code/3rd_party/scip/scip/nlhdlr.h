@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -35,6 +35,7 @@
 #define SCIP_NLHDLR_H_
 
 #include "scip/pub_nlhdlr.h"
+#include "scip/type_datatree.h"
 
 #ifndef NDEBUG
 #include "scip/struct_nlhdlr.h"
@@ -99,6 +100,9 @@ SCIP_DECL_NLHDLRENFO(SCIPnlhdlrEnfo);
 /** call the estimator callback of a nonlinear handler */
 SCIP_DECL_NLHDLRESTIMATE(SCIPnlhdlrEstimate);
 
+/** call the solution linearization callback of a nonlinear handler */
+SCIP_DECL_NLHDLRSOLLINEARIZE(SCIPnlhdlrSollinearize);
+
 /** reset number of detections counter for last round */
 void SCIPnlhdlrResetNDetectionslast(
    SCIP_NLHDLR*          nlhdlr              /**< nonlinear handler */
@@ -120,6 +124,14 @@ void SCIPnlhdlrPrintStatistics(
    SCIP_NLHDLR**         nlhdlrs,            /**< nonlinear handlers */
    int                   nnlhdlrs,           /**< number of nonlinear handlers */
    FILE*                 file                /**< file handle, or NULL for standard out */
+   );
+
+/** collect statistics for nonlinear handlers */
+SCIP_RETCODE SCIPnlhdlrCollectStatistics(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_NLHDLR**         nlhdlrs,            /**< nonlinear handlers */
+   int                   nnlhdlrs,           /**< number of nonlinear handlers */
+   SCIP_DATATREE*        datatree            /**< datatree where to add statistics */
    );
 
 #ifndef NDEBUG

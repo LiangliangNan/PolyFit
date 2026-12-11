@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -23,7 +23,7 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /**@file   concsolver.h
- * @brief  datastructures for concurrent solvers
+ * @brief  data structures for concurrent solvers
  * @author Leona Gottwald
  */
 
@@ -38,6 +38,7 @@
 #include "scip/type_set.h"
 #include "scip/type_concsolver.h"
 #include "scip/type_syncstore.h"
+#include "scip/type_message.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -132,7 +133,7 @@ SCIP_RETCODE SCIPconcsolverExec(
 /** gets solving data of concurrent solver and stores it in the given SCIP instance */
 SCIP_RETCODE SCIPconcsolverGetSolvingData(
    SCIP_CONCSOLVER*      concsolver,         /**< concurrent solver */
-   SCIP*                 scip                /**< SCIP datastructure */
+   SCIP*                 scip                /**< SCIP data structure */
    );
 
 /** interrupt solving in a concurrent solver */
@@ -140,15 +141,13 @@ SCIP_RETCODE SCIPconcsolverStop(
    SCIP_CONCSOLVER*      concsolver          /**< concurrent solver */
    );
 
-/** let the given concurrent solver synchronize, i.e. pass its own solutions and bounds to
- *  the SPI.
- */
+/** let the given concurrent solver synchronize, i.e., pass its own solutions and bounds to syncstore */
 SCIP_RETCODE SCIPconcsolverSync(
    SCIP_CONCSOLVER*      concsolver,         /**< concurrent solver */
    SCIP_SET*             set                 /**< global SCIP settings */
    );
 
-/** gets the current synchronization frequency of the concurent solver */
+/** gets the current synchronization frequency of the concurrent solver */
 SCIP_Real SCIPconcsolverGetSyncFreq(
    SCIP_CONCSOLVER*      concsolver          /**< concurrent solver */
    );

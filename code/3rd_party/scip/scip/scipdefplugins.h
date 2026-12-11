@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -42,6 +42,7 @@
 #include "scip/branch_cloud.h"
 #include "scip/branch_distribution.h"
 #include "scip/branch_fullstrong.h"
+#include "scip/branch_gomory.h"
 #include "scip/branch_inference.h"
 #include "scip/branch_leastinf.h"
 #include "scip/branch_lookahead.h"
@@ -63,10 +64,13 @@
 #include "scip/cons_countsols.h"
 #include "scip/cons_cumulative.h"
 #include "scip/cons_disjunction.h"
+#include "scip/cons_fixedvar.h"
 #include "scip/cons_indicator.h"
 #include "scip/cons_integral.h"
 #include "scip/cons_knapsack.h"
 #include "scip/cons_linear.h"
+#include "scip/cons_exactlinear.h"
+#include "scip/cons_exactsol.h"
 #include "scip/cons_linking.h"
 #include "scip/cons_logicor.h"
 #include "scip/cons_nonlinear.h"
@@ -107,6 +111,7 @@
 #include "scip/heur_crossover.h"
 #include "scip/heur_dins.h"
 #include "scip/heur_distributiondiving.h"
+#include "scip/heur_dks.h"
 #include "scip/heur_dps.h"
 #include "scip/heur_dualval.h"
 #include "scip/heur_farkasdiving.h"
@@ -116,6 +121,7 @@
 #include "scip/heur_gins.h"
 #include "scip/heur_guideddiving.h"
 #include "scip/heur_indicator.h"
+#include "scip/heur_indicatordiving.h"
 #include "scip/heur_intdiving.h"
 #include "scip/heur_intshifting.h"
 #include "scip/heur_linesearchdiving.h"
@@ -141,6 +147,7 @@
 #include "scip/heur_rins.h"
 #include "scip/heur_rootsoldiving.h"
 #include "scip/heur_rounding.h"
+#include "scip/heur_scheduler.h"
 #include "scip/heur_shiftandpropagate.h"
 #include "scip/heur_shifting.h"
 #include "scip/heur_simplerounding.h"
@@ -155,12 +162,14 @@
 #include "scip/heur_veclendiving.h"
 #include "scip/heur_zeroobj.h"
 #include "scip/heur_zirounding.h"
+#include "scip/iisfinder_greedy.h"
 #include "scip/nlhdlr_bilinear.h"
 #include "scip/nlhdlr_convex.h"
 #include "scip/nlhdlr_default.h"
 #include "scip/nlhdlr_perspective.h"
 #include "scip/nlhdlr_quadratic.h"
 #include "scip/nlhdlr_quotient.h"
+#include "scip/nlhdlr_signomial.h"
 #include "scip/nlhdlr_soc.h"
 #include "scip/nodesel_bfs.h"
 #include "scip/nodesel_breadthfirst.h"
@@ -177,6 +186,7 @@
 #include "scip/presol_dualinfer.h"
 #include "scip/presol_gateextraction.h"
 #include "scip/presol_implics.h"
+#include "scip/presol_implint.h"
 #include "scip/presol_inttobinary.h"
 #include "scip/presol_milp.h"
 #include "scip/presol_redvub.h"
@@ -229,11 +239,13 @@
 #include "scip/sepa_aggregation.h"
 #include "scip/sepa_convexproj.h"
 #include "scip/sepa_disjunctive.h"
+#include "scip/sepa_flower.h"
 #include "scip/sepa_gauge.h"
 #include "scip/sepa_gomory.h"
 #include "scip/sepa_impliedbounds.h"
 #include "scip/sepa_interminor.h"
 #include "scip/sepa_intobj.h"
+#include "scip/sepa_lagromory.h"
 #include "scip/sepa_mcf.h"
 #include "scip/sepa_minor.h"
 #include "scip/sepa_mixing.h"
@@ -246,19 +258,23 @@
 #include "scip/table_default.h"
 #include "scip/concsolver_scip.h"
 #include "scip/benders_default.h"
+#include "scip/relax_benders.h"
 #include "scip/cutsel_hybrid.h"
+#include "scip/cutsel_dynamic.h"
+#include "scip/cutsel_ensemble.h"
 
 #include "scip/expr_varidx.h"
 #include "scip/nlpi_ipopt.h"
 #include "scip/nlpi_filtersqp.h"
 #include "scip/nlpi_worhp.h"
+#include "scip/nlpi_conopt.h"
 #include "scip/nlpi_all.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** includes default SCIP plugins into SCIP */
+/** includes default plugins into SCIP with respect to priorities */
 SCIP_EXPORT
 SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP*                 scip                /**< SCIP data structure */

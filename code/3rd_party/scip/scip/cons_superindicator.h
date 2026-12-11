@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -141,9 +141,25 @@ SCIP_CONS* SCIPgetSlackConsSuperindicator(
    );
 
 
+/*
+ *  constraint-dependent dialog entries
+ */
+
+/** dialog execution method for the SCIPtransformMinUC() command */
+SCIP_EXPORT
+SCIP_DECL_DIALOGEXEC(SCIPdialogExecChangeMinUC);
+
+/** @} */
+
+/** @} */
 
 /*
  *  constraint-dependent SCIP methods
+ */
+
+/**@addtogroup PublicInfeasibilityAnalysisMethods
+ *
+ * @{
  */
 
 /** transforms the current problem into a MinUC problem (minimizing the number of unsatisfied constraints),
@@ -154,18 +170,6 @@ SCIP_RETCODE SCIPtransformMinUC(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_Bool*            success             /**< pointer to store whether all constraints could be transformed */
    );
-
-
-
-/*
- *  constraint-dependent dialog entries
- */
-
-/** dialog execution method for the SCIPtransformMinUC() command */
-SCIP_EXPORT
-SCIP_DECL_DIALOGEXEC(SCIPdialogExecChangeMinUC);
-
-/** @} */
 
 /** @} */
 

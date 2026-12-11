@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -47,6 +47,7 @@
 #include "scip/cons_and.h"
 #include "scip/cons_bounddisjunction.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/cons_exactlinear.h"
 #include "scip/cons_indicator.h"
 #include "scip/cons_knapsack.h"
 #include "scip/cons_linear.h"
@@ -63,7 +64,9 @@
 #include "scip/pub_reader.h"
 #include "scip/pub_var.h"
 #include "scip/reader_mps.h"
+#include "scip/rational.h"
 #include "scip/scip_cons.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_mem.h"
 #include "scip/scip_message.h"
 #include "scip/scip_numerics.h"
@@ -73,7 +76,7 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_var.h"
 #include <stdlib.h>
-#include <string.h>
+
 
 #define READER_NAME             "mpsreader"
 #define READER_DESC             "file reader for MIQPs in IBM's Mathematical Programming System format"
@@ -154,7 +157,7 @@ struct SparseMatrix
 {
    SCIP_Real*            values;             /**< matrix element */
    SCIP_VAR**            columns;            /**< corresponding variables */
-   const char**          rows;               /**< corresponding constraint names */ 
+   const char**          rows;               /**< corresponding constraint names */
    int                   nentries;           /**< number of elements in the arrays */
    int                   sentries;           /**< number of slots in the arrays */
 };
@@ -491,8 +494,15 @@ SCIP_Bool mpsinputReadLine(
       len = (unsigned int) strlen(mpsi->buf);
 
       for( i = 0; i < len; i++ )
+      {
          if( (mpsi->buf[i] == '\t') || (mpsi->buf[i] == '\n') || (mpsi->buf[i] == '\r') )
             mpsi->buf[i] = BLANK;
+      }
+
+      /* remove trailing whitespace, for len < 14 check to succeed on forplan.mps again */
+      assert(len < MPS_MAX_LINELEN);
+      while( len > 0 && mpsi->buf[len-1] == BLANK )
+         --len;
 
       if( len < 80 )
          clearFrom(mpsi->buf, len);
@@ -544,10 +554,10 @@ SCIP_Bool mpsinputReadLine(
                || isdigit((unsigned char)mpsi->buf[32]) || isdigit((unsigned char)mpsi->buf[33])
                || isdigit((unsigned char)mpsi->buf[34]) || isdigit((unsigned char)mpsi->buf[35]);
 
-            /* len < 14 is handle ROW lines with embedded spaces
+            /* len < 14 is to handle ROW lines with embedded spaces
              * in the names correctly
              */
-            if( number || len < 14 )
+            if( number || (len < 14 && mpsi->section == MPS_ROWS) )
             {
                /* We assume fixed format, so we patch possible embedded spaces. */
                patchField(mpsi->buf,  4, 12);
@@ -775,12 +785,18 @@ SCIP_RETCODE readObjsen(
 
    SCIPdebugMsg(scip, "read objective sense\n");
 
-   /* This has to be the Line with MIN or MAX. */
-   if( !mpsinputReadLine(mpsi) || (mpsinputField1(mpsi) == NULL) )
-   {
-      mpsinputSyntaxerror(mpsi);
-      return SCIP_OKAY;
+   /* Although this is not explicitly in the MPS extensions as provided by CPLEX, some other MIP solvers
+    * (in particular gurobi), put 'MIN' or 'MAX' as the input field on the same line as the section declaration */
+   if( mpsinputField1(mpsi) == NULL){
+       /* Normal Cplex extension; info should be on the next line, in field 1 */
+       /* This has to be the Line with MIN or MAX. */
+       if( !mpsinputReadLine(mpsi) || (mpsinputField1(mpsi) == NULL) )
+       {
+           mpsinputSyntaxerror(mpsi);
+           return SCIP_OKAY;
+       }
    }
+   /* Otherwise, the input should read e.g. "OBJSENSE MAX" so that MAX is also the first field */
 
    if( !strncmp(mpsinputField1(mpsi), "MIN", 3) )
       mpsinputSetObjsense(mpsi, SCIP_OBJSENSE_MINIMIZE);
@@ -891,7 +907,8 @@ SCIP_RETCODE readRows(
       {
          if( *mpsinputObjname(mpsi) == '\0' )
             mpsinputSetObjname(mpsi, mpsinputField2(mpsi));
-         else
+         else if( strcmp(mpsinputObjname(mpsi), mpsinputField2(mpsi)) != 0 )
+            /* if OBJNAME was given and N-row is named differently, then warn that the N-row is not used as objective (OBJNAME takes precedence) */
             mpsinputEntryIgnored(scip, mpsi, "row", mpsinputField2(mpsi), "objective function", "N", SCIP_VERBLEVEL_NORMAL);
       }
       else
@@ -941,6 +958,112 @@ SCIP_RETCODE readRows(
          }
          SCIP_CALL( SCIPaddCons(scip, cons) );
          SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+
+         /* if the file is of type cor, then the constraint names must be stored */
+         SCIP_CALL( addConsNameToStorage(scip, consnames, consnamessize, nconsnames, mpsinputField2(mpsi)) );
+      }
+   }
+   mpsinputSyntaxerror(mpsi);
+
+   return SCIP_OKAY;
+}
+
+/** Process ROWS, USERCUTS, or LAZYCONS section. (exact version) */
+static
+SCIP_RETCODE readRowsExact(
+   MPSINPUT*             mpsi,               /**< mps input structure */
+   SCIP*                 scip,               /**< SCIP data structure */
+   const char***         consnames,          /**< storage for the constraint names, or NULL */
+   int*                  consnamessize,      /**< the size of the constraint names storage, or NULL */
+   int*                  nconsnames          /**< the number of stored constraint names, or NULL */
+   )
+{
+   SCIPdebugMsg(scip, "read rows\n");
+
+   while( mpsinputReadLine(mpsi) )
+   {
+      if( mpsinputField0(mpsi) != NULL )
+      {
+         if( !strcmp(mpsinputField0(mpsi), "ROWS") )
+            mpsinputSetSection(mpsi, MPS_ROWS);
+         else if( !strcmp(mpsinputField0(mpsi), "USERCUTS") )
+            mpsinputSetSection(mpsi, MPS_USERCUTS);
+         else if( !strcmp(mpsinputField0(mpsi), "LAZYCONS") )
+            mpsinputSetSection(mpsi, MPS_LAZYCONS);
+         else if( !strcmp(mpsinputField0(mpsi), "COLUMNS") )
+            mpsinputSetSection(mpsi, MPS_COLUMNS);
+         else
+            mpsinputSyntaxerror(mpsi);
+
+         return SCIP_OKAY;
+      }
+
+      if( *mpsinputField1(mpsi) == 'N' )
+      {
+         if( *mpsinputObjname(mpsi) == '\0' )
+            mpsinputSetObjname(mpsi, mpsinputField2(mpsi));
+         else
+            mpsinputEntryIgnored(scip, mpsi, "row", mpsinputField2(mpsi), "objective function", "N", SCIP_VERBLEVEL_NORMAL);
+      }
+      else
+      {
+         SCIP_RATIONAL* lhs;
+         SCIP_RATIONAL* rhs;
+         SCIP_CONS* cons;
+         SCIP_Bool initial;
+         SCIP_Bool separate;
+         SCIP_Bool enforce;
+         SCIP_Bool check;
+         SCIP_Bool propagate;
+         SCIP_Bool local;
+         SCIP_Bool modifiable;
+         SCIP_Bool dynamic;
+         SCIP_Bool removable;
+
+         cons = SCIPfindCons(scip, mpsinputField2(mpsi));
+         if( cons != NULL )
+            break;
+
+         initial = mpsi->initialconss && (mpsinputSection(mpsi) == MPS_ROWS);
+         separate = TRUE;
+         enforce = (mpsinputSection(mpsi) != MPS_USERCUTS);
+         check = (mpsinputSection(mpsi) != MPS_USERCUTS);
+         propagate = TRUE;
+         local = FALSE;
+         modifiable = FALSE;
+         dynamic = mpsi->dynamicconss;
+         removable = mpsi->dynamicrows || (mpsinputSection(mpsi) == MPS_USERCUTS);
+
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &lhs) );
+         SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &rhs) );
+
+         switch(*mpsinputField1(mpsi))
+         {
+         case 'G' :
+            SCIPrationalSetInfinity(rhs);
+            SCIPrationalSetReal(lhs, 0.0);
+            break;
+         case 'E' :
+            SCIPrationalSetReal(rhs, 0.0);
+            SCIPrationalSetReal(lhs, 0.0);
+            break;
+         case 'L' :
+            SCIPrationalSetNegInfinity(lhs);
+            SCIPrationalSetReal(rhs, 0.0);
+            break;
+         default :
+            mpsinputSyntaxerror(mpsi);
+            return SCIP_OKAY;
+         }
+
+         SCIP_CALL( SCIPcreateConsExactLinear(scip, &cons, mpsinputField2(mpsi), 0, NULL, NULL, lhs, rhs,
+               initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, FALSE) );
+
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+         SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &rhs);
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &lhs);
 
          /* if the file is of type cor, then the constraint names must be stored */
          SCIP_CALL( addConsNameToStorage(scip, consnames, consnamessize, nconsnames, mpsinputField2(mpsi)) );
@@ -1082,6 +1205,151 @@ SCIP_RETCODE readCols(
    return SCIP_OKAY;
 }
 
+/** Process COLUMNS section. (exact version) */
+static
+SCIP_RETCODE readColsExact(
+   MPSINPUT*             mpsi,               /**< mps input structure */
+   SCIP*                 scip,               /**< SCIP data structure */
+   const char***         varnames,           /**< storage for the variable names, or NULL */
+   int*                  varnamessize,       /**< the size of the variable names storage, or NULL */
+   int*                  nvarnames           /**< the number of stored variable names, or NULL */
+   )
+{
+   SCIP_RETCODE retcode = SCIP_OKAY;
+   char colname[MPS_MAX_NAMELEN] = { '\0' };
+   SCIP_CONS* cons;
+   SCIP_VAR* var;
+   SCIP_RATIONAL* val;
+   SCIP_Bool usevartable;
+
+   SCIPdebugMsg(scip, "read columns\n");
+
+   var = NULL;
+   SCIP_CALL( SCIPgetBoolParam(scip, "misc/usevartable", &usevartable) );
+
+   while( mpsinputReadLine(mpsi) )
+   {
+      if( mpsinputField0(mpsi) != 0 )
+      {
+         if( strcmp(mpsinputField0(mpsi), "RHS") )
+            break;
+
+         /* add the last variable to the problem */
+         if( var != NULL )
+         {
+            SCIP_CALL( SCIPaddVar(scip, var) );
+            SCIP_CALL( SCIPreleaseVar(scip, &var) );
+         }
+         assert(var == NULL);
+
+         mpsinputSetSection(mpsi, MPS_RHS);
+         return SCIP_OKAY;
+      }
+      if( mpsinputField1(mpsi) == NULL || mpsinputField2(mpsi) == NULL || mpsinputField3(mpsi) == NULL )
+         break;
+
+      /* new column? */
+      if( strcmp(colname, mpsinputField1(mpsi)) )
+      {
+         /* add the last variable to the problem */
+         if( var != NULL )
+         {
+            SCIP_CALL( SCIPaddVar(scip, var) );
+            SCIP_CALL( SCIPreleaseVar(scip, &var) );
+         }
+         assert(var == NULL);
+
+         (void)SCIPmemccpy(colname, mpsinputField1(mpsi), '\0', MPS_MAX_NAMELEN - 1);
+
+         /* check whether we have seen this variable before, this would not allowed */
+         if( usevartable && SCIPfindVar(scip, colname) != NULL )
+         {
+            SCIPerrorMessage("Coeffients of column <%s> don't appear consecutively (line: %d)\n",
+               colname, mpsi->lineno);
+
+            return SCIP_READERROR;
+         }
+
+         /* if the file type is a cor file, the the variable name must be stored */
+         SCIP_CALL( addVarNameToStorage(scip, varnames, varnamessize, nvarnames, colname) );
+
+         if( mpsinputIsInteger(mpsi) )
+         {
+            /* for integer variables, default bounds are 0 <= x < 1(not +infinity, like it is for continuous variables), and default cost is 0 */
+            SCIP_CALL( SCIPcreateVar(scip, &var, colname, 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY,
+                  !mpsi->dynamiccols, mpsi->dynamiccols, NULL, NULL, NULL, NULL, NULL) );
+         }
+         else
+         {
+            /* for continuous variables, default bounds are 0 <= x, and default cost is 0 */
+            SCIP_CALL( SCIPcreateVar(scip, &var, colname, 0.0, SCIPinfinity(scip), 0.0, SCIP_VARTYPE_CONTINUOUS,
+                  !mpsi->dynamiccols, mpsi->dynamiccols, NULL, NULL, NULL, NULL, NULL) );
+         }
+         /* create exact data if we are in exact solving mode */
+         if( SCIPisExact(scip) )
+         {
+            SCIP_CALL( SCIPaddVarExactData(scip, var, NULL, NULL, NULL) );
+         }
+      }
+      assert(var != NULL);
+
+      SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &val) );
+      SCIPrationalSetString(val, mpsinputField3(mpsi));
+      SCIPrationalCanonicalize(val);
+
+      if( !strcmp(mpsinputField2(mpsi), mpsinputObjname(mpsi)) )
+      {
+         SCIP_CALL_TERMINATE( retcode, SCIPchgVarObjExact(scip, var, val), TERMINATE );
+      }
+      else
+      {
+         cons = SCIPfindCons(scip, mpsinputField2(mpsi));
+         if( cons == NULL )
+            mpsinputEntryIgnored(scip, mpsi, "Column", mpsinputField1(mpsi), "row", mpsinputField2(mpsi), SCIP_VERBLEVEL_FULL);
+         else if( !SCIPrationalIsZero(val) )
+         {
+            /* this method returns an error if the coefficient is infinite */
+            SCIP_CALL_TERMINATE( retcode, SCIPaddCoefExactLinear(scip, cons, var, val), TERMINATE );
+         }
+      }
+      if( mpsinputField5(mpsi) != NULL )
+      {
+         assert(mpsinputField4(mpsi) != NULL);
+
+         SCIPrationalSetString(val, mpsinputField5(mpsi));
+         SCIPrationalCanonicalize(val);
+
+         if( !strcmp(mpsinputField4(mpsi), mpsinputObjname(mpsi)) )
+         {
+            SCIP_CALL_TERMINATE( retcode, SCIPchgVarObjExact(scip, var, val), TERMINATE );
+         }
+         else
+         {
+            cons = SCIPfindCons(scip, mpsinputField4(mpsi));
+            if( cons == NULL )
+            {
+               mpsinputEntryIgnored(scip, mpsi, "Column", mpsinputField1(mpsi), "row", mpsinputField4(mpsi), SCIP_VERBLEVEL_FULL);
+            }
+            else if( !SCIPrationalIsZero(val) )
+            {
+               SCIP_CALL_TERMINATE( retcode, SCIPaddCoefExactLinear(scip, cons, var, val), TERMINATE );
+            }
+         }
+      }
+   TERMINATE:
+      /* free rational buffer */
+      SCIPrationalFreeBuffer(SCIPbuffer(scip), &val);
+      if( retcode != SCIP_OKAY )
+      {
+         SCIP_CALL( SCIPreleaseVar(scip, &var) );
+         return retcode;
+      }
+   }
+   mpsinputSyntaxerror(mpsi);
+
+   return SCIP_OKAY;
+}
+
 /** Process RHS section. */
 static
 SCIP_RETCODE readRhs(
@@ -1133,7 +1401,7 @@ SCIP_RETCODE readRhs(
          break;
 
       if( *rhsname == '\0' )
-	 (void)SCIPmemccpy(rhsname, mpsinputField1(mpsi), '\0', MPS_MAX_NAMELEN - 1);
+         (void)SCIPmemccpy(rhsname, mpsinputField1(mpsi), '\0', MPS_MAX_NAMELEN - 1);
 
       if( !strcmp(rhsname, mpsinputField1(mpsi)) )
       {
@@ -1229,6 +1497,161 @@ SCIP_RETCODE readRhs(
    return SCIP_OKAY;
 }
 
+/** Process RHS section (exact version). */
+static
+SCIP_RETCODE readRhsExact(
+   MPSINPUT*             mpsi,               /**< mps input structure */
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   char        rhsname[MPS_MAX_NAMELEN] = { '\0' };
+   SCIP_CONS*  cons;
+   SCIP_Real   val;
+   SCIP_RATIONAL*   lhs;
+   SCIP_RATIONAL*   rhs;
+   SCIP_RATIONAL*   valexact;
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &valexact) );
+
+   SCIPdebugMsg(scip, "read right hand sides\n");
+
+   while( mpsinputReadLine(mpsi) )
+   {
+      if( mpsinputField0(mpsi) != NULL )
+      {
+         if( !strcmp(mpsinputField0(mpsi), "RANGES") )
+            mpsinputSetSection(mpsi, MPS_RANGES);
+         else if( !strcmp(mpsinputField0(mpsi), "BOUNDS") )
+            mpsinputSetSection(mpsi, MPS_BOUNDS);
+         else if( !strcmp(mpsinputField0(mpsi), "SOS") )
+            mpsinputSetSection(mpsi, MPS_SOS);
+         else if( !strcmp(mpsinputField0(mpsi), "QMATRIX") )
+            mpsinputSetSection(mpsi, MPS_QMATRIX);
+         else if( !strcmp(mpsinputField0(mpsi), "QUADOBJ") )
+            mpsinputSetSection(mpsi, MPS_QUADOBJ);
+         else if( !strcmp(mpsinputField0(mpsi), "QCMATRIX") )
+            mpsinputSetSection(mpsi, MPS_QCMATRIX);
+         else if( !strcmp(mpsinputField0(mpsi), "INDICATORS") )
+            mpsinputSetSection(mpsi, MPS_INDICATORS);
+         else if( !strcmp(mpsinputField0(mpsi), "ENDATA") )
+            mpsinputSetSection(mpsi, MPS_ENDATA);
+         else
+            break;
+
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &valexact);
+
+         return SCIP_OKAY;
+      }
+      if( (mpsinputField2(mpsi) != NULL && mpsinputField3(mpsi) == NULL)
+         || (mpsinputField4(mpsi) != NULL && mpsinputField5(mpsi) == NULL) )
+      {
+         SCIPwarningMessage(scip, "reading rhs section, a field is missing, assuming that the vector name is the missing one(, row identfier <%s>)\n", mpsinputField2(mpsi));
+
+         mpsinputInsertName(mpsi, "_RHS_", FALSE);
+      }
+
+      if( mpsinputField1(mpsi) == NULL || mpsinputField2(mpsi) == NULL || mpsinputField3(mpsi) == NULL )
+         break;
+
+      if( *rhsname == '\0' )
+         (void)SCIPmemccpy(rhsname, mpsinputField1(mpsi), '\0', MPS_MAX_NAMELEN - 1);
+
+      if( !strcmp(rhsname, mpsinputField1(mpsi)) )
+      {
+         cons = SCIPfindCons(scip, mpsinputField2(mpsi));
+         if( cons == NULL )
+         {
+            /* the rhs of the objective row is treated as objective constant */
+            if( !strcmp(mpsinputField2(mpsi), mpsinputObjname(mpsi)) )
+            {
+               val = atof(mpsinputField3(mpsi));
+               SCIP_CALL( SCIPaddOrigObjoffset(scip, -val) );
+            }
+            else
+               mpsinputEntryIgnored(scip, mpsi, "RHS", mpsinputField1(mpsi), "row", mpsinputField2(mpsi), SCIP_VERBLEVEL_NORMAL);
+         }
+         else
+         {
+            SCIPrationalSetString(valexact, mpsinputField3(mpsi));
+            SCIPrationalCanonicalize(valexact);
+
+            /* find out the row sense */
+            lhs = SCIPgetLhsExactLinear(scip, cons);
+            rhs = SCIPgetRhsExactLinear(scip, cons);
+            if( SCIPrationalIsNegInfinity(lhs) )
+            {
+               /* lhs = -infinity -> lower or equal */
+               assert(SCIPrationalIsZero(rhs));
+               SCIP_CALL( SCIPchgRhsExactLinear(scip, cons, valexact) );
+            }
+            else if( SCIPrationalIsInfinity(rhs) )
+            {
+               /* rhs = +infinity -> greater or equal */
+               assert(SCIPrationalIsZero(lhs));
+               SCIP_CALL( SCIPchgLhsExactLinear(scip, cons, valexact) );
+            }
+            else
+            {
+               /* lhs > -infinity, rhs < infinity -> equality */
+               assert(SCIPrationalIsZero(lhs));
+               assert(SCIPrationalIsZero(rhs));
+               SCIP_CALL( SCIPchgLhsExactLinear(scip, cons, valexact) );
+               SCIP_CALL( SCIPchgRhsExactLinear(scip, cons, valexact) );
+            }
+            SCIPrationalDebugMessage("RHS <%s> lhs: %q  rhs: %q  val: <%q>\n", mpsinputField2(mpsi), lhs, rhs, valexact);
+         }
+         if( mpsinputField5(mpsi) != NULL )
+         {
+            cons = SCIPfindCons(scip, mpsinputField4(mpsi));
+            if( cons == NULL )
+            {
+               /* the rhs of the objective row is treated as objective constant */
+               if( !strcmp(mpsinputField2(mpsi), mpsinputObjname(mpsi)) )
+               {
+                  val = atof(mpsinputField3(mpsi));
+                  SCIP_CALL( SCIPaddOrigObjoffset(scip, -val) );
+               }
+               else
+                  mpsinputEntryIgnored(scip, mpsi, "RHS", mpsinputField1(mpsi), "row", mpsinputField4(mpsi), SCIP_VERBLEVEL_NORMAL);
+            }
+            else
+            {
+               SCIPrationalSetString(valexact, mpsinputField5(mpsi));
+               SCIPrationalCanonicalize(valexact);
+
+               /* find out the row sense */
+               lhs = SCIPgetLhsExactLinear(scip, cons);
+               rhs = SCIPgetRhsExactLinear(scip, cons);
+               if( SCIPrationalIsNegInfinity(lhs) )
+               {
+                  /* lhs = -infinity -> lower or equal */
+                  assert(SCIPrationalIsZero(rhs));
+                  SCIP_CALL( SCIPchgRhsExactLinear(scip, cons, valexact) );
+               }
+               else if( SCIPrationalIsInfinity(rhs) )
+               {
+                  /* rhs = +infinity -> greater or equal */
+                  assert(SCIPrationalIsZero(lhs));
+                  SCIP_CALL( SCIPchgLhsExactLinear(scip, cons, valexact) );
+               }
+               else
+               {
+                  /* lhs > -infinity, rhs < infinity -> equality */
+                  assert(SCIPrationalIsZero(lhs));
+                  assert(SCIPrationalIsZero(rhs));
+                  SCIP_CALL( SCIPchgLhsExactLinear(scip, cons, valexact) );
+                  SCIP_CALL( SCIPchgRhsExactLinear(scip, cons, valexact) );
+               }
+               SCIPrationalDebugMessage("RHS <%s> lhs: %q  rhs: %q  val: <%q>\n", mpsinputField4(mpsi), lhs, rhs, valexact);
+            }
+         }
+      }
+   }
+   mpsinputSyntaxerror(mpsi);
+
+   return SCIP_OKAY;
+}
+
 /** Process RANGES section */
 static
 SCIP_RETCODE readRanges(
@@ -1278,7 +1701,7 @@ SCIP_RETCODE readRanges(
          break;
 
       if( *rngname == '\0' )
-	 (void)SCIPmemccpy(rngname, mpsinputField1(mpsi), '\0', MPS_MAX_NAMELEN - 1);
+         (void)SCIPmemccpy(rngname, mpsinputField1(mpsi), '\0', MPS_MAX_NAMELEN - 1);
 
       /* The rules are:
        * Row Sign   LHS             RHS
@@ -1369,6 +1792,165 @@ SCIP_RETCODE readRanges(
    return SCIP_OKAY;
 }
 
+/** Process RANGES section (exact version) */
+static
+SCIP_RETCODE readRangesExact(
+   MPSINPUT*             mpsi,               /**< mps input structure */
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   char        rngname[MPS_MAX_NAMELEN] = { '\0' };
+   SCIP_CONS*  cons;
+   SCIP_RATIONAL*   lhs;
+   SCIP_RATIONAL*   rhs;
+   SCIP_RATIONAL*   val;
+
+   SCIPdebugMsg(scip, "read ranges\n");
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &val) );
+
+   while( mpsinputReadLine(mpsi) )
+   {
+      if( mpsinputField0(mpsi) != NULL )
+      {
+         if( !strcmp(mpsinputField0(mpsi), "BOUNDS") )
+            mpsinputSetSection(mpsi, MPS_BOUNDS);
+         else if( !strcmp(mpsinputField0(mpsi), "SOS") )
+            mpsinputSetSection(mpsi, MPS_SOS);
+         else if( !strcmp(mpsinputField0(mpsi), "QMATRIX") )
+            mpsinputSetSection(mpsi, MPS_QMATRIX);
+         else if( !strcmp(mpsinputField0(mpsi), "QUADOBJ") )
+            mpsinputSetSection(mpsi, MPS_QUADOBJ);
+         else if( !strcmp(mpsinputField0(mpsi), "QCMATRIX") )
+            mpsinputSetSection(mpsi, MPS_QCMATRIX);
+         else if( !strcmp(mpsinputField0(mpsi), "INDICATORS") )
+            mpsinputSetSection(mpsi, MPS_INDICATORS);
+         else if( !strcmp(mpsinputField0(mpsi), "ENDATA") )
+            mpsinputSetSection(mpsi, MPS_ENDATA);
+         else
+            break;
+
+         SCIPrationalFreeBuffer(SCIPbuffer(scip), &val);
+
+         return SCIP_OKAY;
+      }
+      if( (mpsinputField2(mpsi) != NULL && mpsinputField3(mpsi) == NULL)
+         || (mpsinputField4(mpsi) != NULL && mpsinputField5(mpsi) == NULL) )
+      {
+         SCIPwarningMessage(scip, "reading ranged section, a field is missing, assuming that the vector name is the missing one(, row identfier <%s>)\n", mpsinputField2(mpsi));
+
+         mpsinputInsertName(mpsi, "_RNG_", FALSE);
+      }
+
+      if( mpsinputField1(mpsi) == NULL || mpsinputField2(mpsi) == NULL || mpsinputField3(mpsi) == NULL )
+         break;
+
+      if( *rngname == '\0' )
+         (void)SCIPmemccpy(rngname, mpsinputField1(mpsi), '\0', MPS_MAX_NAMELEN - 1);
+
+      /* The rules are:
+       * Row Sign   LHS             RHS
+       * ----------------------------------------
+       *  G   +/-   rhs             rhs + |range|
+       *  L   +/-   rhs - |range|   rhs
+       *  E   +     rhs             rhs + range
+       *  E   -     rhs + range     rhs
+       * ----------------------------------------
+       */
+      if( !strcmp(rngname, mpsinputField1(mpsi)) )
+      {
+         cons = SCIPfindCons(scip, mpsinputField2(mpsi));
+         if( cons == NULL )
+            mpsinputEntryIgnored(scip, mpsi, "Range", mpsinputField1(mpsi), "row", mpsinputField2(mpsi), SCIP_VERBLEVEL_NORMAL);
+         else
+         {
+            SCIPrationalSetString(val, mpsinputField3(mpsi));
+            SCIPrationalCanonicalize(val);
+
+            /* find out the row sense */
+            lhs = SCIPgetLhsExactLinear(scip, cons);
+            rhs = SCIPgetRhsExactLinear(scip, cons);
+            if( SCIPrationalIsNegInfinity(lhs) )
+            {
+               /* lhs = -infinity -> lower or equal */
+               SCIPrationalAbs(val, val);
+               SCIPrationalDiff(val, rhs, val);
+               SCIP_CALL( SCIPchgLhsExactLinear(scip, cons, val) );
+            }
+            else if( SCIPrationalIsInfinity(rhs) )
+            {
+               /* rhs = +infinity -> greater or equal */
+               SCIPrationalAbs(val, val);
+               SCIPrationalAdd(val, val, lhs);
+               SCIP_CALL( SCIPchgRhsExactLinear(scip, cons, val) );
+            }
+            else
+            {
+               /* lhs > -infinity, rhs < infinity -> equality */
+               assert(SCIPrationalIsEQ(lhs, rhs));
+               if( !SCIPrationalIsNegative(val) )
+               {
+                  SCIPrationalAdd(val, val, rhs);
+                  SCIP_CALL( SCIPchgRhsExactLinear(scip, cons, val) );
+               }
+               else
+               {
+                  SCIPrationalAdd(val, val, lhs);
+                  SCIP_CALL( SCIPchgLhsExactLinear(scip, cons, val) );
+               }
+            }
+         }
+         if( mpsinputField5(mpsi) != NULL )
+         {
+            cons = SCIPfindCons(scip, mpsinputField4(mpsi));
+            if( cons == NULL )
+               mpsinputEntryIgnored(scip, mpsi, "Range", mpsinputField1(mpsi), "row", mpsinputField4(mpsi), SCIP_VERBLEVEL_NORMAL);
+            else
+            {
+               SCIPrationalSetString(val, mpsinputField5(mpsi));
+               SCIPrationalCanonicalize(val);
+
+               /* find out the row sense */
+               lhs = SCIPgetLhsExactLinear(scip, cons);
+               rhs = SCIPgetRhsExactLinear(scip, cons);
+               if( SCIPrationalIsNegInfinity(lhs) )
+               {
+                  /* lhs = -infinity -> lower or equal */
+                  SCIPrationalAbs(val, val);
+                  SCIPrationalDiff(val, rhs, val);
+                  SCIP_CALL( SCIPchgLhsExactLinear(scip, cons, val) );
+               }
+               else if( SCIPrationalIsInfinity(rhs) )
+               {
+                  /* rhs = +infinity -> greater or equal */
+                  SCIPrationalAbs(val, val);
+                  SCIPrationalAdd(val, lhs, val);
+                  SCIP_CALL( SCIPchgRhsExactLinear(scip, cons, val) );
+               }
+               else
+               {
+                  /* lhs > -infinity, rhs < infinity -> equality */
+                  assert(SCIPrationalIsEQ(lhs, rhs));
+                  if( !SCIPrationalIsNegative(val) )
+                  {
+                     SCIPrationalAdd(val, val, rhs);
+                     SCIP_CALL( SCIPchgRhsExactLinear(scip, cons, val) );
+                  }
+                  else
+                  {
+                     SCIPrationalAdd(val, val, lhs);
+                     SCIP_CALL( SCIPchgLhsExactLinear(scip, cons, val) );
+                  }
+               }
+            }
+         }
+      }
+   }
+   mpsinputSyntaxerror(mpsi);
+
+   return SCIP_OKAY;
+}
+
 /** Process BOUNDS section. */
 static
 SCIP_RETCODE readBounds(
@@ -1433,7 +2015,7 @@ SCIP_RETCODE readBounds(
             /* check what might be missing, if field 3 is a number the bound name might be missing */
             for( l = (int) strlen(mpsinputField3(mpsi)) - 1; l >= 0; --l )
             {
-               if( mpsinputField3(mpsi)[l] != '.' && !isdigit(mpsinputField3(mpsi)[l]) )
+               if( mpsinputField3(mpsi)[l] != '.' && !isdigit((unsigned char)mpsinputField3(mpsi)[l]) )
                   break;
             }
 
@@ -1478,7 +2060,7 @@ SCIP_RETCODE readBounds(
          break;
 
       if( *bndname == '\0' )
-	 (void)SCIPmemccpy(bndname, mpsinputField2(mpsi), '\0', MPS_MAX_NAMELEN - 1);
+         (void)SCIPmemccpy(bndname, mpsinputField2(mpsi), '\0', MPS_MAX_NAMELEN - 1);
 
       /* Only read the first Bound in section */
       if( !strcmp(bndname, mpsinputField2(mpsi)) )
@@ -1493,7 +2075,7 @@ SCIP_RETCODE readBounds(
          {
             SCIP_VAR* varcpy;
 
-            SCIP_CALL( SCIPcreateVar(scip, &var, mpsinputField3(mpsi), 0.0, SCIPinfinity(scip), 0.0, 
+            SCIP_CALL( SCIPcreateVar(scip, &var, mpsinputField3(mpsi), 0.0, SCIPinfinity(scip), 0.0,
                   SCIP_VARTYPE_CONTINUOUS, !mpsi->dynamiccols, mpsi->dynamiccols, NULL, NULL, NULL, NULL, NULL) );
 
             SCIP_CALL( SCIPaddVar(scip, var) );
@@ -1510,15 +2092,16 @@ SCIP_RETCODE readBounds(
 
          /* remember variable type */
          oldvartype = SCIPvarGetType(var);
+         assert(!SCIPvarIsImpliedIntegral(var));
 
-         /* If a bound of a binary variable is given, the variable is converted into an integer variable
-          * with default bounds 0 <= x <= infinity before applying the bound. Note that integer variables
-          * are by default assumed to be binary, but an explicit lower bound of 0 turns them into integer variables.
-          * Only if the upper bound is explicitly set to 1, we leave the variable as a binary one.
+         /* convert into an integer variable with default bounds 0 <= x <= infinity if binary variable is not declared
+          * binary and not equipped with binary bounds, note that the default integer type is binary
           */
-         if( oldvartype == SCIP_VARTYPE_BINARY && !((mpsinputField1(mpsi)[0] == 'U' ||
-                  (mpsinputField1(mpsi)[0] == 'F' && mpsinputField1(mpsi)[1] == 'X')) && SCIPisFeasEQ(scip, val, 1.0))
-            && !(mpsinputField1(mpsi)[0] == 'F' && mpsinputField1(mpsi)[1] == 'X'&& SCIPisFeasEQ(scip, val, 0.0)) )
+         if( oldvartype == SCIP_VARTYPE_BINARY
+            && ( mpsinputField1(mpsi)[0] != 'B' || mpsinputField1(mpsi)[1] != 'V' )
+            && ( mpsinputField1(mpsi)[0] != 'U' || SCIPisFeasGT(scip, val, 1.0) )
+            && ( mpsinputField1(mpsi)[0] != 'F' || mpsinputField1(mpsi)[1] != 'X'
+            || SCIPisFeasNegative(scip, val) || SCIPisFeasGT(scip, val, 1.0) ) )
          {
             SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_INTEGER, &infeasible) );
             assert(!infeasible);
@@ -1532,7 +2115,6 @@ SCIP_RETCODE readBounds(
           */
          if( oldvartype != SCIP_VARTYPE_CONTINUOUS )
          {
-            assert(SCIP_VARTYPE_CONTINUOUS >= SCIP_VARTYPE_IMPLINT && SCIP_VARTYPE_IMPLINT >= SCIP_VARTYPE_INTEGER && SCIP_VARTYPE_INTEGER >= SCIP_VARTYPE_BINARY); /*lint !e506*//*lint !e1564*/
             /* relaxing variable type */
             SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
          }
@@ -1645,11 +2227,14 @@ SCIP_RETCODE readBounds(
          case 'P':
             SCIP_CALL( SCIPchgVarUb(scip, var, +SCIPinfinity(scip)) );
             break;
-         case 'B' : /* CPLEX extension (Binary) */
-            SCIP_CALL( SCIPchgVarLb(scip, var, 0.0) );
-            SCIP_CALL( SCIPchgVarUb(scip, var, 1.0) );
-            SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_BINARY, &infeasible) );
-            /* don't assert feasibility here because the presolver will and should detect a infeasibility */
+         case 'B':
+            if( oldvartype != SCIP_VARTYPE_BINARY )
+            {
+               SCIP_CALL( SCIPtightenVarLb(scip, var, 0.0, TRUE, &infeasible, NULL) );
+               SCIP_CALL( SCIPtightenVarUb(scip, var, 1.0, TRUE, &infeasible, NULL) );
+               SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_BINARY, &infeasible) );
+               /* presolving detects infeasibility */
+            }
             break;
          default:
             mpsinputSyntaxerror(mpsi);
@@ -1739,6 +2324,351 @@ SCIP_RETCODE readBounds(
    return SCIP_OKAY;
 }
 
+/** Process BOUNDS section. */
+static
+SCIP_RETCODE readBoundsExact(
+   MPSINPUT*             mpsi,               /**< mps input structure */
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   char        bndname[MPS_MAX_NAMELEN] = { '\0' };
+   SCIP_VAR*   var;
+   SCIP_RETCODE retcode;
+   SCIP_RATIONAL*   val;
+   SCIP_Bool   shifted;
+
+   SCIP_VAR** semicont;
+   int nsemicont;
+   int semicontsize;
+
+   retcode = SCIP_OKAY;
+
+   semicont = NULL;
+   nsemicont = 0;
+   semicontsize = 0;
+
+   SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &val) );
+
+   SCIPdebugMsg(scip, "read bounds\n");
+
+   while( mpsinputReadLine(mpsi) )
+   {
+      if( mpsinputField0(mpsi) != 0 )
+      {
+         if( !strcmp(mpsinputField0(mpsi), "SOS") )
+            mpsinputSetSection(mpsi, MPS_SOS);
+         else if( !strcmp(mpsinputField0(mpsi), "QMATRIX") )
+            mpsinputSetSection(mpsi, MPS_QMATRIX);
+         else if( !strcmp(mpsinputField0(mpsi), "QUADOBJ") )
+            mpsinputSetSection(mpsi, MPS_QUADOBJ);
+         else if( !strcmp(mpsinputField0(mpsi), "QCMATRIX") )
+            mpsinputSetSection(mpsi, MPS_QCMATRIX);
+         else if( !strcmp(mpsinputField0(mpsi), "INDICATORS") )
+            mpsinputSetSection(mpsi, MPS_INDICATORS);
+         else if( !strcmp(mpsinputField0(mpsi), "ENDATA") )
+            mpsinputSetSection(mpsi, MPS_ENDATA);
+         else
+            break;
+         goto READBOUNDS_FINISH;
+      }
+
+      shifted = FALSE;
+
+      /* Is the value field used ? */
+      if( !strcmp(mpsinputField1(mpsi), "LO")  /* lower bound given in field 4 */
+         || !strcmp(mpsinputField1(mpsi), "UP")  /* upper bound given in field 4 */
+         || !strcmp(mpsinputField1(mpsi), "FX")  /* fixed value given in field 4 */
+         || !strcmp(mpsinputField1(mpsi), "LI")  /* CPLEX extension: lower bound of integer variable given in field 4 */
+         || !strcmp(mpsinputField1(mpsi), "UI")  /* CPLEX extension: upper bound of integer variable given in field 4 */
+         || !strcmp(mpsinputField1(mpsi), "SC")  /* CPLEX extension: semi-continuous variable, upper bound given in field 4 */
+         || !strcmp(mpsinputField1(mpsi), "SI") )/* CPLEX extension: semi-integer variable, upper bound given in field 4 */
+      {
+         if( mpsinputField3(mpsi) != NULL && mpsinputField4(mpsi) == NULL )
+         {
+            int l;
+
+            /* check what might be missing, if field 3 is a number the bound name might be missing */
+            for( l = (int) strlen(mpsinputField3(mpsi)) - 1; l >= 0; --l )
+            {
+               if( mpsinputField3(mpsi)[l] != '.' && !isdigit((unsigned char)mpsinputField3(mpsi)[l]) )
+                  break;
+            }
+
+            /* the bound name?! is missing */
+            if( l < 0 )
+            {
+               SCIPwarningMessage(scip, "in bound section a name for value <%s> might be missing\n", mpsinputField3(mpsi));
+
+               mpsinputInsertName(mpsi, "_BND_", TRUE);
+               shifted = TRUE;
+            }
+            /* the bound is be missing */
+            else
+            {
+               SCIPwarningMessage(scip, "in bound section a value for column <%s> is missing, assuming 0.0\n", mpsinputField3(mpsi));
+
+               mpsinputInsertField4(mpsi, "0.0");
+               shifted = TRUE;
+            }
+         }
+      }
+      else if( !strcmp(mpsinputField1(mpsi), "FR") /* free variable */
+         || !strcmp(mpsinputField1(mpsi), "MI")    /* lower bound is minus infinity */
+         || !strcmp(mpsinputField1(mpsi), "PL")    /* upper bound is plus infinity */
+         || !strcmp(mpsinputField1(mpsi), "BV") )  /* CPLEX extension: binary variable */
+      {
+         if( mpsinputField2(mpsi) != NULL && mpsinputField3(mpsi) == NULL )
+         {
+            SCIPwarningMessage(scip, "in bound section a name for a column is missing\n");
+
+            mpsinputInsertName(mpsi, "_BND_", TRUE);
+            shifted = TRUE;
+         }
+      }
+      else
+      {
+         mpsinputSyntaxerror(mpsi);
+         return SCIP_OKAY;
+      }
+
+      if( mpsinputField1(mpsi) == NULL || mpsinputField2(mpsi) == NULL || mpsinputField3(mpsi) == NULL )
+         break;
+
+      if( *bndname == '\0' )
+         (void)SCIPmemccpy(bndname, mpsinputField2(mpsi), '\0', MPS_MAX_NAMELEN - 1);
+
+      /* Only read the first Bound in section */
+      if( !strcmp(bndname, mpsinputField2(mpsi)) )
+      {
+         SCIP_VARTYPE oldvartype;
+         SCIP_Bool infeasible;
+
+         var = SCIPfindVar(scip, mpsinputField3(mpsi));
+         /* if variable did not appear in columns section before, then it may still come in later sections (QCMATRIX, QMATRIX, SOS, ...)
+          * thus add it as continuous variables, which has default bounds 0.0 <= x, and default cost 0.0 */
+         if( var == NULL )
+         {
+            SCIP_VAR* varcpy;
+
+            SCIP_CALL( SCIPcreateVar(scip, &var, mpsinputField3(mpsi), 0.0, SCIPinfinity(scip), 0.0,
+                  SCIP_VARTYPE_CONTINUOUS, !mpsi->dynamiccols, mpsi->dynamiccols, NULL, NULL, NULL, NULL, NULL) );
+
+            SCIP_CALL( SCIPaddVarExactData(scip, var, NULL, NULL, NULL) );
+
+            SCIP_CALL( SCIPaddVar(scip, var) );
+            varcpy = var;
+            SCIP_CALL( SCIPreleaseVar(scip, &varcpy) );
+            /* mpsinputEntryIgnored(scip, mpsi, "column", mpsinputField3(mpsi), "bound", bndname, SCIP_VERBLEVEL_NORMAL); */
+         }
+         assert(var != NULL);
+
+         if( mpsinputField4(mpsi) == NULL )
+            SCIPrationalSetReal(val, 0.0);
+         else
+         {
+            SCIPrationalSetString(val, mpsinputField4(mpsi));
+            SCIPrationalCanonicalize(val);
+         }
+
+         /* remember variable type */
+         oldvartype = SCIPvarGetType(var);
+         assert(!SCIPvarIsImpliedIntegral(var));
+
+         /* convert into an integer variable with default bounds 0 <= x <= infinity if binary variable is not declared
+          * binary and not equipped with binary bounds, note that the default integer type is binary
+          */
+         if( oldvartype == SCIP_VARTYPE_BINARY
+            && ( mpsinputField1(mpsi)[0] != 'B' || mpsinputField1(mpsi)[1] != 'V' )
+            && ( mpsinputField1(mpsi)[0] != 'U' || SCIPrationalIsGTReal(val, 1.0) )
+            && ( mpsinputField1(mpsi)[0] != 'F' || mpsinputField1(mpsi)[1] != 'X'
+            || SCIPrationalIsNegative(val) || SCIPrationalIsGTReal(val, 1.0) ) )
+         {
+            SCIP_RATIONAL* tmp;
+            SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_INTEGER, &infeasible) );
+            assert(!infeasible);
+
+            SCIP_CALL( SCIPrationalCreateBuffer(SCIPbuffer(scip), &tmp) );
+            SCIPrationalSetInfinity(tmp);
+
+            oldvartype =  SCIP_VARTYPE_INTEGER;
+
+            SCIP_CALL( SCIPchgVarUbExact(scip, var, tmp) );
+            SCIPrationalFreeBuffer(SCIPbuffer(scip), &tmp);
+         }
+
+         /* switch variable type to continuous before applying the bound, this is necessary for stupid non-integral
+          * bounds on general variables, which even might lead to infeasibility
+          */
+         if( oldvartype != SCIP_VARTYPE_CONTINUOUS )
+         {
+            /* relaxing variable type */
+            SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
+         }
+         assert(SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS);
+
+         switch( mpsinputField1(mpsi)[0] )
+         {
+         case 'L':
+            if( !SCIPrationalIsZero(SCIPvarGetLbGlobalExact(var)) && SCIPrationalIsLT(val, SCIPvarGetLbGlobalExact(var)) )
+            {
+               SCIPwarningMessage(scip, "Relaxing already defined lower bound (%.14g) of variable <%s> to (%.14g) not allowed.\n", SCIPvarGetLbGlobal(var), SCIPvarGetName(var), SCIPrationalGetReal(val));
+            }
+
+            SCIP_CALL( SCIPchgVarLbExact(scip, var, val) );
+
+            if( mpsinputField1(mpsi)[1] == 'I' ) /* CPLEX extension (Integer Bound) */
+            {
+               if( !SCIPrationalIsIntegral(val) )
+               {
+                  SCIPwarningMessage(scip, "variable <%s> declared as integral has a non-integral lower bound (%.14g) -> if feasible, bounds will be adjusted\n", SCIPvarGetName(var), SCIPrationalGetReal(val));
+               }
+               SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_INTEGER, &infeasible) );
+               /* don't assert feasibility here because the presolver will and should detect a infeasibility */
+            }
+            else if( oldvartype < SCIP_VARTYPE_CONTINUOUS )
+            {
+               if( !SCIPrationalIsIntegral(val) )
+               {
+                  SCIPwarningMessage(scip, "variable <%s> declared as integral has a non-integral lower bound (%.14g) -> if feasible, bounds will be adjusted\n", SCIPvarGetName(var), SCIPrationalGetReal(val));
+               }
+            }
+
+            break;
+         case 'U':
+            if( SCIPrationalIsGT(val, SCIPvarGetUbGlobalExact(var)) )
+            {
+               SCIPwarningMessage(scip, "Relaxing already defined upper bound %g of variable <%s> to %g not allowed.\n", SCIPvarGetUbGlobal(var), SCIPvarGetName(var), SCIPrationalGetReal(val));
+            }
+
+            SCIP_CALL( SCIPchgVarUbExact(scip, var, val) );
+            if( mpsinputField1(mpsi)[1] == 'I' ) /* CPLEX extension (Integer Bound) */
+            {
+               if( !SCIPrationalIsIntegral(val) )
+               {
+                  SCIPwarningMessage(scip, "variable <%s> declared as integral has a non-integral upper bound (%.14g) -> if feasible, bounds will be adjusted\n", SCIPvarGetName(var), SCIPrationalGetReal(val));
+               }
+
+               SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_INTEGER, &infeasible) );
+               /* don't assert feasibility here because the presolver will and should detect an infeasibility */
+            }
+            else if( oldvartype < SCIP_VARTYPE_CONTINUOUS )
+            {
+               if( !SCIPrationalIsIntegral(val) )
+               {
+                  SCIPwarningMessage(scip, "variable <%s> declared as integral has a non-integral upper bound (%.14g) -> if feasible, bounds will be adjusted\n", SCIPvarGetName(var), SCIPrationalGetReal(val));
+               }
+            }
+            break;
+         case 'S':
+            assert(mpsinputField1(mpsi)[1] == 'C' || mpsinputField1(mpsi)[1] == 'I'); /* semi-continuous or semi-integer (CPLEX extension) */
+            /* remember that variable is semi-continuous/-integer */
+            if( semicontsize <= nsemicont )
+            {
+               semicontsize = SCIPcalcMemGrowSize(scip, nsemicont+1);
+               if( semicont == NULL )
+               {
+                  SCIP_CALL( SCIPallocBufferArray(scip, &semicont, semicontsize) );
+               }
+               else
+               {
+                  SCIP_CALL( SCIPreallocBufferArray(scip, &semicont, semicontsize) );
+               }
+            }
+            assert(semicont != NULL);
+            semicont[nsemicont] = var;
+            ++nsemicont;
+
+            if( mpsinputField1(mpsi)[1] == 'I' ) /* variable is semi-integer, hence change its type to integer (the "semi" part will be handled below) */
+            {
+               SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_INTEGER, &infeasible) );
+               /* don't assert feasibility here because the presolver will and should detect an infeasibility */
+            }
+
+            /* if both bounds are infinite anyway, we do not need to print a warning or change the bound */
+            if( !SCIPrationalIsInfinity(val) || !SCIPrationalIsInfinity(SCIPvarGetUbGlobalExact(var)) )
+            {
+               if( SCIPrationalIsGT(val, SCIPvarGetUbGlobalExact(var)) )
+               {
+                  SCIPwarningMessage(scip, "Relaxing already defined upper bound %g of variable <%s> to %g not allowed.\n", SCIPvarGetUbGlobal(var), SCIPvarGetName(var), SCIPrationalGetReal(val));
+               }
+
+               SCIP_CALL( SCIPchgVarUbExact(scip, var, val) );
+            }
+            break;
+         case 'F':
+            if( mpsinputField1(mpsi)[1] == 'X' )
+            {
+               SCIP_CALL( SCIPchgVarLbExact(scip, var, val) );
+               SCIP_CALL( SCIPchgVarUbExact(scip, var, val) );
+            }
+            else
+            {
+               SCIPrationalSetNegInfinity(val);
+               SCIP_CALL( SCIPchgVarLbExact(scip, var, val) );
+               SCIPrationalSetInfinity(val);
+               SCIP_CALL( SCIPchgVarUbExact(scip, var, val) );
+            }
+            break;
+         case 'M':
+            SCIPrationalSetNegInfinity(val);
+            SCIP_CALL( SCIPchgVarLbExact(scip, var, val) );
+            break;
+         case 'P':
+            SCIPrationalSetInfinity(val);
+            SCIP_CALL( SCIPchgVarUbExact(scip, var, val) );
+            break;
+         case 'B':
+            if( oldvartype != SCIP_VARTYPE_BINARY )
+            {
+               SCIPrationalSetReal(val, 0.0);
+               SCIP_CALL( SCIPtightenVarLbExact(scip, var, val, &infeasible, NULL) );
+               SCIPrationalSetReal(val, 1.0);
+               SCIP_CALL( SCIPtightenVarUbExact(scip, var, val, &infeasible, NULL) );
+               SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_BINARY, &infeasible) );
+               /* presolving detects infeasibility */
+            }
+            break;
+         default:
+            mpsinputSyntaxerror(mpsi);
+            return SCIP_OKAY;
+         }
+
+         /* switch variable type back to old type if necessary */
+         if( oldvartype < SCIPvarGetType(var) )
+         {
+            SCIP_CALL( SCIPchgVarType(scip, var, oldvartype, &infeasible) );
+         }
+      }
+      else
+      {
+         /* check for syntax error */
+         assert(*bndname != '\0');
+         if( strcmp(bndname, mpsinputField3(mpsi)) == 0 && shifted )
+         {
+            mpsinputSyntaxerror(mpsi);
+            return SCIP_OKAY;
+         }
+
+         mpsinputEntryIgnored(scip, mpsi, "bound", mpsinputField2(mpsi), "variable", mpsinputField3(mpsi), SCIP_VERBLEVEL_NORMAL);
+      }
+   }
+   mpsinputSyntaxerror(mpsi);
+
+ READBOUNDS_FINISH:
+   if( nsemicont > 0 )
+   {
+      SCIPerrorMessage("Exact solving mode cannot handle semicontinous variables at the moment \n");
+      SCIPABORT();
+   }
+
+   SCIPfreeBufferArrayNull(scip, &semicont);
+   SCIPrationalFreeBuffer(SCIPbuffer(scip), &val);
+
+   SCIP_CALL( retcode );
+
+   return SCIP_OKAY;
+}
+
 
 /** Process SOS section.
  *
@@ -1776,6 +2706,12 @@ SCIP_RETCODE readSOS(
    local = FALSE;
    dynamic = mpsi->dynamicconss;
    removable = mpsi->dynamicrows;
+
+   if( SCIPisExact(scip) )
+   {
+      SCIPerrorMessage("Exact solving mode cannot handle SOS constraints currently \n");
+      return SCIP_READERROR;
+   }
 
    /* loop through section */
    while( mpsinputReadLine(mpsi) )
@@ -1892,14 +2828,14 @@ SCIP_RETCODE readSOS(
             assert( consType == 1 || consType == 2 );
             switch( consType )
             {
-            case 1: 
+            case 1:
                SCIP_CALL( SCIPaddVarSOS1(scip, cons, var, weight) );
                break;
-            case 2: 
+            case 2:
                SCIP_CALL( SCIPaddVarSOS2(scip, cons, var, weight) );
                break;
             /* coverity[dead_error_begin] */
-            default: 
+            default:
                SCIPerrorMessage("unknown SOS type: <%d>\n", type); /* should not happen */
                SCIPABORT();
                return SCIP_INVALIDDATA;  /*lint !e527*/
@@ -1955,6 +2891,12 @@ SCIP_RETCODE readQMatrix(
    int size;     /* size of quad* arrays */
 
    SCIPdebugMsg(scip, "read %s objective\n", isQuadObj ? "QUADOBJ" : "QMATRIX");
+
+   if( SCIPisExact(scip) )
+   {
+      SCIPerrorMessage("Exact solving mode cannot handle QMatrix constraints currently \n");
+      return SCIP_READERROR;
+   }
 
    retcode = SCIP_OKAY;
 
@@ -2174,6 +3116,12 @@ SCIP_RETCODE readQCMatrix(
       return SCIP_OKAY;
    }
 
+   if( SCIPisExact(scip) )
+   {
+      SCIPerrorMessage("Exact solving mode cannot handle QCMatrix constraints currently \n");
+      return SCIP_READERROR;
+   }
+
    retcode = SCIP_OKAY;
 
    SCIPdebugMsg(scip, "read QCMATRIX section for row <%s>\n", mpsinputField1(mpsi));
@@ -2313,7 +3261,7 @@ SCIP_RETCODE readQCMatrix(
    }
    else
    {
-      SCIPwarningMessage(scip, "QCMATRIX section has no entries.\n");
+      SCIPwarningMessage(scip, "QCMATRIX section for constraint <%s> has no entries.\n", SCIPconsGetName(lincons));
    }
 
  TERMINATE:
@@ -2356,6 +3304,12 @@ SCIP_RETCODE readIndicators(
 
    SCIPdebugMsg(scip, "read INDICATORS constraints\n");
 
+   if( SCIPisExact(scip) )
+   {
+      SCIPerrorMessage("Exact solving mode cannot handle indicator constraints currently \n");
+      return SCIP_READERROR;
+   }
+
    /* standard settings for indicator constraints: */
    initial = mpsi->initialconss;
    separate = TRUE;
@@ -2371,18 +3325,11 @@ SCIP_RETCODE readIndicators(
    while( mpsinputReadLine(mpsi) )
    {
       SCIP_CONSHDLR* conshdlr;
-      SCIP_VARTYPE slackvartype;
       SCIP_CONS* cons;
       SCIP_CONS* lincons;
       SCIP_VAR* binvar;
-      SCIP_VAR* slackvar;
       SCIP_Real lhs;
       SCIP_Real rhs;
-      SCIP_Real sign;
-      SCIP_VAR** linvars;
-      SCIP_Real* linvals;
-      int nlinvars;
-      int i;
 
       /* check if next section is found */
       if( mpsinputField0(mpsi) != NULL )
@@ -2391,6 +3338,7 @@ SCIP_RETCODE readIndicators(
             mpsinputSetSection(mpsi, MPS_ENDATA);
          break;
       }
+
       if( mpsinputField1(mpsi) == NULL || mpsinputField2(mpsi) == NULL )
       {
          SCIPerrorMessage("empty data in a non-comment line.\n");
@@ -2462,24 +3410,26 @@ SCIP_RETCODE readIndicators(
          }
       }
 
-      /* check lhs/rhs */
+      /* get lhs/rhs */
       lhs = SCIPgetLhsLinear(scip, lincons);
       rhs = SCIPgetRhsLinear(scip, lincons);
-      nlinvars = SCIPgetNVarsLinear(scip, lincons);
-      linvars = SCIPgetVarsLinear(scip, lincons);
-      linvals = SCIPgetValsLinear(scip, lincons);
 
-      sign = -1.0;
       if( !SCIPisInfinity(scip, -lhs) )
       {
-         if( SCIPisInfinity(scip, rhs) )
-            sign = 1.0;
-         else
+         if( ! SCIPisInfinity(scip, rhs) )
          {
             /* create second indicator constraint */
             SCIP_VAR** vars;
             SCIP_Real* vals;
             SCIP_RETCODE retcode;
+            SCIP_VAR** linvars;
+            SCIP_Real* linvals;
+            int nlinvars;
+            int i;
+
+            nlinvars = SCIPgetNVarsLinear(scip, lincons);
+            linvars = SCIPgetVarsLinear(scip, lincons);
+            linvals = SCIPgetValsLinear(scip, lincons);
 
             SCIP_CALL( SCIPallocBufferArray(scip, &vars, nlinvars) );
             SCIP_CALL( SCIPallocBufferArray(scip, &vals, nlinvars) );
@@ -2511,29 +3461,6 @@ SCIP_RETCODE readIndicators(
          }
       }
 
-      /* check if slack variable can be made implicitly integer */
-      slackvartype = SCIP_VARTYPE_IMPLINT;
-      for (i = 0; i < nlinvars; ++i)
-      {
-         if( ! SCIPvarIsIntegral(linvars[i]) || ! SCIPisIntegral(scip, linvals[i]) )
-         {
-            slackvartype = SCIP_VARTYPE_CONTINUOUS;
-            break;
-         }
-      }
-
-      /* create slack variable */
-      if ( ! SCIPisInfinity(scip, -lhs) )
-         (void) SCIPsnprintf(name, MPS_MAX_NAMELEN, "indslack_indrhs_%s", SCIPconsGetName(lincons));
-      else
-         (void) SCIPsnprintf(name, MPS_MAX_NAMELEN, "indslack_%s", SCIPconsGetName(lincons));
-      SCIP_CALL( SCIPcreateVar(scip, &slackvar, name, 0.0, SCIPinfinity(scip), 0.0, slackvartype, TRUE, FALSE,
-            NULL, NULL, NULL, NULL, NULL) );
-
-      /* add slack variable */
-      SCIP_CALL( SCIPaddVar(scip, slackvar) );
-      SCIP_CALL( SCIPaddCoefLinear(scip, lincons, slackvar, sign) );
-
       /* correct linear constraint and create new name */
       if ( ! SCIPisInfinity(scip, -lhs) && ! SCIPisInfinity(scip, rhs) )
       {
@@ -2545,14 +3472,13 @@ SCIP_RETCODE readIndicators(
          (void) SCIPsnprintf(name, MPS_MAX_NAMELEN, "ind_%s", SCIPconsGetName(lincons));
 
       /* create indicator constraint */
-      SCIP_CALL( SCIPcreateConsIndicatorLinCons(scip, &cons, name, binvar, lincons, slackvar,
+      SCIP_CALL( SCIPcreateConsIndicatorLinConsPure(scip, &cons, name, binvar, lincons,
             initial, separate, enforce, check, propagate, local, dynamic, removable, stickingatnode) );
 
       SCIP_CALL( SCIPaddCons(scip, cons) );
       SCIPdebugMsg(scip, "created indicator constraint <%s>", mpsinputField2(mpsi));
       SCIPdebugPrintCons(scip, cons, NULL);
       SCIP_CALL( SCIPreleaseCons(scip, &cons) );
-      SCIP_CALL( SCIPreleaseVar(scip, &slackvar) );
    }
 
    return SCIP_OKAY;
@@ -2589,7 +3515,6 @@ SCIP_RETCODE readMps(
    SCIP_FILE* fp;
    MPSINPUT* mpsi;
    SCIP_RETCODE retcode;
-   SCIP_Bool error = TRUE;
 
    assert(scip != NULL);
    assert(filename != NULL);
@@ -2665,22 +3590,140 @@ SCIP_RETCODE readMps(
    if( mpsinputSection(mpsi) != MPS_ENDATA )
       mpsinputSyntaxerror(mpsi);
 
-   SCIPfclose(fp);
-
-   error = mpsinputHasError(mpsi);
-
-   if( !error )
+   if( mpsinputHasError(mpsi) )
    {
-      SCIP_CALL_TERMINATE( retcode, SCIPsetObjsense(scip, mpsinputObjsense(mpsi)), TERMINATE );
+      retcode = SCIP_READERROR;
+      goto TERMINATE;
    }
+
+   SCIP_CALL_TERMINATE( retcode, SCIPsetObjsense(scip, mpsinputObjsense(mpsi)), TERMINATE );
 
  TERMINATE:
    mpsinputFree(scip, &mpsi);
+   SCIPfclose(fp);
 
-   if( error )
-      return SCIP_READERROR;
-   else
-      return SCIP_OKAY;
+   return retcode;
+}
+
+/** Read LP in "MPS File Format" (version for exact solving mode, numbers can also be rationals).
+ *
+ *  A specification of the MPS format can be found at
+ *
+ *  http://plato.asu.edu/ftp/mps_format.txt,
+ *  ftp://ftp.caam.rice.edu/pub/people/bixby/miplib/mps_format,
+ *
+ *  and in the
+ *
+ *  CPLEX Reference Manual
+ *
+ *  This routine should read all valid MPS format files.
+ *  What it will not do, is to find all cases where a file is ill formed.
+ *  If this happens it may complain and read nothing or read "something".
+ */
+static
+SCIP_RETCODE readMpsExact(
+   SCIP*                 scip,               /**< SCIP data structure */
+   const char*           filename,           /**< name of the input file */
+   const char***         varnames,           /**< storage for the variable names, or NULL */
+   const char***         consnames,          /**< storage for the constraint names, or NULL */
+   int*                  varnamessize,       /**< the size of the variable names storage, or NULL */
+   int*                  consnamessize,      /**< the size of the constraint names storage, or NULL */
+   int*                  nvarnames,          /**< the number of stored variable names, or NULL */
+   int*                  nconsnames          /**< the number of stored constraint names, or NULL */
+   )
+{
+   SCIP_FILE* fp;
+   MPSINPUT* mpsi;
+   SCIP_RETCODE retcode;
+
+   assert(scip != NULL);
+   assert(filename != NULL);
+   assert(SCIPisExact(scip));
+
+   fp = SCIPfopen(filename, "r");
+   if( fp == NULL )
+   {
+      SCIPerrorMessage("cannot open file <%s> for reading\n", filename);
+      SCIPprintSysError(filename);
+      return SCIP_NOFILE;
+   }
+
+   SCIP_CALL( mpsinputCreate(scip, &mpsi, fp) );
+
+   SCIP_CALL_TERMINATE( retcode, readName(scip, mpsi), TERMINATE );
+
+   SCIP_CALL_TERMINATE( retcode, SCIPcreateProb(scip, mpsi->probname, NULL, NULL, NULL, NULL, NULL, NULL, NULL), TERMINATE );
+
+   if( mpsinputSection(mpsi) == MPS_OBJSEN )
+   {
+      SCIP_CALL_TERMINATE( retcode, readObjsen(scip, mpsi), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_OBJNAME )
+   {
+      SCIP_CALL_TERMINATE( retcode, readObjname(scip, mpsi), TERMINATE );
+   }
+   while( mpsinputSection(mpsi) == MPS_ROWS
+      || mpsinputSection(mpsi) == MPS_USERCUTS
+      || mpsinputSection(mpsi) == MPS_LAZYCONS )
+   {
+      SCIP_CALL_TERMINATE( retcode, readRowsExact(mpsi, scip, consnames, consnamessize, nconsnames), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_COLUMNS )
+   {
+      SCIP_CALL_TERMINATE( retcode, readColsExact(mpsi, scip, varnames, varnamessize, nvarnames), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_RHS )
+   {
+      SCIP_CALL_TERMINATE( retcode, readRhsExact(mpsi, scip), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_RANGES )
+   {
+      SCIP_CALL_TERMINATE( retcode, readRangesExact(mpsi, scip), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_BOUNDS )
+   {
+      SCIP_CALL_TERMINATE( retcode, readBoundsExact(mpsi, scip), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_SOS )
+   {
+      SCIP_CALL_TERMINATE( retcode, readSOS(mpsi, scip), TERMINATE );
+   }
+   while( mpsinputSection(mpsi) == MPS_QCMATRIX )
+   {
+      SCIP_CALL_TERMINATE( retcode, readQCMatrix(mpsi, scip), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_QMATRIX )
+   {
+      SCIP_CALL_TERMINATE( retcode, readQMatrix(mpsi, FALSE, scip), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_QUADOBJ )
+   {
+      SCIP_CALL_TERMINATE( retcode, readQMatrix(mpsi, TRUE, scip), TERMINATE );
+   }
+   while( mpsinputSection(mpsi) == MPS_QCMATRIX )
+   {
+      SCIP_CALL_TERMINATE( retcode, readQCMatrix(mpsi, scip), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) == MPS_INDICATORS )
+   {
+      SCIP_CALL_TERMINATE( retcode, readIndicators(mpsi, scip), TERMINATE );
+   }
+   if( mpsinputSection(mpsi) != MPS_ENDATA )
+      mpsinputSyntaxerror(mpsi);
+
+   if( mpsinputHasError(mpsi) )
+   {
+      retcode = SCIP_READERROR;
+      goto TERMINATE;
+   }
+
+   SCIP_CALL_TERMINATE( retcode, SCIPsetObjsense(scip, mpsinputObjsense(mpsi)), TERMINATE );
+
+ TERMINATE:
+   mpsinputFree(scip, &mpsi);
+   SCIPfclose(fp);
+
+   return retcode;
 }
 
 /*
@@ -2961,7 +4004,7 @@ SCIP_RETCODE getLinearCoeffs(
    /* if the variables array contains no variables, then return without
     * doing any thing; The MPS format and LP format do not forbid this
     * situation */
-   if( nvars == 0 ) 
+   if( nvars == 0 )
       return SCIP_OKAY;
 
    /* duplicate variable and value array */
@@ -2983,16 +4026,16 @@ SCIP_RETCODE getLinearCoeffs(
    /* retransform given variables to active variables */
    if( transformed )
    {
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, activevars, activevals, &nactivevars, nactivevars, &activeconstant, &requiredsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, activevars, activevals, &nactivevars, nactivevars, &activeconstant, &requiredsize) );
 
       if( requiredsize > nactivevars )
       {
          SCIP_CALL( SCIPreallocBufferArray(scip, &activevars, requiredsize) );
          SCIP_CALL( SCIPreallocBufferArray(scip, &activevals, requiredsize) );
 
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, activevars, activevals, &nactivevars, requiredsize, &activeconstant, &requiredsize, TRUE) );
-         assert( requiredsize <= nactivevars );
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, activevars, activevals, &nactivevars, requiredsize, &activeconstant, &requiredsize) );
       }
+      assert( requiredsize == nactivevars );
    }
    else
    {
@@ -3006,8 +4049,8 @@ SCIP_RETCODE getLinearCoeffs(
          if( SCIPvarGetStatus(activevars[v]) == SCIP_VARSTATUS_NEGATED )
          {
             activevars[v] = SCIPvarGetNegatedVar(activevars[v]);
+            activeconstant += activevals[v];
             activevals[v] *= -1.0;
-            activeconstant += 1.0;
          }
       }
    }
@@ -3100,7 +4143,7 @@ SCIP_RETCODE checkVarnames(
    int                   nvars,              /**< number of variables */
    unsigned int*         maxnamelen,         /**< pointer to store the maximum name length */
    const char***         varnames,           /**< pointer to array of variable names */
-   SCIP_HASHMAP**        varnameHashmap      /**< pointer to hash map storing variable, variable name mapping */      
+   SCIP_HASHMAP**        varnameHashmap      /**< pointer to hash map storing variable, variable name mapping */
    )
 {
    int v;
@@ -3261,6 +4304,40 @@ TERMINATE:
    return SCIP_OKAY;
 }
 
+/** returns whether to print an integrality constraint for the given variable */
+static
+SCIP_Bool writeVarIsIntegral(
+   SCIP_VAR*             var,                /**< variable to check */
+   int                   implintlevel        /**< implied integral level */
+   )
+{
+   assert(implintlevel >= -2);
+   assert(implintlevel <= 2);
+
+   if( SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS )
+      return (int)SCIPvarGetImplType(var) > 2 - implintlevel;
+   else
+      return (int)SCIPvarGetImplType(var) <= 2 + implintlevel;
+}
+
+/** template implementation of mpsIntComp for given implied integral level */
+#define MPSINTCOMP_LEVEL(IMPLINTLEVEL) \
+{ \
+   SCIP_Bool integral1 = writeVarIsIntegral((SCIP_VAR*)elem1, IMPLINTLEVEL); \
+   SCIP_Bool integral2 = writeVarIsIntegral((SCIP_VAR*)elem2, IMPLINTLEVEL); \
+   \
+   if( integral1 != integral2 ) \
+      return integral1 ? -1 : +1; \
+   \
+   return SCIPvarComp(elem1, elem2); \
+}
+
+/* comparison methods for sorting variables along their original indices grouping integer variables at the front */
+static SCIP_DECL_SORTPTRCOMP(mpsIntCompM2) MPSINTCOMP_LEVEL(-2)
+static SCIP_DECL_SORTPTRCOMP(mpsIntCompM1) MPSINTCOMP_LEVEL(-1)
+static SCIP_DECL_SORTPTRCOMP(mpsIntCompZ)  MPSINTCOMP_LEVEL(0)
+static SCIP_DECL_SORTPTRCOMP(mpsIntCompP1) MPSINTCOMP_LEVEL(1)
+static SCIP_DECL_SORTPTRCOMP(mpsIntCompP2) MPSINTCOMP_LEVEL(2)
 
 /** outputs the COLUMNS section of the MPS format */
 static
@@ -3270,7 +4347,8 @@ void printColumnSection(
    SPARSEMATRIX*         matrix,             /**< sparse matrix containing the entries */
    SCIP_HASHMAP*         varnameHashmap,     /**< map from SCIP_VAR* to variable name */
    SCIP_HASHTABLE*       indicatorSlackHash, /**< hashtable containing slack variables from indicators (or NULL) */
-   unsigned int          maxnamelen          /**< maximum name length */
+   unsigned int          maxnamelen,         /**< maximum name length */
+   int                   implintlevel        /**< implied integral level */
    )
 {
    SCIP_Bool intSection;
@@ -3280,8 +4358,29 @@ void printColumnSection(
    int v;
    int recordcnt;
 
-   /* sort sparse matrix w.r.t. the variable indices */
-   SCIPsortPtrPtrReal((void**) matrix->columns, (void**) matrix->rows, matrix->values, SCIPvarComp, matrix->nentries);
+   /* @todo: create column matrix instead of sort sparse entries */
+   /* sort sparse matrix w.r.t. the written integralities and variable indices */
+   switch( implintlevel )
+   {
+      case -2:
+         SCIPsortPtrPtrReal((void**) matrix->columns, (void**) matrix->rows, matrix->values, mpsIntCompM2, matrix->nentries);
+         break;
+      case -1:
+         SCIPsortPtrPtrReal((void**) matrix->columns, (void**) matrix->rows, matrix->values, mpsIntCompM1, matrix->nentries);
+         break;
+      case 0:
+         SCIPsortPtrPtrReal((void**) matrix->columns, (void**) matrix->rows, matrix->values, mpsIntCompZ, matrix->nentries);
+         break;
+      case 1:
+         SCIPsortPtrPtrReal((void**) matrix->columns, (void**) matrix->rows, matrix->values, mpsIntCompP1, matrix->nentries);
+         break;
+      case 2:
+         SCIPsortPtrPtrReal((void**) matrix->columns, (void**) matrix->rows, matrix->values, mpsIntCompP2, matrix->nentries);
+         break;
+      default:
+         SCIPerrorMessage("invalid implintlevel\n");
+         SCIPABORT();
+   }
 
    /* print COLUMNS section */
    SCIPinfoMessage(scip, file, "COLUMNS\n");
@@ -3300,23 +4399,27 @@ void printColumnSection(
          continue;
       }
 
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS && intSection )
+      /* section integer variables */
+      if( writeVarIsIntegral(var, implintlevel) != intSection )
       {
          /* end integer section in MPS format */
-         printStart(scip, file, "", "INTEND", (int) maxnamelen);
-         printRecord(scip, file, "'MARKER'", "", maxnamelen);
-         printRecord(scip, file, "'INTEND'", "", maxnamelen);
-         SCIPinfoMessage(scip, file, "\n");
-         intSection = FALSE;
-      }
-      else if( SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS && !intSection )
-      {
+         if( intSection )
+         {
+            printStart(scip, file, "", "INTEND", (int) maxnamelen);
+            printRecord(scip, file, "'MARKER'", "", maxnamelen);
+            printRecord(scip, file, "'INTEND'", "", maxnamelen);
+            SCIPinfoMessage(scip, file, "\n");
+            intSection = FALSE;
+         }
          /* start integer section in MPS format */
-         printStart(scip, file, "", "INTSTART", (int) maxnamelen);
-         printRecord(scip, file, "'MARKER'", "", maxnamelen);
-         printRecord(scip, file, "'INTORG'", "", maxnamelen);
-         SCIPinfoMessage(scip, file, "\n");
-         intSection = TRUE;
+         else
+         {
+            printStart(scip, file, "", "INTSTART", (int) maxnamelen);
+            printRecord(scip, file, "'MARKER'", "", maxnamelen);
+            printRecord(scip, file, "'INTORG'", "", maxnamelen);
+            SCIPinfoMessage(scip, file, "\n");
+            intSection = TRUE;
+         }
       }
 
       SCIPdebugMsg(scip, "create entries for variable <%s>\n", SCIPvarGetName(var));
@@ -3352,7 +4455,6 @@ void printColumnSection(
       SCIPinfoMessage(scip, file, "\n");
    }
 }
-
 
 /** outputs the right hand side section */
 static
@@ -3395,7 +4497,6 @@ void printRhsSection(
    if( recordcnt == 1 )
       SCIPinfoMessage(scip, file, "\n");
 }
-
 
 /** outputs the range section */
 static
@@ -3701,7 +4802,6 @@ void printBoundSection(
       assert(transformed);
       assert(fixvars != NULL && fixvars[v] != NULL);
 
-      /* cppcheck-suppress nullPointer */
       var = fixvars[v];
 
       assert(var != NULL);
@@ -3742,7 +4842,8 @@ SCIP_DECL_READERCOPY(readerCopyMps)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderMps(scip) );
@@ -3758,7 +4859,8 @@ SCIP_DECL_READERFREE(readerFreeMps)
 {
    SCIP_READERDATA* readerdata;
 
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
    readerdata = SCIPreaderGetData(reader);
    assert(readerdata != NULL);
    SCIPfreeBlockMemory(scip, &readerdata);
@@ -3772,7 +4874,8 @@ static
 SCIP_DECL_READERREAD(readerReadMps)
 {  /*lint --e{715}*/
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    SCIP_CALL( SCIPreadMps(scip, reader, filename, result, NULL, NULL, NULL, NULL, NULL, NULL) );
 
@@ -3785,10 +4888,17 @@ static
 SCIP_DECL_READERWRITE(readerWriteMps)
 {  /*lint --e{715}*/
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
 
-   SCIP_CALL( SCIPwriteMps(scip, reader, file, name, transformed, objsense, objscale, objoffset, vars,
-         nvars, nbinvars, nintvars, nimplvars, ncontvars, fixedvars, nfixedvars, conss, nconss, result) );
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   if( SCIPisExact(scip) )
+   {
+      SCIPerrorMessage("MPS reader cannot yet write problems in exact solving mode\n");
+      return SCIP_WRITEERROR;
+   }
+
+   SCIP_CALL( SCIPwriteMps(scip, reader, file, name, transformed, objsense, objoffset, objscale, objoffsetexact, objscaleexact,
+         vars, nvars, nbinvars, nintvars, nimplvars, ncontvars, fixedvars, nfixedvars, conss, nconss, result) );
 
    return SCIP_OKAY;
 }
@@ -3811,6 +4921,9 @@ SCIP_RETCODE SCIPincludeReaderMps(
 
    /* include reader */
    SCIP_CALL( SCIPincludeReaderBasic(scip, &reader, READER_NAME, READER_DESC, READER_EXTENSION, readerdata) );
+
+   /* reader is safe to use in exact solving mode, but exact writing still needs to be implemented */
+   SCIPreaderMarkExact(reader);
 
    /* set non fundamental callbacks via setter functions */
    SCIP_CALL( SCIPsetReaderCopy(scip, reader, readerCopyMps) );
@@ -3852,7 +4965,10 @@ SCIP_RETCODE SCIPreadMps(
    assert(scip != NULL);
    assert(result != NULL);
 
-   retcode = readMps(scip, filename, varnames, consnames, varnamessize, consnamessize, nvarnames, nconsnames);
+   if( !SCIPisExact(scip) )
+      retcode = readMps(scip, filename, varnames, consnames, varnamessize, consnamessize, nvarnames, nconsnames);
+   else
+      retcode = readMpsExact(scip, filename, varnames, consnames, varnamessize, consnamessize, nvarnames, nconsnames);
 
    if( retcode == SCIP_PLUGINNOTFOUND )
       retcode = SCIP_READERROR;
@@ -3867,7 +4983,6 @@ SCIP_RETCODE SCIPreadMps(
    return SCIP_OKAY;
 }
 
-
 /** writes problem to file */
 SCIP_RETCODE SCIPwriteMps(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -3876,9 +4991,12 @@ SCIP_RETCODE SCIPwriteMps(
    const char*           name,               /**< problem name */
    SCIP_Bool             transformed,        /**< TRUE iff problem is the transformed problem */
    SCIP_OBJSENSE         objsense,           /**< objective sense */
+   SCIP_Real             objoffset,          /**< objective offset from bound shifting and fixing */
    SCIP_Real             objscale,           /**< scalar applied to objective function; external objective value is
                                               *   extobj = objsense * objscale * (intobj + objoffset) */
-   SCIP_Real             objoffset,          /**< objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*        objoffsetexact,     /**< exact objective offset from bound shifting and fixing */
+   SCIP_RATIONAL*        objscaleexact,      /**< exact scalar applied to objective function; external objective value is
+                                              *   extobjexact = objsense * objscaleexact * (intobjexact + objoffsetexact) */
    SCIP_VAR**            vars,               /**< array with active variables ordered binary, integer, implicit, continuous */
    int                   nvars,              /**< number of active variables in the problem */
    int                   nbinvars,           /**< number of binary variables */
@@ -3922,6 +5040,7 @@ SCIP_RETCODE SCIPwriteMps(
    SCIP_CONS** consSOS1;
    SCIP_CONS** consSOS2;
    SCIP_CONS** consQuadratic;
+   SCIP_EXPR** exprQuadratic;  /* expressions to quadratic constraints */
    int nConsIndicator;
    int nConsSOS1;
    int nConsSOS2;
@@ -3946,13 +5065,32 @@ SCIP_RETCODE SCIPwriteMps(
 
    SCIP_Bool needRANGES;
    unsigned int maxnamelen;
+   int implintlevel;
 
    SCIP_Bool error;
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   /* get implied integral level for writeVarIsIntegral() and printColumnSection() */
+   SCIP_CALL( SCIPgetIntParam(scip, "write/implintlevel", &implintlevel) );
+
+   /**@todo write exact offset */
+   if( objoffsetexact != NULL )
+   {
+      assert(SCIPisExact(scip));
+      objoffset = SCIPrationalGetReal(objoffsetexact);
+   }
+
+   /**@todo write exact scale */
+   if( objscaleexact != NULL )
+   {
+      assert(SCIPisExact(scip));
+      objscale = SCIPrationalGetReal(objscaleexact);
+   }
 
    needRANGES = FALSE;
    maxnamelen = 0;
@@ -3988,6 +5126,7 @@ SCIP_RETCODE SCIPwriteMps(
    SCIP_CALL( SCIPallocBufferArray(scip, &consSOS1, nconss) );
    SCIP_CALL( SCIPallocBufferArray(scip, &consSOS2, nconss) );
    SCIP_CALL( SCIPallocBufferArray(scip, &consQuadratic, nconss) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &exprQuadratic, nconss) );
    SCIP_CALL( SCIPallocBufferArray(scip, &consIndicator, nconss) );
 
    /* nfixedvars counts all variables with status SCIP_VARSTATUS_FIXED, SCIP_VARSTATUS_AGGREGATED, SCIP_VARSTATUS_MULTAGGR, but not SCIP_VARSTATUS_NEGATED */
@@ -4083,11 +5222,12 @@ SCIP_RETCODE SCIPwriteMps(
       var = vars[v];
       value = SCIPvarGetObj(var);
 
+      /* @todo: only add entry for empty column */
       /* we also want to add integer variables to the columns section, even if the objective value is 0, because it
        * might happen that they only exist in non-linear constraints, which leads to no other line in the column section
        * and therefore do not mark the variable as an integer
        */
-      if( !SCIPisZero(scip, value) || SCIPvarGetType(var) < SCIP_VARTYPE_IMPLINT
+      if( !SCIPisZero(scip, value) || writeVarIsIntegral(var, implintlevel)
          || ((SCIPvarGetNLocksDownType(var, SCIP_LOCKTYPE_MODEL) == 0)
             && (SCIPvarGetNLocksUpType(var, SCIP_LOCKTYPE_MODEL) == 0)) )
       {
@@ -4315,20 +5455,42 @@ SCIP_RETCODE SCIPwriteMps(
          int j;
 
          /* check if it is a quadratic constraint */
-         SCIP_CALL( SCIPcheckQuadraticNonlinear(scip, cons, &isquadratic) );
+         expr = SCIPgetExprNonlinear(cons);
+         SCIP_CALL( SCIPcheckExprQuadratic(scip, expr, &isquadratic) );
+         if( !isquadratic || !SCIPexprAreQuadraticExprsVariables(expr) )
+         {
+            SCIP_EXPR* exprcopy;
+            SCIP_Bool changed;
+            SCIP_Bool infeasible;
+
+            SCIP_CALL( SCIPduplicateExpr(scip, expr, &exprcopy, NULL, NULL, NULL, NULL) );
+            SCIP_CALL( SCIPsimplifyExpr(scip, exprcopy, &expr, &changed, &infeasible, NULL, NULL) );
+            SCIP_CALL( SCIPreleaseExpr(scip, &exprcopy) );
+            /* the corresponding releaseExpr is in the writing of the QCMATRIX sections at the end */
+            if( changed && !infeasible )
+            {
+               SCIP_CALL( SCIPcheckExprQuadratic(scip, expr, &isquadratic) );
+               isquadratic &= SCIPexprAreQuadraticExprsVariables(expr);
+            }
+         }
+
          if( !isquadratic )
          {
             /* unknown constraint type; mark this with SCIPinfinity(scip) */
             rhss[c] = SCIPinfinity(scip);
 
-            SCIPwarningMessage(scip, "constraint handler <%s> cannot print requested format\n", conshdlrname );
+            SCIPwarningMessage(scip, "nonlinear constraint <%s> not recognized as quadratic: cannot print as MPS\n", SCIPconsGetName(cons));
+            if( expr != SCIPgetExprNonlinear(cons) )
+            {
+               SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+            }
             continue;
          }
 
-         /* store constraint */
-         consQuadratic[nConsQuadratic++] = cons;
-
-         expr = SCIPgetExprNonlinear(cons);
+         /* store constraint and corresponding expression (may be the simplified one) */
+         consQuadratic[nConsQuadratic] = cons;
+         exprQuadratic[nConsQuadratic] = expr;
+         ++nConsQuadratic;
 
          /* collect linear coefficients of quadratic part */
          SCIPexprGetQuadraticData(expr, &constant, &nlinexprs, &linexprs, &lincoefs, &nquadexprs, NULL, NULL,
@@ -4640,38 +5802,38 @@ SCIP_RETCODE SCIPwriteMps(
          /* create variable name */
          var = fixedvars[v];
 
-	 if( SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED )
-	 {
+         if( SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED )
+         {
             size_t l;
-	    l = strlen(SCIPvarGetName(var));
-	    if( l >= MPS_MAX_NAMELEN )
-	       maxnamelen = MPS_MAX_NAMELEN - 1;
-	    else
-	       maxnamelen = MAX(maxnamelen, (unsigned int) l);
+            l = strlen(SCIPvarGetName(var));
+            if( l >= MPS_MAX_NAMELEN )
+               maxnamelen = MPS_MAX_NAMELEN - 1;
+            else
+               maxnamelen = MAX(maxnamelen, (unsigned int) l);
 
-	    SCIP_CALL( SCIPallocBufferArray(scip, &namestr, MPS_MAX_NAMELEN) );
-	    (void) SCIPsnprintf(namestr, MPS_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
+            SCIP_CALL( SCIPallocBufferArray(scip, &namestr, MPS_MAX_NAMELEN) );
+            (void) SCIPsnprintf(namestr, MPS_MAX_NAMELEN, "%s", SCIPvarGetName(var) );
 
-	    varnames[startpos + nfixvars] = namestr;
-	    fixvars[nfixvars] = var;
-	    ++nfixvars;
+            varnames[startpos + nfixvars] = namestr;
+            fixvars[nfixvars] = var;
+            ++nfixvars;
 
-	    /* insert variable with variable name into hash map */
-	    assert(!SCIPhashmapExists(varnameHashmap, var));
-	    SCIP_CALL( SCIPhashmapInsert(varnameHashmap, var, (void*) namestr) );
+            /* insert variable with variable name into hash map */
+            assert(!SCIPhashmapExists(varnameHashmap, var));
+            SCIP_CALL( SCIPhashmapInsert(varnameHashmap, var, (void*) namestr) );
 
-	    /* add the fixed variables to the sparse matrix, needed for columns section */
-	    SCIP_CALL( checkSparseMatrixCapacity(scip, matrix, 1) );
-	    matrix->values[matrix->nentries] = 0.0;
-	    matrix->columns[matrix->nentries] = var;
-	    matrix->rows[matrix->nentries] = "Obj";
-	    matrix->nentries++;
-	 }
+            /* add the fixed variables to the sparse matrix, needed for columns section */
+            SCIP_CALL( checkSparseMatrixCapacity(scip, matrix, 1) );
+            matrix->values[matrix->nentries] = 0.0;
+            matrix->columns[matrix->nentries] = var;
+            matrix->rows[matrix->nentries] = "Obj";
+            matrix->nentries++;
+         }
       }
    }
 
    /* output COLUMNS section */
-   printColumnSection(scip, file, matrix, varnameHashmap, indicatorSlackHash, maxnamelen);
+   printColumnSection(scip, file, matrix, varnameHashmap, indicatorSlackHash, maxnamelen, implintlevel);
 
    /* output RHS section */
    printRhsSection(scip, file, nconss + naddrows +naggvars, consnames, rhss, maxnamelen, objscale * objoffset);
@@ -4774,7 +5936,7 @@ SCIP_RETCODE SCIPwriteMps(
          SCIP_EXPR* expr;
 
          cons = consQuadratic[c];
-         expr = SCIPgetExprNonlinear(cons);
+         expr = exprQuadratic[c];
 
          SCIPexprGetQuadraticData(expr, NULL, NULL, NULL, NULL, &nconsvars, &nbilin, NULL, NULL);
 
@@ -4849,6 +6011,11 @@ SCIP_RETCODE SCIPwriteMps(
             printStart(scip, file, "", varname2, (int) maxnamelen);
             printRecord(scip, file, varname, valuestr, maxnamelen);
             SCIPinfoMessage(scip, file, "\n");
+         }
+
+         if( expr != SCIPgetExprNonlinear(cons) )
+         {
+            SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
          }
       }
 
@@ -4928,6 +6095,7 @@ SCIP_RETCODE SCIPwriteMps(
 
    /* free buffer arrays for SOS1, SOS2, and quadratic */
    SCIPfreeBufferArray(scip, &consIndicator);
+   SCIPfreeBufferArray(scip, &exprQuadratic);
    SCIPfreeBufferArray(scip, &consQuadratic);
    SCIPfreeBufferArray(scip, &consSOS2);
    SCIPfreeBufferArray(scip, &consSOS1);

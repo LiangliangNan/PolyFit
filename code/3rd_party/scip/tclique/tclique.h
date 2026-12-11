@@ -3,7 +3,7 @@
 /*                  This file is part of the program                         */
 /*              TCLIQUE --- Algorithm for Maximum Cliques                    */
 /*                                                                           */
-/*  Copyright 1996-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 1996-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -144,7 +144,7 @@ TCLIQUE_GETNNODES(tcliqueGetNNodes);
 SCIP_EXPORT
 TCLIQUE_GETWEIGHTS(tcliqueGetWeights);
 
-/** returns, whether the edge (node1, node2) is in the graph */
+/** returns whether the edge (node1, node2) is in the graph */
 SCIP_EXPORT
 TCLIQUE_ISEDGE(tcliqueIsEdge);
 
@@ -287,7 +287,7 @@ void tcliqueMaxClique(
    TCLIQUE_WEIGHT        maxfirstnodeweight, /**< maximum weight of branching nodes in level 0; 0 if not used
                                               *   for cliques with at least one fractional node) */
    TCLIQUE_WEIGHT        minweight,          /**< lower bound for weight of generated cliques */
-   int                   maxntreenodes,	     /**< maximal number of nodes of b&b tree */
+   int                   maxntreenodes,      /**< maximal number of nodes of b&b tree */
    int                   backtrackfreq,      /**< frequency to backtrack to first level of tree (0: no premature backtracking) */
    int                   maxnzeroextensions, /**< maximal number of zero-valued variables extending the clique */
    int                   fixednode,          /**< node that is forced to be in the clique, or -1; must have positive weight */

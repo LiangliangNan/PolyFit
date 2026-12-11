@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -27,6 +27,7 @@
  * @brief  the function definitions of the synchronization store
  * @author Leona Gottwald
  * @author Stephen J. Maher
+ * @author Marc Pfetsch
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
@@ -47,12 +48,12 @@
 #include "scip/boundstore.h"
 
 
-/** computes the size of the array of synchronization datas, such that
+/** computes the size of the array of synchronization data, such that
  *  it cannot ever happen that a synchronization data is reused while still
  *  not read by any thread */
 static
 int getNSyncdata(
-   SCIP*                 scip                /**< SCIP main datastructure */
+   SCIP*                 scip                /**< SCIP main data structure */
    )
 {
    int maxnsyncdelay;
@@ -73,11 +74,12 @@ SCIP_RETCODE SCIPsyncstoreCreate(
 
    SCIP_ALLOC( BMSallocMemory(syncstore) );
 
-   (*syncstore)->mode = SCIP_PARA_DETERMINISTIC;                      /* initialising the mode */
+   (*syncstore)->mode = SCIP_PARA_DETERMINISTIC;                      /* initializing the mode */
    (*syncstore)->initialized = FALSE;
    (*syncstore)->syncdata = NULL;
    (*syncstore)->stopped = FALSE;
    (*syncstore)->nuses = 1;
+
    SCIP_CALL( SCIPtpiInitLock(&(*syncstore)->lock) );
 
    return SCIP_OKAY;
@@ -94,10 +96,10 @@ SCIP_RETCODE SCIPsyncstoreRelease(
    if( *syncstore == NULL )
       return SCIP_OKAY;
 
-   SCIP_CALL( SCIPtpiAcquireLock(&(*syncstore)->lock) );
+   SCIP_CALL( SCIPtpiAcquireLock((*syncstore)->lock) );
    (*syncstore)->nuses -= 1;
    references = (*syncstore)->nuses;
-   SCIP_CALL( SCIPtpiReleaseLock(&(*syncstore)->lock) );
+   SCIP_CALL( SCIPtpiReleaseLock((*syncstore)->lock) );
 
    if( references == 0 )
    {
@@ -123,18 +125,18 @@ SCIP_RETCODE SCIPsyncstoreCapture(
    SCIP_SYNCSTORE*       syncstore           /**< the synchronization store */
    )
 {
-   SCIP_CALL( SCIPtpiAcquireLock(&syncstore->lock) );
+   SCIP_CALL( SCIPtpiAcquireLock(syncstore->lock) );
 
    ++(syncstore->nuses);
 
-   SCIP_CALL( SCIPtpiReleaseLock(&syncstore->lock) );
+   SCIP_CALL( SCIPtpiReleaseLock(syncstore->lock) );
 
    return SCIP_OKAY;
 }
 
 /** initialize the syncstore for the given SCIP instance */
 SCIP_RETCODE SCIPsyncstoreInit(
-   SCIP*                 scip                /**< SCIP main datastructure */
+   SCIP*                 scip                /**< SCIP main data structure */
    )
 {
    SCIP_SYNCSTORE* syncstore;
@@ -146,10 +148,12 @@ SCIP_RETCODE SCIPsyncstoreInit(
    syncstore = SCIPgetSyncstore(scip);
    assert(syncstore != NULL);
    syncstore->mainscip = scip;
+   SCIP_CALL( SCIPgetRealParam(scip, "limits/gap", &syncstore->limit_gap) );
+   SCIP_CALL( SCIPgetRealParam(scip, "limits/absgap", &syncstore->limit_absgap) );
    syncstore->lastsync = NULL;
    syncstore->nsolvers = SCIPgetNConcurrentSolvers(scip);
 
-   syncstore->ninitvars = SCIPgetNVars(scip);
+   syncstore->ninitvars = SCIPgetNVars(scip) + SCIPgetNFixedVars(scip);
    SCIP_CALL( SCIPgetIntParam(scip, "concurrent/sync/maxnsols", &syncstore->maxnsols) );
    SCIP_CALL( SCIPgetIntParam(scip, "concurrent/sync/maxnsyncdelay", &syncstore->maxnsyncdelay) );
    SCIP_CALL( SCIPgetRealParam(scip, "concurrent/sync/minsyncdelay", &syncstore->minsyncdelay) );
@@ -240,11 +244,11 @@ SCIP_Bool SCIPsyncstoreSolveIsStopped(
 {
    SCIP_Bool stopped;
 
-   SCIP_CALL_ABORT( SCIPtpiAcquireLock(&syncstore->lock) );
+   SCIP_CALL_ABORT( SCIPtpiAcquireLock(syncstore->lock) );
 
    stopped = syncstore->stopped;
 
-   SCIP_CALL_ABORT( SCIPtpiReleaseLock(&syncstore->lock) );
+   SCIP_CALL_ABORT( SCIPtpiReleaseLock(syncstore->lock) );
 
    return stopped;
 }
@@ -257,11 +261,11 @@ void SCIPsyncstoreSetSolveIsStopped(
    SCIP_Bool             stopped             /**< flag if the solve is stopped */
    )
 {
-   SCIP_CALL_ABORT( SCIPtpiAcquireLock(&syncstore->lock) );
+   SCIP_CALL_ABORT( SCIPtpiAcquireLock(syncstore->lock) );
 
    syncstore->stopped = stopped;
 
-   SCIP_CALL_ABORT( SCIPtpiReleaseLock(&syncstore->lock) );
+   SCIP_CALL_ABORT( SCIPtpiReleaseLock(syncstore->lock) );
 }
 
 /** gets the upperbound from the last synchronization */
@@ -386,7 +390,7 @@ SCIP_SYNCDATA* SCIPsyncstoreGetNextSyncdata(
 
    newdelay = *delay - syncfreq;
 
-   /* if the delay would get too small we dont want to read the next syncdata.
+   /* if the delay would get too small we do not want to read the next syncdata.
     * But due to the limited length of the syncdata array we might need to
     * read this synchronization data anyways which is checked by the second part
     * of the if condition
@@ -412,17 +416,17 @@ SCIP_RETCODE SCIPsyncstoreEnsureAllSynced(
    assert(syncstore->initialized);
 
    /* check if waiting is required, make sure to hold the lock */
-   SCIP_CALL( SCIPtpiAcquireLock(&syncdata->lock) );
+   SCIP_CALL( SCIPtpiAcquireLock(syncdata->lock) );
 
    while( syncdata->syncedcount < syncstore->nsolvers )
    {
       /* yes, so wait on the condition variable
        * (automatically releases the lock and reacquires it after the waiting)
        */
-      SCIP_CALL( SCIPtpiWaitCondition(&syncdata->allsynced, &syncdata->lock) );
+      SCIP_CALL( SCIPtpiWaitCondition(syncdata->allsynced, syncdata->lock) );
    }
 
-   SCIP_CALL( SCIPtpiReleaseLock(&syncdata->lock) );
+   SCIP_CALL( SCIPtpiReleaseLock(syncdata->lock) );
 
    return SCIP_OKAY;
 }
@@ -454,7 +458,7 @@ SCIP_RETCODE SCIPsyncstoreStartSync(
    *syncdata = &syncstore->syncdata[i];
    assert(*syncdata != NULL);
 
-   SCIP_CALL( SCIPtpiAcquireLock(&(*syncdata)->lock) );
+   SCIP_CALL( SCIPtpiAcquireLock((*syncdata)->lock) );
 
    if( (*syncdata)->syncnum != syncnum )
    {
@@ -490,16 +494,18 @@ SCIP_RETCODE SCIPsyncstoreFinishSync(
 
    if( (*syncdata)->syncedcount == syncstore->nsolvers )
    {
-      if( (*syncdata)->status != SCIP_STATUS_UNKNOWN )
+      if( (*syncdata)->status != SCIP_STATUS_UNKNOWN ||
+         (SCIPgetConcurrentGap(syncstore->mainscip) <= syncstore->limit_gap) ||
+         (SCIPgetNLimSolsFound(syncstore->mainscip) > 0 && REALABS(SCIPgetConcurrentPrimalbound(syncstore->mainscip) - SCIPgetConcurrentDualbound(syncstore->mainscip)) <= syncstore->limit_absgap) )
          SCIPsyncstoreSetSolveIsStopped(syncstore, TRUE);
 
       syncstore->lastsync = *syncdata;
       printline = TRUE;
 
-      SCIP_CALL( SCIPtpiBroadcastCondition(&(*syncdata)->allsynced) );
+      SCIP_CALL( SCIPtpiBroadcastCondition((*syncdata)->allsynced) );
    }
 
-   SCIP_CALL( SCIPtpiReleaseLock(&(*syncdata)->lock) );
+   SCIP_CALL( SCIPtpiReleaseLock((*syncdata)->lock) );
 
    if( printline )
    {
@@ -535,7 +541,7 @@ int SCIPsyncstoreGetWinner(
    return syncstore->lastsync->winner;
 }
 
-/** how many solvers have already finished synchronizing on this sychronization data */
+/** how many solvers have already finished synchronizing on this synchronization data */
 int SCIPsyncdataGetNSynced(
    SCIP_SYNCDATA*        syncdata            /**< the synchronization data */
    )
@@ -642,16 +648,21 @@ void SCIPsyncdataSetSyncFreq(
 void SCIPsyncdataSetStatus(
    SCIP_SYNCDATA*        syncdata,           /**< the synchronization data the upperbound should be added to */
    SCIP_STATUS           status,             /**< the status */
-   int                   solverid            /**< identifier of te solver that has this status */
+   int                   solverid            /**< identifier of the solver that has this status */
    )
 {
    assert(syncdata != NULL);
 
-   /* check if status is better than current one (closer to SCIP_STATUS_OPTIMAL),
-    * break ties by the solverid, and remember the solver wit the best status
-    * so that the winner will be selected deterministically
+   /* check if status is better than current one (closer to SCIP_STATUS_OPTIMAL assumed to be followed by
+    * SCIP_STATUS_INFEASIBLE and SCIP_STATUS_UNBOUNDED) and break ties by the solverid; remember the solver with the
+    * best status so that the winner will be selected deterministically
     */
-   if( syncdata->status < SCIP_STATUS_OPTIMAL )
+   if( syncdata->winner < 0 )
+   {
+      syncdata->status = status;
+      syncdata->winner = solverid;
+   }
+   else if( syncdata->status < SCIP_STATUS_OPTIMAL )
    {
       if( status > syncdata->status || (status == syncdata->status && solverid < syncdata->winner) )
       {

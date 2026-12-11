@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -33,8 +33,10 @@
 #include "scip/branch.h"
 #include "scip/conflictstore.h"
 #include "scip/cons.h"
+#include "scip/datatree.h"
 #include "scip/event.h"
 #include "scip/lp.h"
+#include "scip/lpexact.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
 #include "scip/pub_cons.h"
@@ -43,6 +45,7 @@
 #include "scip/pub_misc.h"
 #include "scip/pub_misc_sort.h"
 #include "scip/pub_var.h"
+#include "scip/rational.h"
 #include "scip/set.h"
 #include "scip/stat.h"
 #include "scip/struct_cons.h"
@@ -53,7 +56,6 @@
 #include "scip/struct_var.h"
 #include "scip/var.h"
 #include <string.h>
-
 
 #define OBJSCALE_MAXDNOM          1000000LL  /**< maximal denominator in objective integral scaling */
 #define OBJSCALE_MAXSCALE         1000000.0  /**< maximal scalar to reach objective integrality */
@@ -154,6 +156,11 @@ SCIP_RETCODE probEnsureConssMem(
 
       newsize = SCIPsetCalcMemGrowSize(set, num);
       SCIP_ALLOC( BMSreallocMemoryArray(&prob->conss, newsize) );
+      /* resize sorted original constraints if they exist */
+      if( prob->origcheckconss != NULL )
+      {
+         SCIP_ALLOC( BMSreallocMemoryArray(&prob->origcheckconss, newsize) );
+      }
       prob->consssize = newsize;
    }
    assert(num <= prob->consssize);
@@ -209,6 +216,7 @@ SCIP_RETCODE SCIPprobCopy(
                                               *   target variables */
    SCIP_HASHMAP*         consmap,            /**< a hashmap to store the mapping of source constraints to the corresponding
                                               *   target constraints */
+   SCIP_Bool             original,           /**< copy original or transformed problem? */
    SCIP_Bool             global              /**< create a global or a local copy? */
    )
 {
@@ -229,7 +237,7 @@ SCIP_RETCODE SCIPprobCopy(
    /* call user copy callback method */
    if( sourceprob->probdata != NULL && sourceprob->probcopy != NULL )
    {
-      SCIP_CALL( sourceprob->probcopy(set->scip, sourcescip, sourceprob->probdata, varmap, consmap, &targetdata, global, &result) );
+      SCIP_CALL( sourceprob->probcopy(set->scip, sourcescip, sourceprob->probdata, varmap, consmap, &targetdata, original, global, &result) );
 
       /* evaluate result */
       if( result != SCIP_DIDNOTRUN && result != SCIP_SUCCESS )
@@ -301,7 +309,9 @@ SCIP_RETCODE SCIPprobCreate(
    (*prob)->nvars = 0;
    (*prob)->nbinvars = 0;
    (*prob)->nintvars = 0;
-   (*prob)->nimplvars = 0;
+   (*prob)->nbinimplvars = 0;
+   (*prob)->nintimplvars = 0;
+   (*prob)->ncontimplvars = 0;
    (*prob)->ncontvars = 0;
    (*prob)->ncolvars = 0;
    (*prob)->fixedvars = NULL;
@@ -320,21 +330,36 @@ SCIP_RETCODE SCIPprobCreate(
    else
       (*prob)->consnames = NULL;
    (*prob)->conss = NULL;
+   (*prob)->origcheckconss = NULL;
    (*prob)->consssize = 0;
    (*prob)->nconss = 0;
    (*prob)->maxnconss = 0;
    (*prob)->startnvars = 0;
    (*prob)->startnconss = 0;
-   (*prob)->objsense = SCIP_OBJSENSE_MINIMIZE;
-   (*prob)->objoffset = 0.0;
-   (*prob)->objscale = 1.0;
    (*prob)->objlim = SCIP_INVALID;
    (*prob)->dualbound = SCIP_INVALID;
    (*prob)->objisintegral = FALSE;
    (*prob)->transformed = transformed;
    (*prob)->nlpenabled = FALSE;
    (*prob)->permuted = FALSE;
+   (*prob)->consschecksorted = FALSE;
    (*prob)->conscompression = FALSE;
+   (*prob)->objsense = SCIP_OBJSENSE_MINIMIZE;
+   (*prob)->objoffset = 0.0;
+   (*prob)->objscale = 1.0;
+   if( set->exact_enable )
+   {
+      SCIP_CALL( SCIPrationalCreateBlock(blkmem, &(*prob)->objoffsetexact) );
+      SCIP_CALL( SCIPrationalCreateBlock(blkmem, &(*prob)->objscaleexact) );
+
+      SCIPrationalSetReal((*prob)->objoffsetexact, (*prob)->objoffset);
+      SCIPrationalSetReal((*prob)->objscaleexact, (*prob)->objscale);
+   }
+   else
+   {
+      (*prob)->objoffsetexact = NULL;
+      (*prob)->objscaleexact = NULL;
+   }
 
    return SCIP_OKAY;
 }
@@ -448,6 +473,7 @@ SCIP_RETCODE SCIPprobFree(
    }
 
    /* free constraint array */
+   BMSfreeMemoryArrayNull(&(*prob)->origcheckconss);
    BMSfreeMemoryArrayNull(&(*prob)->conss);
 
    /* free user problem data */
@@ -480,7 +506,7 @@ SCIP_RETCODE SCIPprobFree(
 #endif
       }
 
-      SCIP_CALL( SCIPvarRemove((*prob)->vars[v], blkmem, NULL, set, TRUE) );
+      SCIP_CALL( SCIPvarRemove((*prob)->vars[v], blkmem, NULL, set, TRUE, FALSE) );
       SCIP_CALL( SCIPvarRelease(&(*prob)->vars[v], blkmem, set, eventqueue, lp) );
    }
    BMSfreeMemoryArrayNull(&(*prob)->vars);
@@ -509,14 +535,14 @@ SCIP_RETCODE SCIPprobFree(
    BMSfreeMemoryArrayNull(&(*prob)->deletedvars);
 
    /* free hash tables for names */
-   if( (*prob)->varnames != NULL )
-   {
-      SCIPhashtableFree(&(*prob)->varnames);
-   }
    if( (*prob)->consnames != NULL )
-   {
       SCIPhashtableFree(&(*prob)->consnames);
-   }
+   if( (*prob)->varnames != NULL )
+      SCIPhashtableFree(&(*prob)->varnames);
+   if( (*prob)->objscaleexact != NULL )
+      SCIPrationalFreeBlock(blkmem, &(*prob)->objscaleexact);
+   if( (*prob)->objoffsetexact != NULL )
+      SCIPrationalFreeBlock(blkmem, &(*prob)->objoffsetexact);
    BMSfreeMemoryArray(&(*prob)->name);
    BMSfreeMemory(prob);
 
@@ -534,8 +560,8 @@ SCIP_RETCODE SCIPprobTransform(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_CONFLICTSTORE*   conflictstore,      /**< conflict store */
    SCIP_PROB**           target              /**< pointer to target problem data structure */
    )
@@ -556,7 +582,7 @@ SCIP_RETCODE SCIPprobTransform(
 
    /* create target problem data (probdelorig and probtrans are not needed, probdata is set later) */
    (void) SCIPsnprintf(transname, SCIP_MAXSTRLEN, "t_%s", source->name);
-   SCIP_CALL( SCIPprobCreate(target, blkmem, set, transname, source->probdelorig, source->probtrans, source->probdeltrans, 
+   SCIP_CALL( SCIPprobCreate(target, blkmem, set, transname, source->probdelorig, source->probtrans, source->probdeltrans,
          source->probinitsol, source->probexitsol, source->probcopy, NULL, TRUE) );
    SCIPprobSetObjsense(*target, source->objsense);
 
@@ -573,7 +599,11 @@ SCIP_RETCODE SCIPprobTransform(
    for( v = 0; v < source->nvars; ++v )
    {
       SCIP_CALL( SCIPvarTransform(source->vars[v], blkmem, set, stat, source->objsense, &targetvar) );
-      SCIP_CALL( SCIPprobAddVar(*target, blkmem, set, lp, branchcand, eventfilter, eventqueue, targetvar) );
+
+      /* if in exact mode copy the exact data */
+      SCIP_CALL( SCIPvarCopyExactData(blkmem, targetvar, source->vars[v], source->objsense == SCIP_OBJSENSE_MAXIMIZE) );
+
+      SCIP_CALL( SCIPprobAddVar(*target, blkmem, set, lp, branchcand, eventqueue, eventfilter, targetvar) );
       SCIP_CALL( SCIPvarRelease(&targetvar, blkmem, set, eventqueue, NULL) );
    }
    assert((*target)->nvars == source->nvars);
@@ -608,9 +638,9 @@ SCIP_RETCODE SCIPprobTransform(
    (*target)->objisintegral = source->objisintegral && SCIPsetIsIntegral(set, (*target)->objoffset);
 
    /* check, whether objective value is always integral by inspecting the problem, if it is the case adjust the
-    * cutoff bound if primal solution is already known 
+    * cutoff bound if primal solution is already known
     */
-   SCIP_CALL( SCIPprobCheckObjIntegral(*target, source, blkmem, set, stat, primal, tree, reopt, lp, eventfilter, eventqueue) );
+   SCIP_CALL( SCIPprobCheckObjIntegral(*target, source, blkmem, set, stat, primal, tree, reopt, lp, eventqueue, eventfilter) );
 
    /* copy the nlpenabled flag */
    (*target)->nlpenabled = source->nlpenabled;
@@ -658,7 +688,9 @@ void SCIPprobResortVars(
    SCIP_VAR** vars;
    int nbinvars;
    int nintvars;
-   int nimplvars;
+   int nbinimplvars;
+   int nintimplvars;
+   int ncontimplvars;
    int ncontvars;
    int nvars;
    int v;
@@ -667,14 +699,16 @@ void SCIPprobResortVars(
    nvars = prob->nvars;
    nbinvars = prob->nbinvars;
    nintvars = prob->nintvars;
-   nimplvars = prob->nimplvars;
+   nbinimplvars = prob->nbinimplvars;
+   nintimplvars = prob->nintimplvars;
+   ncontimplvars = prob->ncontimplvars;
    ncontvars = prob->ncontvars;
 
    if( nvars == 0 )
       return;
 
    assert(vars != NULL);
-   assert(nbinvars + nintvars + nimplvars + ncontvars == nvars);
+   assert(nbinvars + nintvars + nbinimplvars + nintimplvars + ncontimplvars + ncontvars == nvars);
 
    SCIPdebugMessage("entering sorting with respect to original block structure! \n");
 
@@ -686,13 +720,21 @@ void SCIPprobResortVars(
    if( nintvars > 0 )
       SCIPsortPtr((void**)&vars[nbinvars], SCIPvarComp, nintvars);
 
-   /* sort implicit variables */
-   if( nimplvars > 0 )
-      SCIPsortPtr((void**)&vars[nbinvars + nintvars], SCIPvarComp, nimplvars);
+   /* sort binary implicit variables */
+   if( nbinimplvars > 0 )
+      SCIPsortPtr((void**)&vars[nbinvars + nintvars], SCIPvarComp, nbinimplvars);
 
-   /* sort continuous variables*/
+   /* sort integer implicit variables */
+   if( nintimplvars > 0 )
+      SCIPsortPtr((void**)&vars[nbinvars + nintvars + nbinimplvars], SCIPvarComp, nintimplvars);
+
+   /* sort continuous implicit integer variables */
+   if( ncontimplvars > 0 )
+      SCIPsortPtr((void**)&vars[nbinvars + nintvars + nbinimplvars + nintimplvars], SCIPvarComp, ncontimplvars);
+
+   /* sort continuous variables */
    if( ncontvars > 0 )
-      SCIPsortPtr((void**)&vars[nbinvars + nintvars + nimplvars], SCIPvarComp, ncontvars);
+      SCIPsortPtr((void**)&vars[nbinvars + nintvars + nbinimplvars + nintimplvars + ncontimplvars], SCIPvarComp, ncontvars);
 
    /* after sorting, the problem index of each variable has to be adjusted */
    for( v = 0; v < nvars; ++v )
@@ -702,6 +744,30 @@ void SCIPprobResortVars(
    }
 }
 
+/** possibly create and sort the constraints according to check priorties */
+SCIP_RETCODE SCIPprobSortConssCheck(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   if( prob->consschecksorted || prob->transformed )
+      return SCIP_OKAY;
+
+   if( prob->nconss > 0 )
+   {
+      /* possibly create and copy constraints */
+      if( prob->origcheckconss == NULL )
+      {
+         SCIP_ALLOC( BMSduplicateMemoryArray(&prob->origcheckconss, prob->conss, prob->consssize) );
+      }
+      assert( prob->origcheckconss != NULL );
+
+      /* sort original constraint according to check priority */
+      SCIPsortPtr((void**)prob->origcheckconss, SCIPconsCompCheck, prob->nconss);
+   }
+   prob->consschecksorted = TRUE;
+
+   return SCIP_OKAY;
+}
 
 
 /*
@@ -719,18 +785,110 @@ void SCIPprobSetData(
    prob->probdata = probdata;
 }
 
-/** inserts variable at the correct position in vars array, depending on its type */
+/** moves the first behind the last variable for each extended variable type in reverse order until the given one and
+ *  returns the cleared variable position in the given problem
+ */
+static
+int probProvidePos(
+   SCIP_PROB*            prob,               /**< problem data */
+   SCIP_VARTYPE          vartype,            /**< type of the variable to be inserted */
+   SCIP_IMPLINTTYPE      impltype            /**< implied type of the variable to be inserted */
+   )
+{
+   int insertpos = prob->nvars;
+   int intstart = prob->nbinvars;
+   int binimplstart = intstart + prob->nintvars;
+   int intimplstart = binimplstart + prob->nbinimplvars;
+   int contimplstart = intimplstart + prob->nintimplvars;
+   int contstart = contimplstart + prob->ncontimplvars;
+
+   /* non-implied continuous variable */
+   if( vartype == SCIP_VARTYPE_CONTINUOUS && impltype == SCIP_IMPLINTTYPE_NONE )
+   {
+      ++prob->ncontvars;
+      return insertpos;
+   }
+   if( insertpos > contstart )
+   {
+      prob->vars[insertpos] = prob->vars[contstart];
+      SCIPvarSetProbindex(prob->vars[insertpos], insertpos);
+      insertpos = contstart;
+   }
+   assert(insertpos == contstart);
+
+   /* implied continuous variable */
+   if( vartype == SCIP_VARTYPE_CONTINUOUS )
+   {
+      assert(impltype != SCIP_IMPLINTTYPE_NONE);
+      ++prob->ncontimplvars;
+      return insertpos;
+   }
+   if( insertpos > contimplstart )
+   {
+      prob->vars[insertpos] = prob->vars[contimplstart];
+      SCIPvarSetProbindex(prob->vars[insertpos], insertpos);
+      insertpos = contimplstart;
+   }
+   assert(insertpos == contimplstart);
+
+   /* implied integral variable */
+   if( vartype == SCIP_VARTYPE_INTEGER && impltype != SCIP_IMPLINTTYPE_NONE )
+   {
+      ++prob->nintimplvars;
+      return insertpos;
+   }
+   if( insertpos > intimplstart )
+   {
+      prob->vars[insertpos] = prob->vars[intimplstart];
+      SCIPvarSetProbindex(prob->vars[insertpos], insertpos);
+      insertpos = intimplstart;
+   }
+   assert(insertpos == intimplstart);
+
+   /* implied binary variable */
+   if( vartype == SCIP_VARTYPE_BINARY && impltype != SCIP_IMPLINTTYPE_NONE )
+   {
+      ++prob->nbinimplvars;
+      return insertpos;
+   }
+   if( insertpos > binimplstart )
+   {
+      prob->vars[insertpos] = prob->vars[binimplstart];
+      SCIPvarSetProbindex(prob->vars[insertpos], insertpos);
+      insertpos = binimplstart;
+   }
+   assert(insertpos == binimplstart);
+
+   /* non-implied integral variable */
+   if( vartype == SCIP_VARTYPE_INTEGER )
+   {
+      assert(impltype == SCIP_IMPLINTTYPE_NONE);
+      ++prob->nintvars;
+      return insertpos;
+   }
+   if( insertpos > intstart )
+   {
+      prob->vars[insertpos] = prob->vars[intstart];
+      SCIPvarSetProbindex(prob->vars[insertpos], insertpos);
+      insertpos = intstart;
+   }
+   assert(insertpos == intstart);
+
+   /* non-implied binary variable */
+   assert(vartype == SCIP_VARTYPE_BINARY);
+   assert(impltype == SCIP_IMPLINTTYPE_NONE);
+   ++prob->nbinvars;
+
+   return insertpos;
+}
+
+/** inserts variable at the correct position in vars array, depending on its extended variable type */
 static
 void probInsertVar(
    SCIP_PROB*            prob,               /**< problem data */
    SCIP_VAR*             var                 /**< variable to insert */
    )
 {
-   int insertpos;
-   int intstart;
-   int implstart;
-   int contstart;
-
    assert(prob != NULL);
    assert(prob->vars != NULL);
    assert(prob->nvars < prob->varssize);
@@ -742,69 +900,28 @@ void probInsertVar(
    /* original variables cannot go into transformed problem and transformed variables cannot go into original problem */
    assert((SCIPvarGetStatus(var) != SCIP_VARSTATUS_ORIGINAL) == prob->transformed);
 
-   /* insert variable in array */
-   insertpos = prob->nvars;
-   intstart = prob->nbinvars;
-   implstart = intstart + prob->nintvars;
-   contstart = implstart + prob->nimplvars;
+   /* get insert position */
+   SCIP_VARTYPE vartype = SCIPvarGetType(var);
+   SCIP_IMPLINTTYPE impltype = SCIPvarGetImplType(var);
+   int insertpos = probProvidePos(prob, vartype, impltype);
+   assert((vartype == SCIP_VARTYPE_BINARY && impltype == SCIP_IMPLINTTYPE_NONE && insertpos == prob->nbinvars - 1)
+      || (vartype == SCIP_VARTYPE_INTEGER && impltype == SCIP_IMPLINTTYPE_NONE && insertpos == prob->nbinvars + prob->nintvars - 1)
+      || (vartype == SCIP_VARTYPE_BINARY && impltype != SCIP_IMPLINTTYPE_NONE && insertpos == prob->nbinvars + prob->nintvars + prob->nbinimplvars - 1)
+      || (vartype == SCIP_VARTYPE_INTEGER && impltype != SCIP_IMPLINTTYPE_NONE && insertpos == prob->nbinvars + prob->nintvars + prob->nbinimplvars + prob->nintimplvars - 1)
+      || (vartype == SCIP_VARTYPE_CONTINUOUS && impltype != SCIP_IMPLINTTYPE_NONE && insertpos == prob->nbinvars + prob->nintvars + prob->nbinimplvars + prob->nintimplvars + prob->ncontimplvars - 1)
+      || (vartype == SCIP_VARTYPE_CONTINUOUS && impltype == SCIP_IMPLINTTYPE_NONE && insertpos == prob->nbinvars + prob->nintvars + prob->nbinimplvars + prob->nintimplvars + prob->ncontimplvars + prob->ncontvars - 1));
 
-   if( SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS )
-      prob->ncontvars++;
-   else
-   {
-      if( insertpos > contstart )
-      {
-         prob->vars[insertpos] = prob->vars[contstart];
-         SCIPvarSetProbindex(prob->vars[insertpos], insertpos);
-         insertpos = contstart;
-      }
-      assert(insertpos == contstart);
-
-      if( SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT )
-         prob->nimplvars++;
-      else
-      {
-         if( insertpos > implstart )
-         {
-            prob->vars[insertpos] = prob->vars[implstart];
-            SCIPvarSetProbindex(prob->vars[insertpos], insertpos);
-            insertpos = implstart;
-         }
-         assert(insertpos == implstart);
-
-         if( SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER )
-            prob->nintvars++;
-         else
-         {
-            assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY);
-            if( insertpos > intstart )
-            {
-               prob->vars[insertpos] = prob->vars[intstart];
-               SCIPvarSetProbindex(prob->vars[insertpos], insertpos);
-               insertpos = intstart;
-            }
-            assert(insertpos == intstart);
-
-            prob->nbinvars++;
-         }
-      }
-   }
-   prob->nvars++;
-
-   assert(prob->nvars == prob->nbinvars + prob->nintvars + prob->nimplvars + prob->ncontvars);
-   assert((SCIPvarGetType(var) == SCIP_VARTYPE_BINARY && insertpos == prob->nbinvars - 1)
-      || (SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER && insertpos == prob->nbinvars + prob->nintvars - 1)
-      || (SCIPvarGetType(var) == SCIP_VARTYPE_IMPLINT && insertpos == prob->nbinvars + prob->nintvars + prob->nimplvars - 1)
-      || (SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS
-         && insertpos == prob->nbinvars + prob->nintvars + prob->nimplvars + prob->ncontvars - 1));
-
+   /* fill insert position */
    prob->vars[insertpos] = var;
    SCIPvarSetProbindex(var, insertpos);
+   ++prob->nvars;
+   assert(prob->nvars == prob->nbinvars + prob->nintvars + prob->nbinimplvars + prob->nintimplvars + prob->ncontimplvars + prob->ncontvars);
 
    /* update number of column variables in problem */
    if( SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN )
-      prob->ncolvars++;
-   assert(0 <= prob->ncolvars && prob->ncolvars <= prob->nvars);
+      ++prob->ncolvars;
+   assert(prob->ncolvars >= 0);
+   assert(prob->ncolvars <= prob->nvars);
 }
 
 /** removes variable from vars array */
@@ -814,13 +931,18 @@ SCIP_RETCODE probRemoveVar(
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table data structure */
    SCIP_SET*             set,                /**< global SCIP settings */
-   SCIP_VAR*             var                 /**< variable to remove */
+   SCIP_VAR*             var,                /**< variable to remove */
+   SCIP_Bool             isupgraded          /**< is the variable removed for the purpose of upgrading its variable type? */
    )
 {
    int freepos;
    int intstart;
-   int implstart;
+   int binimplstart;
+   int intimplstart;
+   int contimplstart;
    int contstart;
+   SCIP_VARTYPE vartype;
+   SCIP_IMPLINTTYPE impltype;
 
    assert(prob != NULL);
    assert(var != NULL);
@@ -829,31 +951,54 @@ SCIP_RETCODE probRemoveVar(
    assert(prob->vars[SCIPvarGetProbindex(var)] == var);
 
    intstart = prob->nbinvars;
-   implstart = intstart + prob->nintvars;
-   contstart = implstart + prob->nimplvars;
+   binimplstart = intstart + prob->nintvars;
+   intimplstart = binimplstart + prob->nbinimplvars;
+   contimplstart = intimplstart + prob->nintimplvars;
+   contstart = contimplstart + prob->ncontimplvars;
+   vartype = SCIPvarGetType(var);
+   impltype = SCIPvarGetImplType(var);
 
-   switch( SCIPvarGetType(var) )
+   if( impltype != SCIP_IMPLINTTYPE_NONE )
    {
-   case SCIP_VARTYPE_BINARY:
-      assert(0 <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < intstart);
-      prob->nbinvars--;
-      break;
-   case SCIP_VARTYPE_INTEGER:
-      assert(intstart <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < implstart);
-      prob->nintvars--;
-      break;
-   case SCIP_VARTYPE_IMPLINT:
-      assert(implstart <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < contstart);
-      prob->nimplvars--;
-      break;
-   case SCIP_VARTYPE_CONTINUOUS:
-      assert(contstart <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < prob->nvars);
-      prob->ncontvars--;
-      break;
-   default:
-      SCIPerrorMessage("unknown variable type\n");
-      SCIPABORT();
-      return SCIP_INVALIDDATA;  /*lint !e527*/
+      switch( vartype )
+      {
+         case SCIP_VARTYPE_BINARY:
+            assert(binimplstart <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < intimplstart);
+            --prob->nbinimplvars;
+            break;
+         case SCIP_VARTYPE_INTEGER:
+            assert(intimplstart <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < contimplstart);
+            --prob->nintimplvars;
+            break;
+         case SCIP_VARTYPE_CONTINUOUS:
+            assert(contimplstart <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < contstart);
+            --prob->ncontimplvars;
+            break;
+         default:
+            SCIPerrorMessage("unknown variable type\n");
+            return SCIP_INVALIDDATA;
+      } /*lint !e788*/
+   }
+   else
+   {
+      switch( vartype )
+      {
+         case SCIP_VARTYPE_BINARY:
+            assert(0 <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < intstart);
+            --prob->nbinvars;
+            break;
+         case SCIP_VARTYPE_INTEGER:
+            assert(intstart <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < binimplstart);
+            --prob->nintvars;
+            break;
+         case SCIP_VARTYPE_CONTINUOUS:
+            assert(contstart <= SCIPvarGetProbindex(var) && SCIPvarGetProbindex(var) < prob->nvars);
+            --prob->ncontvars;
+            break;
+         default:
+            SCIPerrorMessage("unknown variable type\n");
+            return SCIP_INVALIDDATA;
+      } /*lint !e788*/
    }
 
    /* move last binary, last integer, last implicit, and last continuous variable forward to fill the free slot */
@@ -865,31 +1010,45 @@ SCIP_RETCODE probRemoveVar(
       SCIPvarSetProbindex(prob->vars[freepos], freepos);
       freepos = intstart-1;
    }
-   if( freepos < implstart-1 )
+   if( freepos < binimplstart-1 )
    {
       /* move last integer variable to free slot */
-      prob->vars[freepos] = prob->vars[implstart-1];
+      prob->vars[freepos] = prob->vars[binimplstart-1];
       SCIPvarSetProbindex(prob->vars[freepos], freepos);
-      freepos = implstart-1;
+      freepos = binimplstart-1;
+   }
+   if( freepos < intimplstart-1 )
+   {
+      /* move last binary implied integral variable to free slot */
+      prob->vars[freepos] = prob->vars[intimplstart-1];
+      SCIPvarSetProbindex(prob->vars[freepos], freepos);
+      freepos = intimplstart-1;
+   }
+   if( freepos < contimplstart-1 )
+   {
+      /* move last integer implied integral variable to free slot */
+      prob->vars[freepos] = prob->vars[contimplstart-1];
+      SCIPvarSetProbindex(prob->vars[freepos], freepos);
+      freepos = contimplstart-1;
    }
    if( freepos < contstart-1 )
    {
-      /* move last implicit integer variable to free slot */
+      /* move last continuous implicit integer variable to free slot */
       prob->vars[freepos] = prob->vars[contstart-1];
       SCIPvarSetProbindex(prob->vars[freepos], freepos);
       freepos = contstart-1;
    }
    if( freepos < prob->nvars-1 )
    {
-      /* move last implicit integer variable to free slot */
+      /* move last continuous variable to free slot */
       prob->vars[freepos] = prob->vars[prob->nvars-1];
       SCIPvarSetProbindex(prob->vars[freepos], freepos);
       freepos = prob->nvars-1;
    }
    assert(freepos == prob->nvars-1);
 
-   prob->nvars--;
-   assert(prob->nvars == prob->nbinvars + prob->nintvars + prob->nimplvars + prob->ncontvars);
+   --prob->nvars;
+   assert(prob->nvars == prob->nbinvars + prob->nintvars + prob->nbinimplvars + prob->nintimplvars + prob->ncontimplvars + prob->ncontvars);
 
    /* update number of column variables in problem */
    if( SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN )
@@ -897,7 +1056,7 @@ SCIP_RETCODE probRemoveVar(
    assert(0 <= prob->ncolvars && prob->ncolvars <= prob->nvars);
 
    /* inform the variable that it is no longer in the problem; if necessary, delete it from the implication graph */
-   SCIP_CALL( SCIPvarRemove(var, blkmem, cliquetable, set, FALSE) );
+   SCIP_CALL( SCIPvarRemove(var, blkmem, cliquetable, set, FALSE, isupgraded) );
 
    return SCIP_OKAY;
 }
@@ -940,8 +1099,8 @@ SCIP_RETCODE SCIPprobAddVar(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_VAR*             var                 /**< variable to add */
    )
 {
@@ -981,10 +1140,12 @@ SCIP_RETCODE SCIPprobAddVar(
    {
       SCIP_CALL( SCIPbranchcandUpdateVar(branchcand, set, var) );
       SCIP_CALL( SCIPlpUpdateAddVar(lp, set, var) );
+      SCIP_CALL( SCIPlpExactUpdateAddVar(lp->lpexact, set, var) );
    }
 
-   SCIPsetDebugMsg(set, "added variable <%s> to problem (%d variables: %d binary, %d integer, %d implicit, %d continuous)\n",
-      SCIPvarGetName(var), prob->nvars, prob->nbinvars, prob->nintvars, prob->nimplvars, prob->ncontvars);
+   SCIPsetDebugMsg(set, "added variable <%s> to problem (%d variables: %d binary, %d integer, %d continuous; %d implied)\n",
+      SCIPvarGetName(var), prob->nvars, prob->nbinvars + prob->nbinimplvars, prob->nintvars + prob->nintimplvars,
+      prob->ncontvars+ prob->ncontimplvars, SCIPprobGetNImplVars(prob));
 
    if( prob->transformed )
    {
@@ -1028,7 +1189,6 @@ SCIP_RETCODE SCIPprobDelVar(
    *deleted = FALSE;
 
    /* don't remove variables that are not in the problem */
-   /**@todo what about negated variables? should the negation variable be removed instead? */
    if( SCIPvarGetProbindex(var) == -1 )
       return SCIP_OKAY;
 
@@ -1038,10 +1198,9 @@ SCIP_RETCODE SCIPprobDelVar(
    if( SCIPvarIsTransformedOrigvar(var) )
       return SCIP_OKAY;
 
-   assert(SCIPvarGetNegatedVar(var) == NULL);
-
-   SCIPsetDebugMsg(set, "deleting variable <%s> from problem (%d variables: %d binary, %d integer, %d implicit, %d continuous)\n",
-      SCIPvarGetName(var), prob->nvars, prob->nbinvars, prob->nintvars, prob->nimplvars, prob->ncontvars);
+   SCIPsetDebugMsg(set, "deleting variable <%s> from problem (%d variables: %d binary, %d integer, %d continuous; %d implied)\n",
+                   SCIPvarGetName(var), prob->nvars, prob->nbinvars + prob->nbinimplvars, prob->nintvars + prob->nintimplvars,
+                   prob->ncontvars+ prob->ncontimplvars, SCIPprobGetNImplVars(prob));
 
    /* mark variable to be deleted from the problem */
    SCIPvarMarkDeleted(var);
@@ -1123,7 +1282,7 @@ SCIP_RETCODE SCIPprobPerformVarDeletions(
          SCIP_CALL( SCIPprobRemoveVarName(prob, var) );
 
          /* remove variable from vars array and mark it to be not in problem */
-         SCIP_CALL( probRemoveVar(prob, blkmem, cliquetable, set, var) );
+         SCIP_CALL( probRemoveVar(prob, blkmem, cliquetable, set, var, FALSE) );
 
          /* update the number of variables with non-zero objective coefficient */
          if( prob->transformed )
@@ -1148,10 +1307,12 @@ SCIP_RETCODE SCIPprobChgVarType(
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table data structure */
-   SCIP_VAR*             var,                /**< variable to add */
+   SCIP_VAR*             var,                /**< variable to change type of */
    SCIP_VARTYPE          vartype             /**< new type of variable */
    )
 {
+   SCIP_Bool upgraded;
+
    assert(prob != NULL);
    assert(var != NULL);
    assert(SCIPvarGetProbindex(var) >= 0);
@@ -1169,11 +1330,68 @@ SCIP_RETCODE SCIPprobChgVarType(
       SCIP_CALL( SCIPbranchcandRemoveVar(branchcand, var) );
    }
 
+   /* Do not remove cliques, varbounds and implications if we upgrade the type */
+   upgraded = vartype > SCIPvarGetType(var);
+
    /* temporarily remove variable from problem */
-   SCIP_CALL( probRemoveVar(prob, blkmem, cliquetable, set, var) );
+   SCIP_CALL( probRemoveVar(prob, blkmem, cliquetable, set, var, upgraded) );
 
    /* change the type of the variable */
    SCIP_CALL( SCIPvarChgType(var, blkmem, set, primal, lp, eventqueue, vartype) );
+
+   /* reinsert variable into problem */
+   probInsertVar(prob, var);
+
+   /* update branching candidates */
+   if( branchcand != NULL )
+   {
+      SCIP_CALL( SCIPbranchcandUpdateVar(branchcand, set, var) );
+   }
+
+   return SCIP_OKAY;
+}
+
+/** changes the implied integral type of a variable in the problem */
+SCIP_RETCODE SCIPprobChgVarImplType(
+   SCIP_PROB*            prob,               /**< problem data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_LP*              lp,                 /**< current LP data */
+   SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_CLIQUETABLE*     cliquetable,        /**< clique table data structure */
+   SCIP_VAR*             var,                /**< variable to change implied integral type of */
+   SCIP_IMPLINTTYPE      impltype            /**< new implied integral type of variable */
+   )
+{
+   SCIP_Bool upgraded;
+
+   assert(prob != NULL);
+   assert(var != NULL);
+   assert(SCIPvarGetProbindex(var) >= 0);
+   assert(SCIPvarGetStatus(var) == SCIP_VARSTATUS_ORIGINAL
+         || SCIPvarGetStatus(var) == SCIP_VARSTATUS_LOOSE
+         || SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN);
+   assert(branchcand != NULL || SCIPvarGetStatus(var) == SCIP_VARSTATUS_ORIGINAL);
+
+   if( SCIPvarGetImplType(var) == impltype )
+      return SCIP_OKAY;
+
+   /* temporarily remove variable from branching candidates */
+   if( branchcand != NULL )
+   {
+      SCIP_CALL( SCIPbranchcandRemoveVar(branchcand, var) );
+   }
+
+   /* Do not remove cliques, varbounds and implications unless type becomes non-implied */
+   upgraded = impltype != SCIP_IMPLINTTYPE_NONE;
+
+   /* temporarily remove variable from problem */
+   SCIP_CALL( probRemoveVar(prob, blkmem, cliquetable, set, var, upgraded) );
+
+   /* change the type of the variable */
+   SCIP_CALL( SCIPvarChgImplType(var, blkmem, set, primal, lp, eventqueue, impltype) );
 
    /* reinsert variable into problem */
    probInsertVar(prob, var);
@@ -1225,7 +1443,7 @@ SCIP_RETCODE SCIPprobVarChangedStatus(
       /* variable switched from unfixed to fixed (if it was fixed before, probindex would have been -1) */
 
       /* remove variable from problem */
-      SCIP_CALL( probRemoveVar(prob, blkmem, cliquetable, set, var) );
+      SCIP_CALL( probRemoveVar(prob, blkmem, cliquetable, set, var, FALSE) );
 
       /* insert variable in fixedvars array */
       SCIP_CALL( probEnsureFixedvarsMem(prob, set, prob->nfixedvars+1) );
@@ -1313,8 +1531,11 @@ SCIP_RETCODE SCIPprobAddCons(
    /* add the constraint to the problem's constraint array */
    SCIP_CALL( probEnsureConssMem(prob, set, prob->nconss+1) );
    prob->conss[prob->nconss] = cons;
+   if( prob->origcheckconss != NULL )
+      prob->origcheckconss[prob->nconss] = cons;
    prob->nconss++;
    prob->maxnconss = MAX(prob->maxnconss, prob->nconss);
+   prob->consschecksorted = FALSE;
    stat->nactiveconssadded++;
 
    /* undelete constraint, if it was globally deleted in the past */
@@ -1397,6 +1618,11 @@ SCIP_RETCODE SCIPprobDelCons(
    assert(prob->conss[arraypos]->addconssetchg == NULL);
    prob->conss[arraypos]->addarraypos = arraypos;
    prob->nconss--;
+   prob->consschecksorted = FALSE;
+
+   /* if we delete constraints then delete array origcheckconss to be sure */
+   if( prob->origcheckconss != NULL )
+      BMSfreeMemoryArray(&prob->origcheckconss);
 
    /* mark the constraint to be no longer in the problem */
    cons->addarraypos = -1;
@@ -1443,10 +1669,30 @@ void SCIPprobAddObjoffset(
    )
 {
    assert(prob != NULL);
-   assert(prob->transformed);
+   assert(prob->objoffsetexact == NULL);
 
-   SCIPdebugMessage("adding %g to objective offset %g: new offset = %g\n", addval, prob->objoffset, prob->objoffset + addval);
+   SCIPdebugMessage("adding %g to real objective offset %g\n", addval, prob->objoffset);
+
    prob->objoffset += addval;
+
+   SCIPdebugMessage("new objective offset %g\n", prob->objoffset);
+}
+
+/** adds value to objective offset */
+void SCIPprobAddObjoffsetExact(
+   SCIP_PROB*            prob,               /**< problem data */
+   SCIP_RATIONAL*        addval              /**< value to add to objective offset */
+   )
+{
+   assert(prob != NULL);
+   assert(prob->objoffsetexact != NULL);
+
+   SCIPrationalDebugMessage("adding %q to exact objective offset %q\n", addval, prob->objoffsetexact);
+
+   SCIPrationalAdd(prob->objoffsetexact, prob->objoffsetexact, addval);
+   prob->objoffset = SCIPrationalGetReal(prob->objoffsetexact);
+
+   SCIPrationalDebugMessage("new objective offset %q\n", prob->objoffsetexact);
 }
 
 /** sets the dual bound on objective function */
@@ -1481,7 +1727,75 @@ void SCIPprobSetObjIntegral(
    prob->objisintegral = TRUE;
 }
 
-/** sets integral objective value flag, if all variables with non-zero objective values are integral and have 
+/** sets integral objective value flag, if all variables with non-zero objective values are integral and have
+ *  integral objective value and also updates the cutoff bound if primal solution is already known
+ */
+static
+SCIP_RETCODE probCheckObjIntegralExact(
+   SCIP_PROB*            transprob,          /**< tranformed problem data */
+   SCIP_PROB*            origprob,           /**< original problem data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LP*              lp,                 /**< current LP data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter         /**< global event filter */
+   )
+{
+   SCIP_RATIONAL* obj;
+   int v;
+
+   assert(transprob != NULL);
+   assert(origprob != NULL);
+   assert(set->exact_enable);
+
+   /* if we know already, that the objective value is integral, nothing has to be done */
+   if( transprob->objisintegral )
+      return SCIP_OKAY;
+
+   /* if there exist unknown variables, we cannot conclude that the objective value is always integral */
+   if( set->nactivepricers != 0 || set->nactivebenders != 0 )
+      return SCIP_OKAY;
+
+   /* if the objective value offset is fractional, the value itself is possibly fractional */
+   if( !EPSISINT(transprob->objoffset, 0.0) ) /*lint !e835*/
+      return SCIP_OKAY;
+
+   /* scan through the variables */
+   for( v = 0; v < transprob->nvars; ++v )
+   {
+      /* get objective value of variable */
+      obj = SCIPvarGetObjExact(transprob->vars[v]);
+
+      /* check, if objective value is non-zero */
+      if( !SCIPrationalIsZero(obj) )
+      {
+         /* if variable's objective value is fractional, the problem's objective value may also be fractional */
+         if( !SCIPrationalIsIntegral(obj) )
+            break;
+
+         /* if variable with non-zero objective value is continuous, the problem's objective value may be fractional */
+         if( !SCIPvarIsIntegral(transprob->vars[v]) )
+            break;
+      }
+   }
+
+   /* objective value is integral, if the variable loop scanned all variables */
+   if( v == transprob->nvars )
+   {
+      transprob->objisintegral = TRUE;
+
+      /* update upper bound and cutoff bound in primal data structure due to new internality information */
+      SCIP_CALL( SCIPprimalUpdateObjoffset(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, origprob, tree, reopt, lp) );
+   }
+
+   return SCIP_OKAY;
+}
+
+/** sets integral objective value flag, if all variables with non-zero objective values are integral and have
  *  integral objective value and also updates the cutoff bound if primal solution is already known
  */
 SCIP_RETCODE SCIPprobCheckObjIntegral(
@@ -1494,8 +1808,8 @@ SCIP_RETCODE SCIPprobCheckObjIntegral(
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
-   SCIP_EVENTQUEUE*      eventqueue          /**< event queue */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter         /**< global event filter */
    )
 {
    SCIP_Real obj;
@@ -1503,6 +1817,10 @@ SCIP_RETCODE SCIPprobCheckObjIntegral(
 
    assert(transprob != NULL);
    assert(origprob != NULL);
+
+   if( set->exact_enable )
+      return probCheckObjIntegralExact(transprob, origprob, blkmem, set, stat, primal, tree, reopt, lp, eventqueue,
+            eventfilter);
 
    /* if we know already, that the objective value is integral, nothing has to be done */
    if( transprob->objisintegral )
@@ -1530,7 +1848,7 @@ SCIP_RETCODE SCIPprobCheckObjIntegral(
             break;
 
          /* if variable with non-zero objective value is continuous, the problem's objective value may be fractional */
-         if( SCIPvarGetType(transprob->vars[v]) == SCIP_VARTYPE_CONTINUOUS )
+         if( !SCIPvarIsIntegral(transprob->vars[v]) )
             break;
       }
    }
@@ -1541,11 +1859,13 @@ SCIP_RETCODE SCIPprobCheckObjIntegral(
       transprob->objisintegral = TRUE;
 
       /* update upper bound and cutoff bound in primal data structure due to new internality information */
-      SCIP_CALL( SCIPprimalUpdateObjoffset(primal, blkmem, set, stat, eventfilter, eventqueue, transprob, origprob, tree, reopt, lp) );
+      SCIP_CALL( SCIPprimalUpdateObjoffset(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, origprob, tree, reopt, lp) );
    }
 
    return SCIP_OKAY;
 }
+
+
 
 /** update the number of variables with non-zero objective coefficient */
 void SCIPprobUpdateNObjVars(
@@ -1602,7 +1922,8 @@ void SCIPprobInvalidateDualbound(
 }
 
 /** if possible, scales objective function such that it is integral with gcd = 1 */
-SCIP_RETCODE SCIPprobScaleObj(
+static
+SCIP_RETCODE probScaleObjExact(
    SCIP_PROB*            transprob,          /**< tranformed problem data */
    SCIP_PROB*            origprob,           /**< original problem data */
    BMS_BLKMEM*           blkmem,             /**< block memory */
@@ -1612,8 +1933,8 @@ SCIP_RETCODE SCIPprobScaleObj(
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
-   SCIP_EVENTQUEUE*      eventqueue          /**< event queue */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter         /**< global event filter */
    )
 {
    int v;
@@ -1625,6 +1946,110 @@ SCIP_RETCODE SCIPprobScaleObj(
    /* do not change objective if there are pricers involved */
    if( set->nactivepricers != 0 || set->nactivebenders != 0 || !set->misc_scaleobj )
       return SCIP_OKAY;
+
+   nints = transprob->nvars - transprob->ncontvars;
+
+   /* scan through the continuous variables */
+   for( v = nints; v < transprob->nvars; ++v )
+   {
+      SCIP_RATIONAL* obj;
+
+      /* get objective value of variable; it it is non-zero, no scaling can be applied */
+      obj = SCIPvarGetObjExact(transprob->vars[v]);
+      if( !SCIPrationalIsZero(obj) )
+         break;
+   }
+
+   /* only continue if all continuous variables have obj = 0 */
+   if( v == transprob->nvars )
+   {
+      SCIP_RATIONAL** objvals;
+      SCIP_RATIONAL* intscalar;
+      SCIP_Bool success;
+
+      /* get temporary memory */
+      SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &intscalar) );
+      SCIP_CALL( SCIPrationalCreateBufferArray(set->buffer, &objvals, nints) );
+
+      /* get objective values of integer variables */
+      for( v = 0; v < nints; ++v )
+         SCIPrationalSetRational(objvals[v], SCIPvarGetObjExact(transprob->vars[v]));
+
+      /* calculate integral scalar */
+      SCIP_CALL( SCIPcalcIntegralScalarExact(set->buffer, objvals, nints, OBJSCALE_MAXFINALSCALE,
+         intscalar, &success) );
+
+      SCIPrationalDebugMessage("integral objective scalar: success=%u, intscalar=%q\n", success, intscalar);
+
+      /* apply scaling */
+      if( success && !SCIPrationalIsEQReal(intscalar, 1.0) )
+      {
+         /* calculate scaled objective values */
+         for( v = 0; v < nints; ++v )
+         {
+            SCIPrationalMult(objvals[v], objvals[v], intscalar);
+            assert(SCIPrationalIsIntegral(objvals[v]));
+         }
+
+         /* change the variables' objective values and adjust objscale and objoffset */
+         if( v == nints )
+         {
+            for( v = 0; v < nints; ++v )
+            {
+               SCIPrationalDebugMessage(" -> var <%s>: newobj = %q\n", SCIPvarGetName(transprob->vars[v]), objvals[v]);
+               SCIP_CALL( SCIPvarChgObjExact(transprob->vars[v], blkmem, set, transprob, primal, lp->lpexact, eventqueue, objvals[v]) );
+            }
+            SCIPrationalMult(transprob->objoffsetexact, transprob->objoffsetexact, intscalar);
+            SCIPrationalDiv(transprob->objscaleexact, transprob->objscaleexact, intscalar);
+            transprob->objoffset = SCIPrationalGetReal(transprob->objoffsetexact);
+            transprob->objscale = SCIPrationalGetReal(transprob->objscaleexact);
+            transprob->objisintegral = TRUE;
+            SCIPrationalDebugMessage("integral objective scalar: objscale=%q\n", transprob->objscaleexact);
+
+            /* update upperbound and cutoffbound in primal data structure */
+            SCIP_CALL( SCIPprimalUpdateObjoffsetExact(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, origprob, tree, reopt, lp) );
+         }
+      }
+
+      /* free temporary memory */
+      SCIPrationalFreeBuffer(set->buffer, &intscalar);
+      SCIPrationalFreeBufferArray(set->buffer, &objvals, nints);
+   }
+
+   return SCIP_OKAY;
+}
+
+/** if possible, scales objective function such that it is integral with gcd = 1 */
+SCIP_RETCODE SCIPprobScaleObj(
+   SCIP_PROB*            transprob,          /**< tranformed problem data */
+   SCIP_PROB*            origprob,           /**< original problem data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LP*              lp,                 /**< current LP data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter         /**< global event filter */
+   )
+{
+   int v;
+   int nints;
+
+   assert(transprob != NULL);
+   assert(set != NULL);
+
+   /* do not change objective if there are pricers involved */
+   if( set->nactivepricers != 0 || set->nactivebenders != 0 || !set->misc_scaleobj )
+      return SCIP_OKAY;
+
+   if( set->exact_enable )
+   {
+      SCIP_CALL( probScaleObjExact(transprob, origprob, blkmem, set, stat, primal, tree, reopt, lp, eventqueue,
+            eventfilter) );
+      return SCIP_OKAY;
+   }
 
    nints = transprob->nvars - transprob->ncontvars;
 
@@ -1720,7 +2145,7 @@ SCIP_RETCODE SCIPprobScaleObj(
                   SCIPsetDebugMsg(set, "integral objective scalar: objscale=%g\n", transprob->objscale);
 
                   /* update upperbound and cutoffbound in primal data structure */
-                  SCIP_CALL( SCIPprimalUpdateObjoffset(primal, blkmem, set, stat, eventfilter, eventqueue, transprob, origprob, tree, reopt, lp) );
+                  SCIP_CALL( SCIPprimalUpdateObjoffset(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, origprob, tree, reopt, lp) );
                }
             }
          }
@@ -1756,7 +2181,7 @@ void SCIPprobStoreRootSol(
       SCIPlpStoreRootObjval(lp, set, prob);
 
       /* compute root LP best-estimate */
-      SCIPstatComputeRootLPBestEstimate(stat, set, SCIPlpGetColumnObjval(lp), prob->vars, prob->nbinvars + prob->nintvars + prob->nimplvars);
+      SCIPstatComputeRootLPBestEstimate(stat, set, SCIPlpGetColumnObjval(lp), prob->vars, prob->nvars - prob->ncontvars);
    }
 }
 
@@ -1837,7 +2262,7 @@ void SCIPprobUpdateBestRootSol(
 
             /* get reduced cost if the variable gets fixed to one */
             ubrootredcost = SCIPvarGetImplRedcost(var, set, TRUE, stat, prob, lp);
-            assert( !SCIPsetIsDualfeasNegative(set, ubrootredcost)
+            assert( set->exact_enable || !SCIPsetIsDualfeasNegative(set, ubrootredcost)
                || SCIPsetIsFeasEQ(set, SCIPvarGetLbLocal(var), SCIPvarGetUbLocal(var)));
 
             if( -lbrootredcost > ubrootredcost )
@@ -1991,30 +2416,6 @@ SCIP_RETCODE SCIPprobSetName(
    return SCIP_OKAY;
 }
 
-/** returns the number of implicit binary variables, meaning variable of vartype != SCIP_VARTYPE_BINARY and !=
- *  SCIP_VARTYPE_CONTINUOUS but with global bounds [0,1]
- *
- *  @note this number needs to be computed, because it cannot be updated like the other counters for binary and integer
- *        variables, each time the variable type changes(, we would need to update this counter each time a global bound
- *        changes), even at the end of presolving this cannot be computed, because some variable can change to an
- *        implicit binary status
- */
-int SCIPprobGetNImplBinVars(
-   SCIP_PROB*            prob                /**< problem data */
-   )
-{
-   int v;
-   int nimplbinvars = 0;
-
-   for( v = prob->nbinvars + prob->nintvars + prob->nimplvars - 1; v >= prob->nbinvars; --v )
-   {
-      if( SCIPvarIsBinary(prob->vars[v]) )
-         ++nimplbinvars;
-   }
-
-   return nimplbinvars;
-}
-
 /** returns the number of variables with non-zero objective coefficient */
 int SCIPprobGetNObjVars(
    SCIP_PROB*            prob,               /**< problem data */
@@ -2125,6 +2526,10 @@ SCIP_Real SCIPprobExternObjval(
    assert(transprob != NULL);
    assert(transprob->transformed);
    assert(transprob->objscale > 0.0);
+   assert(origprob->objoffsetexact == NULL || origprob->objoffset == SCIPrationalGetReal(origprob->objoffsetexact)); /*lint !e777*/
+   assert(origprob->objscaleexact == NULL || origprob->objscale == SCIPrationalGetReal(origprob->objscaleexact)); /*lint !e777*/
+   assert(transprob->objoffsetexact == NULL || transprob->objoffset == SCIPrationalGetReal(transprob->objoffsetexact)); /*lint !e777*/
+   assert(transprob->objscaleexact == NULL || transprob->objscale == SCIPrationalGetReal(transprob->objscaleexact)); /*lint !e777*/
 
    if( SCIPsetIsInfinity(set, objval) )
       return (SCIP_Real)transprob->objsense * SCIPsetInfinity(set);
@@ -2132,6 +2537,33 @@ SCIP_Real SCIPprobExternObjval(
       return -(SCIP_Real)transprob->objsense * SCIPsetInfinity(set);
    else
       return (SCIP_Real)transprob->objsense * transprob->objscale * (objval + transprob->objoffset) + origprob->objoffset;
+}
+
+/** returns the external value of the given internal objective value */
+void SCIPprobExternObjvalExact(
+   SCIP_PROB*            transprob,          /**< tranformed problem data */
+   SCIP_PROB*            origprob,           /**< original problem data */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_RATIONAL*        objval,             /**< internal objective value */
+   SCIP_RATIONAL*        objvalext           /**< store external objective value */
+   )
+{
+   assert(set != NULL);
+   assert(origprob != NULL);
+   assert(transprob != NULL);
+   assert(transprob->transformed);
+   assert(SCIPrationalIsPositive(transprob->objscaleexact));
+   assert(set->exact_enable);
+
+   if( SCIPrationalIsAbsInfinity(objval) )
+      SCIPrationalMultReal(objvalext, objval, (SCIP_Real)transprob->objsense);
+   else
+   {
+      SCIPrationalAdd(objvalext, objval, transprob->objoffsetexact);
+      SCIPrationalMult(objvalext, objvalext, transprob->objscaleexact);
+      SCIPrationalMultReal(objvalext, objvalext, (SCIP_Real)transprob->objsense);
+      SCIPrationalAdd(objvalext, objvalext, origprob->objoffsetexact);
+   }
 }
 
 /** returns the internal value of the given external objective value */
@@ -2147,13 +2579,44 @@ SCIP_Real SCIPprobInternObjval(
    assert(transprob != NULL);
    assert(transprob->transformed);
    assert(transprob->objscale > 0.0);
+   assert(origprob->objoffsetexact == NULL || origprob->objoffset == SCIPrationalGetReal(origprob->objoffsetexact)); /*lint !e777*/
+   assert(origprob->objscaleexact == NULL || origprob->objscale == SCIPrationalGetReal(origprob->objscaleexact)); /*lint !e777*/
+   assert(transprob->objoffsetexact == NULL || transprob->objoffset == SCIPrationalGetReal(transprob->objoffsetexact)); /*lint !e777*/
+   assert(transprob->objscaleexact == NULL || transprob->objscale == SCIPrationalGetReal(transprob->objscaleexact)); /*lint !e777*/
 
    if( SCIPsetIsInfinity(set, objval) )
       return (SCIP_Real)transprob->objsense * SCIPsetInfinity(set);
    else if( SCIPsetIsInfinity(set, -objval) )
       return -(SCIP_Real)transprob->objsense * SCIPsetInfinity(set);
    else
-      return (SCIP_Real)transprob->objsense * (objval - origprob->objoffset)/transprob->objscale - transprob->objoffset;
+      return (SCIP_Real)transprob->objsense * (objval - origprob->objoffset) / transprob->objscale - transprob->objoffset;
+}
+
+/** returns the internal value of the given external objective value */
+void SCIPprobInternObjvalExact(
+   SCIP_PROB*            transprob,          /**< tranformed problem data */
+   SCIP_PROB*            origprob,           /**< original problem data */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_RATIONAL*        objval,             /**< internal objective value */
+   SCIP_RATIONAL*        objvalint           /**< store internal objective value */
+   )
+{
+   assert(set != NULL);
+   assert(origprob != NULL);
+   assert(transprob != NULL);
+   assert(transprob->transformed);
+   assert(SCIPrationalIsPositive(transprob->objscaleexact));
+   assert(set->exact_enable);
+
+   if( SCIPrationalIsAbsInfinity(objval) )
+      SCIPrationalMultReal(objvalint, objval, (SCIP_Real)transprob->objsense);
+   else
+   {
+      SCIPrationalDiff(objvalint, objval, origprob->objoffsetexact);
+      SCIPrationalDiv(objvalint, objvalint, transprob->objscaleexact);
+      SCIPrationalMultReal(objvalint, objvalint, (SCIP_Real)transprob->objsense);
+      SCIPrationalDiff(objvalint, objvalint, transprob->objoffsetexact);
+   }
 }
 
 /** returns variable of the problem with given name */
@@ -2227,8 +2690,10 @@ void SCIPprobPrintStatistics(
    assert(prob != NULL);
 
    SCIPmessageFPrintInfo(messagehdlr, file, "  Problem name     : %s\n", prob->name);
-   SCIPmessageFPrintInfo(messagehdlr, file, "  Variables        : %d (%d binary, %d integer, %d implicit integer, %d continuous)\n",
-      prob->nvars, prob->nbinvars, prob->nintvars, prob->nimplvars, prob->ncontvars);
+   SCIPmessageFPrintInfo(messagehdlr, file, "  Variables        : %d (%d binary, %d integer, %d continuous)\n",
+         prob->nvars, prob->nbinvars + prob->nbinimplvars, prob->nintvars + prob->nintimplvars, prob->ncontvars + prob->ncontimplvars);
+   SCIPmessageFPrintInfo(messagehdlr, file, "  Implied int vars : %d (%d binary, %d integer, %d continuous)\n",
+         SCIPprobGetNImplVars(prob), prob->nbinimplvars, prob->nintimplvars, prob->ncontimplvars);
    SCIPmessageFPrintInfo(messagehdlr, file, "  Constraints      : %d initial, %d maximal\n", prob->startnconss, prob->maxnconss);
    SCIPmessageFPrintInfo(messagehdlr, file, "  Objective        : %s, %d non-zeros (abs.min = %g, abs.max = %g)\n",
          !prob->transformed ? (prob->objsense == SCIP_OBJSENSE_MINIMIZE ? "minimize" : "maximize") : "minimize",
@@ -2236,11 +2701,47 @@ void SCIPprobPrintStatistics(
 }
 
 
-#ifndef NDEBUG
+/** collects problem statistics in a SCIP_DATATREE object */
+SCIP_RETCODE SCIPprobCollectStatistics(
+   SCIP_PROB*            prob,               /**< problem data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_DATATREE*        datatree            /**< data tree */
+   )
+{
+   assert(prob != NULL);
+   assert(datatree != NULL);
 
-/* In debug mode, the following methods are implemented as function calls to ensure
- * type validity.
- * In optimized mode, the methods are implemented as defines to improve performance.
+   /* collect problem name */
+   SCIP_CALL( SCIPdatatreeInsertString(datatree, set, blkmem, "problem_name", prob->name) );
+
+   /* collect variables information */
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_variables", (SCIP_Longint)prob->nvars) );
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_binary_variables", (SCIP_Longint)prob->nbinvars) );
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_integer_variables", (SCIP_Longint)prob->nintvars) );
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_implied_binary_variables", (SCIP_Longint)prob->nbinimplvars) );
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_implied_integer_variables", (SCIP_Longint)prob->nintimplvars) );
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_implied_continuous_variables", (SCIP_Longint)prob->ncontimplvars) );
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_continuous_variables", (SCIP_Longint)prob->ncontvars) );
+
+   /* collect constraints information */
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_initial_constraints", (SCIP_Longint)prob->startnconss) );
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "num_maximal_constraints", (SCIP_Longint)prob->maxnconss) );
+
+   /* collect objective information */
+   SCIP_CALL( SCIPdatatreeInsertString(datatree, set, blkmem, "objective_sense",
+      !prob->transformed ? (prob->objsense == SCIP_OBJSENSE_MINIMIZE ? "minimize" : "maximize") : "minimize") );
+   SCIP_CALL( SCIPdatatreeInsertLong(datatree, set, blkmem, "objective_non_zeros", (SCIP_Longint)SCIPprobGetNObjVars(prob, set)) );
+   SCIP_CALL( SCIPdatatreeInsertReal(datatree, set, blkmem,  "objective_abs_min", SCIPprobGetAbsMinObjCoef(prob, set)) );
+   SCIP_CALL( SCIPdatatreeInsertReal(datatree, set, blkmem,  "objective_abs_max", SCIPprobGetAbsMaxObjCoef(prob, set)) );
+
+   return SCIP_OKAY;
+}
+
+
+#ifdef NDEBUG
+
+/* In optimized mode, the methods are implemented as defines to improve performance.
  * However, we want to have them in the library anyways, so we have to undef the defines.
  */
 
@@ -2257,11 +2758,23 @@ void SCIPprobPrintStatistics(
 #undef SCIPprobGetNIntVars
 #undef SCIPprobGetNImplVars
 #undef SCIPprobGetNContVars
-#undef SCIPprobGetNConss
 #undef SCIPprobGetVars
+#undef SCIPprobGetNFixedVars
+#undef SCIPprobGetFixedVars
+#undef SCIPprobGetStartNVars
+#undef SCIPprobGetNConss
+#undef SCIPprobGetConss
+#undef SCIPprobGetMaxNConss
+#undef SCIPprobGetStartNConss
+#undef SCIPprobGetObjsense
 #undef SCIPprobGetObjoffset
-#undef SCIPisConsCompressedEnabled
+#undef SCIPprobGetObjscale
+#undef SCIPprobGetObjoffsetExact
+#undef SCIPprobGetObjscaleExact
+#undef SCIPprobIsConsCompressionEnabled
 #undef SCIPprobEnableConsCompression
+
+#endif
 
 /** is the problem permuted */
 SCIP_Bool SCIPprobIsPermuted(
@@ -2375,13 +2888,13 @@ int SCIPprobGetNIntVars(
    return prob->nintvars;
 }
 
-/** gets number of implicit integer problem variables */
+/** gets number of implied integral problem variables of any type */
 int SCIPprobGetNImplVars(
    SCIP_PROB*            prob                /**< problem data */
    )
 {
    assert(prob != NULL);
-   return prob->nimplvars;
+   return prob->nbinimplvars + prob->nintimplvars + prob->ncontimplvars;
 }
 
 /** gets number of continuous problem variables */
@@ -2402,6 +2915,33 @@ SCIP_VAR** SCIPprobGetVars(
    return prob->vars;
 }
 
+/** gets number of fixed variables */
+int SCIPprobGetNFixedVars(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   return prob->nfixedvars;
+}
+
+/** gets fixed variables */
+SCIP_VAR** SCIPprobGetFixedVars(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   return prob->fixedvars;
+}
+
+/** gets number of variables existing when problem solving started */
+int SCIPprobGetStartNVars(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   return prob->startnvars;
+}
+
 /** gets number of problem constraints */
 int SCIPprobGetNConss(
    SCIP_PROB*            prob                /**< problem data */
@@ -2411,12 +2951,49 @@ int SCIPprobGetNConss(
    return prob->nconss;
 }
 
+/** gets problem constraints */
+SCIP_CONS** SCIPprobGetConss(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   return prob->conss;
+}
+
+/** gets maximum number of constraints existing at the same time */
+int SCIPprobGetMaxNConss(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   return prob->maxnconss;
+}
+
+/** gets number of constraints existing when problem solving started */
+int SCIPprobGetStartNConss(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   return prob->startnconss;
+}
+
+/** gets the objective sense*/
+SCIP_OBJSENSE SCIPprobGetObjsense(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   return prob->objsense;
+}
+
 /** gets the objective offset */
 SCIP_Real SCIPprobGetObjoffset(
    SCIP_PROB*            prob                /**< problem data */
    )
 {
    assert(prob != NULL);
+
    return prob->objoffset;
 }
 
@@ -2426,7 +3003,30 @@ SCIP_Real SCIPprobGetObjscale(
    )
 {
    assert(prob != NULL);
+
    return prob->objscale;
+}
+
+/** gets the exact objective offset */
+SCIP_RATIONAL* SCIPprobGetObjoffsetExact(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   assert(prob->objoffsetexact != NULL);
+
+   return prob->objoffsetexact;
+}
+
+/** gets the exact objective scalar */
+SCIP_RATIONAL* SCIPprobGetObjscaleExact(
+   SCIP_PROB*            prob                /**< problem data */
+   )
+{
+   assert(prob != NULL);
+   assert(prob->objscaleexact != NULL);
+
+   return prob->objscaleexact;
 }
 
 /** is constraint compression enabled for this problem? */
@@ -2448,5 +3048,3 @@ void SCIPprobEnableConsCompression(
 
    prob->conscompression = TRUE;
 }
-
-#endif

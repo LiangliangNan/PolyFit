@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -23,7 +23,7 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /**@file   event_estim.h
- * @ingroup EVENTS
+ * @ingroup DEFPLUGINS_EVENT
  * @brief  event handler for tree size estimation and restarts
  *
  * This event handler plugin provides different methods for approximating the current fraction of the search
@@ -52,6 +52,7 @@
 
 
 #include "scip/type_scip.h"
+#include "scip/type_retcode.h"
 #include "scip/def.h"
 
 #ifdef __cplusplus

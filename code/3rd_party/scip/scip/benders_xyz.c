@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -23,14 +23,12 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /**@file   benders_xyz.c
- * @ingroup OTHER_CFILES
+ * @ingroup DEFPLUGINS_EVENT
  * @brief  xyz Benders' decomposition algorithm
  * @author Stephen J. Maher
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-
-#include <assert.h>
 
 #include "scip/benders_xyz.h"
 #include "scip/pub_benders.h"
@@ -51,7 +49,9 @@
  * Data structures
  */
 
-/* TODO: fill in the necessary Benders' decomposition data */
+/* TODO: fill in the necessary Benders' decomposition data
+ * when this plugin is written in C++, rename SCIP_BendersData to something unique (C++ One-Definition-Rule)
+ */
 
 /** Benders' decomposition data */
 struct SCIP_BendersData

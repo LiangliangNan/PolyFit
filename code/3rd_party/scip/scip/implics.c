@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -220,7 +220,7 @@ SCIP_RETCODE SCIPvboundsAdd(
    assert(vbounds != NULL);
    assert(var != NULL);
    assert(SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN || SCIPvarGetStatus(var) == SCIP_VARSTATUS_LOOSE);
-   assert(SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS);
+   assert(SCIPvarIsIntegral(var));
    assert(added != NULL);
    assert(!SCIPsetIsZero(set, coef));
 
@@ -562,7 +562,7 @@ void implicsSearchVar(
          /* y was found as y_lower (on position middle) */
          *poslower = pos;
          if( pos + 1 < implics->nimpls[varfixing] && implics->vars[varfixing][pos+1] == implvar )
-         {  
+         {
             assert(implics->types[varfixing][pos+1] == SCIP_BOUNDTYPE_UPPER);
             *posupper = pos + 1;
          }
@@ -575,7 +575,7 @@ void implicsSearchVar(
          /* y was found as y_upper (on position pos) */
          *posupper = pos;
          if( pos - 1 >= 0 && implics->vars[varfixing][pos-1] == implvar )
-         {  
+         {
             assert(implics->types[varfixing][pos-1] == SCIP_BOUNDTYPE_LOWER);
             *poslower = pos - 1;
             *posadd = pos - 1;
@@ -590,7 +590,7 @@ void implicsSearchVar(
 }
 
 /** returns whether variable y is already contained in implications for x == 0 or x == 1 with the given impltype
- *  y can be contained in structure with y >= b (y_lower) and y <= b (y_upper) 
+ *  y can be contained in structure with y >= b (y_lower) and y <= b (y_upper)
  */
 static
 SCIP_Bool implicsSearchImplic(
@@ -656,7 +656,7 @@ SCIP_RETCODE SCIPimplicsAdd(
    assert(*implics == NULL || 0 <= (*implics)->nimpls[varfixing]);
    assert(stat != NULL);
    assert(SCIPvarIsActive(implvar));
-   assert(SCIPvarGetStatus(implvar) == SCIP_VARSTATUS_COLUMN || SCIPvarGetStatus(implvar) == SCIP_VARSTATUS_LOOSE); 
+   assert(SCIPvarGetStatus(implvar) == SCIP_VARSTATUS_COLUMN || SCIPvarGetStatus(implvar) == SCIP_VARSTATUS_LOOSE);
    assert((impltype == SCIP_BOUNDTYPE_LOWER && SCIPsetIsFeasGT(set, implbound, SCIPvarGetLbGlobal(implvar)))
       || (impltype == SCIP_BOUNDTYPE_UPPER && SCIPsetIsFeasLT(set, implbound, SCIPvarGetUbGlobal(implvar))));
    assert(conflict != NULL);
@@ -729,21 +729,21 @@ SCIP_RETCODE SCIPimplicsAdd(
                *implics != NULL ? (*implics)->nimpls[varfixing]+1 : 1) );
          assert(*implics != NULL);
 
-	 if( (*implics)->nimpls[varfixing] - posadd > 0 )
-	 {
-	    int amount = ((*implics)->nimpls[varfixing] - posadd);
+         if( (*implics)->nimpls[varfixing] - posadd > 0 )
+         {
+            int amount = ((*implics)->nimpls[varfixing] - posadd);
 
 #ifndef NDEBUG
-	    for( k = (*implics)->nimpls[varfixing]; k > posadd; k-- )
-	    {
-	       assert(compVars((void*)(*implics)->vars[varfixing][k-1], (void*)implvar) >= 0);
-	    }
+            for( k = (*implics)->nimpls[varfixing]; k > posadd; k-- )
+            {
+               assert(compVars((void*)(*implics)->vars[varfixing][k-1], (void*)implvar) >= 0);
+            }
 #endif
-	    BMSmoveMemoryArray(&((*implics)->types[varfixing][posadd+1]), &((*implics)->types[varfixing][posadd]), amount); /*lint !e866*/
-	    BMSmoveMemoryArray(&((*implics)->ids[varfixing][posadd+1]), &((*implics)->ids[varfixing][posadd]), amount); /*lint !e866*/
-	    BMSmoveMemoryArray(&((*implics)->vars[varfixing][posadd+1]), &((*implics)->vars[varfixing][posadd]), amount); /*lint !e866*/
-	    BMSmoveMemoryArray(&((*implics)->bounds[varfixing][posadd+1]), &((*implics)->bounds[varfixing][posadd]), amount); /*lint !e866*/
-	 }
+            BMSmoveMemoryArray(&((*implics)->types[varfixing][posadd+1]), &((*implics)->types[varfixing][posadd]), amount); /*lint !e866*/
+            BMSmoveMemoryArray(&((*implics)->ids[varfixing][posadd+1]), &((*implics)->ids[varfixing][posadd]), amount); /*lint !e866*/
+            BMSmoveMemoryArray(&((*implics)->vars[varfixing][posadd+1]), &((*implics)->vars[varfixing][posadd]), amount); /*lint !e866*/
+            BMSmoveMemoryArray(&((*implics)->bounds[varfixing][posadd+1]), &((*implics)->bounds[varfixing][posadd]), amount); /*lint !e866*/
+         }
 
          (*implics)->vars[varfixing][posadd] = implvar;
          (*implics)->types[varfixing][posadd] = impltype;
@@ -798,21 +798,21 @@ SCIP_RETCODE SCIPimplicsAdd(
                *implics != NULL ? (*implics)->nimpls[varfixing]+1 : 1) );
          assert(*implics != NULL);
 
-	 if( (*implics)->nimpls[varfixing] - posadd > 0 )
-	 {
-	    int amount = ((*implics)->nimpls[varfixing] - posadd);
+         if( (*implics)->nimpls[varfixing] - posadd > 0 )
+         {
+            int amount = ((*implics)->nimpls[varfixing] - posadd);
 
 #ifndef NDEBUG
-	    for( k = (*implics)->nimpls[varfixing]; k > posadd; k-- )
-	    {
-	       assert(compVars((void*)(*implics)->vars[varfixing][k-1], (void*)implvar) >= 0);
-	    }
+            for( k = (*implics)->nimpls[varfixing]; k > posadd; k-- )
+            {
+               assert(compVars((void*)(*implics)->vars[varfixing][k-1], (void*)implvar) >= 0);
+            }
 #endif
-	    BMSmoveMemoryArray(&((*implics)->types[varfixing][posadd+1]), &((*implics)->types[varfixing][posadd]), amount); /*lint !e866*/
-	    BMSmoveMemoryArray(&((*implics)->ids[varfixing][posadd+1]), &((*implics)->ids[varfixing][posadd]), amount); /*lint !e866*/
-	    BMSmoveMemoryArray(&((*implics)->vars[varfixing][posadd+1]), &((*implics)->vars[varfixing][posadd]), amount); /*lint !e866*/
-	    BMSmoveMemoryArray(&((*implics)->bounds[varfixing][posadd+1]), &((*implics)->bounds[varfixing][posadd]), amount); /*lint !e866*/
-	 }
+            BMSmoveMemoryArray(&((*implics)->types[varfixing][posadd+1]), &((*implics)->types[varfixing][posadd]), amount); /*lint !e866*/
+            BMSmoveMemoryArray(&((*implics)->ids[varfixing][posadd+1]), &((*implics)->ids[varfixing][posadd]), amount); /*lint !e866*/
+            BMSmoveMemoryArray(&((*implics)->vars[varfixing][posadd+1]), &((*implics)->vars[varfixing][posadd]), amount); /*lint !e866*/
+            BMSmoveMemoryArray(&((*implics)->bounds[varfixing][posadd+1]), &((*implics)->bounds[varfixing][posadd]), amount); /*lint !e866*/
+         }
 
          (*implics)->vars[varfixing][posadd] = implvar;
          (*implics)->types[varfixing][posadd] = impltype;
@@ -843,7 +843,7 @@ SCIP_RETCODE SCIPimplicsDel(
    )
 {  /*lint --e{715}*/
    int poslower;
-   int posupper; 
+   int posupper;
    int posadd;
    SCIP_Bool found;
 
@@ -864,7 +864,7 @@ SCIP_RETCODE SCIPimplicsDel(
       return SCIP_OKAY;
    }
 
-   assert((impltype == SCIP_BOUNDTYPE_LOWER && poslower >= 0 && posadd == poslower) 
+   assert((impltype == SCIP_BOUNDTYPE_LOWER && poslower >= 0 && posadd == poslower)
       || (impltype == SCIP_BOUNDTYPE_UPPER && posupper >= 0 && posadd == posupper));
    assert(0 <= posadd && posadd < (*implics)->nimpls[varfixing]);
    assert((*implics)->vars[varfixing][posadd] == implvar);
@@ -1196,79 +1196,79 @@ SCIP_RETCODE SCIPcliqueAddVar(
       /* insertion for a variable with cliquevalue FALSE */
       if( !value )
       {
-	 /* find last entry with the same variable and value behind the insertion position */
-	 for( ; pos < clique->nvars - 1 && clique->vars[pos + 1] == var && clique->values[pos + 1] == value; ++pos ); /*lint !e722*/
+         /* find last entry with the same variable and value behind the insertion position */
+         for( ; pos < clique->nvars - 1 && clique->vars[pos + 1] == var && clique->values[pos + 1] == value; ++pos ); /*lint !e722*/
 
-	 /* check if the same variable with other value also exists */
-	 if( pos < clique->nvars - 1 && clique->vars[pos + 1] == var )
-	 {
-	    assert(clique->values[pos + 1] != value);
-	    *oppositeentry = TRUE;
-	 }
+         /* check if the same variable with other value also exists */
+         if( pos < clique->nvars - 1 && clique->vars[pos + 1] == var )
+         {
+            assert(clique->values[pos + 1] != value);
+            *oppositeentry = TRUE;
+         }
 
-	 /* check if we found the same variable with the same value more than once */
-	 if( pos != i )
-	    *doubleentry = TRUE;
-	 else
-	 {
-	    /* find last entry with the same variable and different value before the insertion position */
-	    for( ; pos > 0 && clique->vars[pos - 1] == var && clique->values[pos - 1] != value; --pos ); /*lint !e722*/
+         /* check if we found the same variable with the same value more than once */
+         if( pos != i )
+            *doubleentry = TRUE;
+         else
+         {
+            /* find last entry with the same variable and different value before the insertion position */
+            for( ; pos > 0 && clique->vars[pos - 1] == var && clique->values[pos - 1] != value; --pos ); /*lint !e722*/
 
-	    /* check if we found the same variable with the same value more than once */
-	    if( pos > 0 && clique->vars[pos - 1] == var )
-	    {
-	       assert(clique->values[pos - 1] == value);
+            /* check if we found the same variable with the same value more than once */
+            if( pos > 0 && clique->vars[pos - 1] == var )
+            {
+               assert(clique->values[pos - 1] == value);
 
-	       *doubleentry = TRUE;
-	    }
-	    /* if we found the same variable with different value, we need to order them correctly */
-	    if( pos != i )
-	    {
-	       assert(clique->vars[pos] == var);
-	       assert(clique->values[pos] != value);
+               *doubleentry = TRUE;
+            }
+            /* if we found the same variable with different value, we need to order them correctly */
+            if( pos != i )
+            {
+               assert(clique->vars[pos] == var);
+               assert(clique->values[pos] != value);
 
-	       clique->values[pos] = value;
-	       value = !value;
-	    }
-	 }
+               clique->values[pos] = value;
+               value = !value;
+            }
+         }
       }
       /* insertion for a variable with cliquevalue TRUE */
       else
       {
-	 /* find last entry with the same variable and different value behind the insertion position */
-	 for( ; pos < clique->nvars - 1 && clique->vars[pos + 1] == var && clique->values[pos + 1] != value; ++pos ); /*lint !e722*/
+         /* find last entry with the same variable and different value behind the insertion position */
+         for( ; pos < clique->nvars - 1 && clique->vars[pos + 1] == var && clique->values[pos + 1] != value; ++pos ); /*lint !e722*/
 
-	 /* check if the same variable with other value also exists */
-	 if( pos < clique->nvars - 1 && clique->vars[pos + 1] == var )
-	 {
-	    assert(clique->values[pos + 1] == value);
-	    *doubleentry = TRUE;
-	 }
+         /* check if the same variable with other value also exists */
+         if( pos < clique->nvars - 1 && clique->vars[pos + 1] == var )
+         {
+            assert(clique->values[pos + 1] == value);
+            *doubleentry = TRUE;
+         }
 
-	 /* check if we found the same variable with different value */
-	 if( pos != i )
-	 {
-	    *oppositeentry = TRUE;
+         /* check if we found the same variable with different value */
+         if( pos != i )
+         {
+            *oppositeentry = TRUE;
 
-	    /* if we found the same variable with different value, we need to order them correctly */
-	    assert(clique->vars[pos] == var);
-	    assert(clique->values[pos] != value);
+            /* if we found the same variable with different value, we need to order them correctly */
+            assert(clique->vars[pos] == var);
+            assert(clique->values[pos] != value);
 
-	    clique->values[pos] = value;
-	    value = !value;
-	 }
-	 else
-	 {
-	    /* find last entry with the same variable and value before the insertion position */
-	    for( ; pos > 0 && clique->vars[pos - 1] == var && clique->values[pos - 1] == value; --pos ); /*lint !e722*/
+            clique->values[pos] = value;
+            value = !value;
+         }
+         else
+         {
+            /* find last entry with the same variable and value before the insertion position */
+            for( ; pos > 0 && clique->vars[pos - 1] == var && clique->values[pos - 1] == value; --pos ); /*lint !e722*/
 
-	    if( pos != i )
-	       *doubleentry = TRUE;
+            if( pos != i )
+               *doubleentry = TRUE;
 
-	    /* check if we found the same variable with different value up front */
-	    if( pos > 0 && clique->vars[pos - 1] == var && clique->values[pos - 1] != value )
-	       *oppositeentry = TRUE;
-	 }
+            /* check if we found the same variable with different value up front */
+            if( pos > 0 && clique->vars[pos - 1] == var && clique->values[pos - 1] != value )
+               *oppositeentry = TRUE;
+         }
       }
    }
    else
@@ -1540,7 +1540,7 @@ SCIP_RETCODE SCIPcliquelistDel(
    if( *cliquelist == NULL )
       return SCIP_OKAY;
 
-   SCIPdebugMessage("deleting clique %u from cliquelist %p value %u (length: %d)\n", 
+   SCIPdebugMessage("deleting clique %u from cliquelist %p value %u (length: %d)\n",
       clique->id, (void*)*cliquelist, value, (*cliquelist)->ncliques[value]);
 
    pos = cliquesSearchClique((*cliquelist)->cliques[value], (*cliquelist)->ncliques[value], clique);
@@ -1895,6 +1895,7 @@ SCIP_RETCODE sortAndMergeClique(
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table data structure */
    int*                  nbdchgs,            /**< pointer to store number of fixed variables */
    SCIP_Bool*            infeasible          /**< pointer to store whether an infeasibility was detected */
@@ -2011,7 +2012,7 @@ SCIP_RETCODE sortAndMergeClique(
 
          /* a variable multiple times in one clique forces this variable to be zero */
          SCIP_CALL( SCIPvarFixBinary(var, blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand, eventqueue,
-               cliquetable, fixvalue, infeasible, nbdchgs) );
+               eventfilter, cliquetable, fixvalue, infeasible, nbdchgs) );
 
          SCIPsetDebugMsg(set, "same var %s twice in a clique with value %d fixed to %d (was %s)\n", SCIPvarGetName(var), fixvalue ? 0 : 1,
                fixvalue ? 1 : 0, *infeasible ? "infeasible" : "feasible");
@@ -2065,7 +2066,7 @@ SCIP_RETCODE sortAndMergeClique(
                   SCIP_CALL( SCIPvarDelCliqueFromList(clqvars[w], blkmem, clqvalues[w], clique) );
                }
                SCIP_CALL( SCIPvarFixBinary(clqvars[w], blkmem, set, stat, transprob, origprob, tree, reopt, lp,
-                     branchcand, eventqueue, cliquetable, !clqvalues[w], infeasible, nbdchgs) );
+                     branchcand, eventqueue, eventfilter, cliquetable, !clqvalues[w], infeasible, nbdchgs) );
 
                SCIPsetDebugMsg(set, "fixed var %s with value %u to %d (was %s)\n", SCIPvarGetName(clqvars[w]), clqvalues[w],
                   clqvalues[w] ? 0 : 1, *infeasible ? "infeasible" : "feasible");
@@ -2205,7 +2206,7 @@ SCIP_RETCODE sortAndMergeClique(
 
                /* note that the variable status will remain unchanged */
                SCIP_CALL( SCIPvarFixBinary(clqvars[startidx], blkmem, set, stat, transprob, origprob, tree, reopt, lp,
-                     branchcand, eventqueue, cliquetable, !clqvalues[startidx], infeasible, nbdchgs) );
+                     branchcand, eventqueue, eventfilter, cliquetable, !clqvalues[startidx], infeasible, nbdchgs) );
 
                if( *infeasible )
                   return SCIP_OKAY;
@@ -2243,7 +2244,7 @@ SCIP_RETCODE sortAndMergeClique(
             SCIP_CALL( SCIPvarDelCliqueFromList(clqvars[0], blkmem, clqvalues[0], clique) );
          }
          SCIP_CALL( SCIPvarFixBinary(clqvars[0], blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand,
-               eventqueue, cliquetable, clqvalues[0], infeasible, nbdchgs) );
+               eventqueue, eventfilter, cliquetable, clqvalues[0], infeasible, nbdchgs) );
 
          SCIPsetDebugMsg(set, "fixed last clique var %s with value %u to %d (was %s)\n", SCIPvarGetName(clqvars[0]), clqvalues[0],
             clqvalues[0] ? 1 : 0, *infeasible ? "infeasible" : "feasible");
@@ -2385,6 +2386,7 @@ SCIP_RETCODE SCIPcliquetableAdd(
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_VAR**            vars,               /**< binary variables in the clique: at most one can be set to the given value */
    SCIP_Bool*            values,             /**< values of the variables in the clique; NULL to use TRUE for all vars */
    int                   nvars,              /**< number of variables in the clique */
@@ -2493,7 +2495,7 @@ SCIP_RETCODE SCIPcliquetableAdd(
 
                /* fix the variable */
                SCIP_CALL( SCIPvarFixBinary(clqvar, blkmem, set, stat, transprob, origprob, tree, reopt, lp,
-                     branchcand, eventqueue, cliquetable, !clqval, infeasible, &nlocalbdchgs) );
+                     branchcand, eventqueue, eventfilter, cliquetable, !clqval, infeasible, &nlocalbdchgs) );
 
                SCIPsetDebugMsg(set, "fixed var %s with value %u to %d (was %s)\n", SCIPvarGetName(clqvar), clqval,
                   clqval ? 0 : 1, *infeasible ? "infeasible" : "feasible");
@@ -2538,7 +2540,7 @@ SCIP_RETCODE SCIPcliquetableAdd(
             nlocalbdchgs = 0;
 
             SCIP_CALL( SCIPvarFixBinary(clqvars[0], blkmem, set, stat, transprob, origprob, tree, reopt, lp,
-                  branchcand, eventqueue, cliquetable, clqvalues[0], infeasible, &nlocalbdchgs) );
+                  branchcand, eventqueue, eventfilter, cliquetable, clqvalues[0], infeasible, &nlocalbdchgs) );
 
             SCIPsetDebugMsg(set, "fixed last clique var %s with value %u to %d (was %s)\n", SCIPvarGetName(clqvars[0]), clqvalues[0],
                clqvalues[0] ? 1 : 0, *infeasible ? "infeasible" : "feasible");
@@ -2561,7 +2563,7 @@ SCIP_RETCODE SCIPcliquetableAdd(
 
    /* sort the variables and values and remove multiple entries of the same variable */
    SCIP_CALL( sortAndMergeClique(clqvars, clqvalues, &nvars, &isequation, NULL, blkmem, set, stat, transprob, origprob, tree,
-         reopt, lp, branchcand, eventqueue, cliquetable, &nlocalbdchgs, infeasible) );
+         reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, &nlocalbdchgs, infeasible) );
 
    if( nbdchgs != NULL )
       *nbdchgs += nlocalbdchgs;
@@ -2655,6 +2657,7 @@ SCIP_RETCODE cliqueCleanup(
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_CLIQUETABLE*     cliquetable,        /**< clique table data structure */
    int*                  nchgbds,            /**< pointer to store number of fixed variables */
    SCIP_Bool*            infeasible          /**< pointer to store whether an infeasibility was detected */
@@ -2670,7 +2673,7 @@ SCIP_RETCODE cliqueCleanup(
    if( !SCIPcliqueIsCleanedUp(clique) )
    {
       SCIP_VAR* onefixedvar = NULL;
-      SCIP_Bool onefixedvalue;
+      SCIP_Bool onefixedvalue = FALSE;
       SCIP_Bool needsorting = FALSE;
       int v;
       int w;
@@ -2690,7 +2693,7 @@ SCIP_RETCODE cliqueCleanup(
             || SCIPvarGetStatus(clique->vars[v]) == SCIP_VARSTATUS_MULTAGGR )
          {
             needsorting = TRUE;
-
+            SCIP_CALL( SCIPvarDelCliqueFromList(clique->vars[v], blkmem, clique->values[v], clique) );
             SCIP_CALL( SCIPvarGetProbvarBinary(&(clique->vars[v]), &(clique->values[v])) );
             if( SCIPvarGetStatus(clique->vars[v]) == SCIP_VARSTATUS_NEGATED )
             {
@@ -2715,6 +2718,9 @@ SCIP_RETCODE cliqueCleanup(
                (!clique->values[v] && SCIPvarGetLbGlobal(clique->vars[v]) > 0.5) ||
                SCIPvarIsMarkedDeleteGlobalStructures(clique->vars[v]) )
          {
+            if( !addvartoclique )
+               SCIP_CALL( SCIPvarDelCliqueFromList(clique->vars[v], blkmem, clique->values[v], clique) );
+
             if( clique->equation && SCIPvarIsMarkedDeleteGlobalStructures(clique->vars[v]) )
                clique->equation = FALSE;
 
@@ -2818,7 +2824,7 @@ SCIP_RETCODE cliqueCleanup(
                SCIPsetDebugMsg(set, "fixing variable %s in clique %u to %d\n", SCIPvarGetName(clqvar), clique->id, clqval ? 0 : 1);
 
                SCIP_CALL( SCIPvarFixBinary(clqvar, blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand,
-                     eventqueue, cliquetable, !clqval, infeasible, nchgbds) );
+                     eventqueue, eventfilter, cliquetable, !clqval, infeasible, nchgbds) );
 
                if( *infeasible )
                   return SCIP_OKAY;
@@ -2857,7 +2863,7 @@ SCIP_RETCODE cliqueCleanup(
                clique->values[0] ? 1 : 0);
 
             SCIP_CALL( SCIPvarFixBinary(clique->vars[0], blkmem, set, stat, transprob, origprob, tree, reopt, lp,
-                  branchcand, eventqueue, cliquetable, clique->values[0], infeasible, nchgbds) );
+                  branchcand, eventqueue, eventfilter, cliquetable, clique->values[0], infeasible, nchgbds) );
 
             clique->nvars = 0;
             clique->equation = FALSE;
@@ -2873,7 +2879,7 @@ SCIP_RETCODE cliqueCleanup(
 
          /* remove multiple entries of the same variable */
          SCIP_CALL( sortAndMergeClique(clique->vars, clique->values, &(clique->nvars), &isequation, clique, blkmem, set, stat,
-               transprob, origprob, tree, reopt, lp, branchcand, eventqueue, cliquetable, nchgbds, infeasible) );
+               transprob, origprob, tree, reopt, lp, branchcand, eventqueue, eventfilter, cliquetable, nchgbds, infeasible) );
 
          clique->equation = isequation;
       }
@@ -2926,6 +2932,7 @@ SCIP_RETCODE SCIPcliquetableCleanup(
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    int*                  nchgbds,            /**< pointer to store number of fixed variables */
    SCIP_Bool*            infeasible          /**< pointer to store whether an infeasibility was detected */
    )
@@ -2963,7 +2970,7 @@ SCIP_RETCODE SCIPcliquetableCleanup(
       assert(cliquetable->nentries >= 0);
 
       SCIP_CALL( cliqueCleanup(clique, blkmem, set, stat, transprob, origprob, tree, reopt, lp, branchcand, eventqueue,
-            cliquetable, nchgbds, infeasible) );
+            eventfilter, cliquetable, nchgbds, infeasible) );
 
       if( *infeasible )
          break;
@@ -3036,8 +3043,8 @@ SCIP_RETCODE SCIPcliquetableCleanup(
 
          /* aggregate the variable */
          SCIP_CALL( SCIPvarTryAggregateVars(set, blkmem, stat, transprob, origprob, primal,
-	    tree, lp, cliquetable, branchcand, eventfilter, eventqueue,
-	    var0, var1, scalarx, scalary, rhs, infeasible, &aggregated) );
+               tree, lp, cliquetable, branchcand, eventqueue, eventfilter,
+               var0, var1, scalarx, scalary, rhs, infeasible, &aggregated) );
 
          assert(aggregated || *infeasible);
       }

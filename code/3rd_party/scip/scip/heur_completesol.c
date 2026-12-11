@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -59,7 +59,7 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "completesol"
 #define HEUR_DESC             "primal heuristic trying to complete given partial solutions"
@@ -134,9 +134,10 @@ SCIP_DECL_EVENTEXEC(eventExecCompletesol)
 
    assert(eventhdlr != NULL);
    assert(eventdata != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
    assert(event != NULL);
    assert(SCIPeventGetType(event) & SCIP_EVENTTYPE_LPSOLVED);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    heurdata = (SCIP_HEURDATA*)eventdata;
    assert(heurdata != NULL);
@@ -857,7 +858,9 @@ SCIP_RETCODE setupAndSolve(
    if( SCIPgetStage(subscip) == SCIP_STAGE_PRESOLVED )
    {
       SCIPdebugMsg(scip, "presolved instance has bin=%d, int=%d, cont=%d variables\n",
-            SCIPgetNBinVars(subscip), SCIPgetNIntVars(subscip), SCIPgetNContVars(subscip));
+            SCIPgetNBinVars(subscip) + SCIPgetNBinImplVars(subscip),
+            SCIPgetNIntVars(subscip) + SCIPgetNIntImplVars(subscip),
+            SCIPgetNContVars(subscip) + SCIPgetNContImplVars(subscip));
 
       /* check whether the presolved instance is small enough */
       if( heurdata->maxcontvars >= 0 && SCIPgetNContVars(subscip) > heurdata->maxcontvars )
@@ -1026,7 +1029,8 @@ SCIP_DECL_HEURCOPY(heurCopyCompletesol)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurCompletesol(scip) );
@@ -1075,7 +1079,7 @@ SCIP_DECL_HEUREXEC(heurExecCompletesol)
 
    *result = SCIP_DELAYED;
 
-   /* do not call heuristic of node was already detected to be infeasible */
+   /* do not call heuristic if node was already detected to be infeasible */
    if( nodeinfeasible )
       return SCIP_OKAY;
 
@@ -1101,9 +1105,12 @@ SCIP_DECL_HEUREXEC(heurExecCompletesol)
       && (heurdata->beforepresol || SCIPgetCurrentNode(scip) != SCIPgetRootNode(scip)) )
       return SCIP_OKAY;
 
-   /* get variable data and return of no variables are left in the problem */
+   /* get variable data and return if no variables are left in the problem */
    vars = SCIPgetVars(scip);
    nvars = SCIPgetNVars(scip);
+   if( heurdata->ignorecont )
+      nvars -= SCIPgetNContVars(scip) + SCIPgetNContImplVars(scip);
+   assert(nvars >= 0);
 
    if( nvars == 0 )
       return SCIP_OKAY;
@@ -1151,23 +1158,17 @@ SCIP_DECL_HEUREXEC(heurExecCompletesol)
       {
          assert(SCIPvarIsActive(vars[v]));
 
-         /* skip continuous variables if they should ignored */
-         if( !SCIPvarIsIntegral(vars[v]) && heurdata->ignorecont )
-            continue;
-
          solval = SCIPgetSolVal(scip, sol, vars[v]);
 
          /* we only want to count variables that are unfixed after the presolving */
          if( solval == SCIP_UNKNOWN ) /*lint !e777*/
             ++nunknown;
-         else if( SCIPvarIsIntegral(vars[v]) && !SCIPisIntegral(scip, solval) )
+         else if( SCIPvarGetType(vars[v]) != SCIP_VARTYPE_CONTINUOUS && !SCIPisIntegral(scip, solval) )
             ++nfracints;
       }
 
-      if( heurdata->ignorecont )
-         unknownrate = nunknown/((SCIP_Real)SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip) + SCIPgetNImplVars(scip));
-      else
-         unknownrate = nunknown/((SCIP_Real)nvars);
+      unknownrate = nunknown / ((SCIP_Real)nvars);
+
       SCIPdebugMsg(scip, "%d (rate %.4f) unknown solution values\n", nunknown, unknownrate);
 
       /* run the heuristic, if not too many unknown variables exist */
@@ -1182,7 +1183,7 @@ SCIP_DECL_HEUREXEC(heurExecCompletesol)
        * and there are no continuous variables
        * in the sub-SCIP, all variables would be fixed, so create a new solution without solving a sub-SCIP
        */
-      if( nunknown == 0 && nfracints == 0 && SCIPgetNContVars(scip) == 0 && SCIPgetNImplVars(scip) == 0 )
+      if( nunknown == 0 && nfracints == 0 && nvars == SCIPgetNVars(scip) )
       {
          SCIP_SOL* newsol;
          SCIP_Bool stored;
@@ -1237,6 +1238,9 @@ SCIP_RETCODE SCIPincludeHeurCompletesol(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecCompletesol, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non fundamental callbacks via setter functions */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyCompletesol) );

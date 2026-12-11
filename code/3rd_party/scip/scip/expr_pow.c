@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -36,8 +36,6 @@
 /*lint --e{835}*/
 /*lint -e777*/
 
-#include <string.h>
-
 #include "scip/expr_pow.h"
 #include "scip/pub_expr.h"
 #include "scip/expr_value.h"
@@ -45,6 +43,7 @@
 #include "scip/expr_sum.h"
 #include "scip/expr_exp.h"
 #include "scip/expr_abs.h"
+#include "symmetry/struct_symmetry.h"
 
 #define POWEXPRHDLR_NAME         "pow"
 #define POWEXPRHDLR_DESC         "power expression"
@@ -93,6 +92,9 @@ SCIP_Real signpow_roots[SIGNPOW_ROOTS_KNOWN+1] = {
 struct SCIP_ExprhdlrData
 {
    SCIP_Real             minzerodistance;    /**< minimal distance from zero to enforce for child in bound tightening */
+   int                   expandmaxexponent;  /**< maximal exponent when to expand power of sum in simplify */
+   SCIP_Bool             distribfracexponent;/**< whether a fractional exponent is distributed onto factors on power of product */
+
    SCIP_Bool             warnedonpole;       /**< whether we warned on enforcing a minimal distance from zero for child */
 };
 
@@ -489,7 +491,7 @@ void estimateParabola(
    SCIP_Real*            constant,           /**< buffer to store constant term of estimator */
    SCIP_Real*            slope,              /**< buffer to store slope of estimator */
    SCIP_Bool*            islocal,            /**< buffer to store whether estimator only locally valid, that is,
-                                                  it depends on given bounds */
+                                              *   it depends on given bounds */
    SCIP_Bool*            success             /**< buffer to store whether estimator could be computed */
    )
 {
@@ -549,7 +551,7 @@ void estimateSignedpower(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_Real             exponent,           /**< exponent */
    SCIP_Real             root,               /**< positive root of the polynomial (n-1) y^n + n y^(n-1) - 1,
-                                                  if xubglobal > 0 */
+                                              *   if xubglobal > 0 */
    SCIP_Bool             overestimate,       /**< should the power be overestimated? */
    SCIP_Real             xlb,                /**< lower bound on x, assumed to be non-positive */
    SCIP_Real             xub,                /**< upper bound on x */
@@ -559,9 +561,9 @@ void estimateSignedpower(
    SCIP_Real*            constant,           /**< buffer to store constant term of estimator */
    SCIP_Real*            slope,              /**< buffer to store slope of estimator */
    SCIP_Bool*            islocal,            /**< buffer to store whether estimator only locally valid, that is,
-                                                  it depends on given bounds */
+                                              *   it depends on given bounds */
    SCIP_Bool*            branchcand,         /**< buffer to indicate whether estimator would improve by branching
-                                                  on it */
+                                              *   on it */
    SCIP_Bool*            success             /**< buffer to store whether estimator could be computed */
    )
 {
@@ -697,7 +699,7 @@ void estimateHyperbolaPositive(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_Real             exponent,           /**< exponent */
    SCIP_Real             root,               /**< negative root of the polynomial (n-1) y^n - n y^(n-1) + 1,
-                                                  if x has mixed sign (w.r.t. global bounds?) and underestimating */
+                                              *   if x has mixed sign (w.r.t. global bounds?) and underestimating */
    SCIP_Bool             overestimate,       /**< should the power be overestimated? */
    SCIP_Real             xlb,                /**< lower bound on x */
    SCIP_Real             xub,                /**< upper bound on x */
@@ -707,9 +709,9 @@ void estimateHyperbolaPositive(
    SCIP_Real*            constant,           /**< buffer to store constant term of estimator */
    SCIP_Real*            slope,              /**< buffer to store slope of estimator */
    SCIP_Bool*            islocal,            /**< buffer to store whether estimator only locally valid, that is,
-                                                  it depends on given bounds */
+                                              *   it depends on given bounds */
    SCIP_Bool*            branchcand,         /**< buffer to indicate whether estimator would improve by branching
-                                                  on it */
+                                              *   on it */
    SCIP_Bool*            success             /**< buffer to store whether estimator could be computed */
    )
 {
@@ -874,7 +876,6 @@ void estimateHyperbolaPositive(
       computeSecant(scip, FALSE, exponent, xlb, xub, constant, slope, success);
       *islocal = TRUE;
    }
-
 }
 
 /** Separation for mixed-sign hyperbola
@@ -982,93 +983,6 @@ void estimateHyperbolaMixed(
    /* else: x has mixed sign -> pole is within domain -> cannot estimate */
 }
 
-/** Separation for roots with exponent in [0,1]
- *
- * - x^0.5 with x >= 0
- <pre>
-  8 +----------------------------------------------------------------------+
-    |             +             +              +             +             |
-  7 |-+                                                     x**0.5 ********|
-    |                                                             *********|
-    |                                                      ********        |
-  6 |-+                                             ********             +-|
-    |                                         ******                       |
-  5 |-+                                 ******                           +-|
-    |                             ******                                   |
-    |                        *****                                         |
-  4 |-+                  ****                                            +-|
-    |               *****                                                  |
-  3 |-+          ****                                                    +-|
-    |         ***                                                          |
-    |      ***                                                             |
-  2 |-+  **                                                              +-|
-    |  **                                                                  |
-  1 |**                                                                  +-|
-    |*                                                                     |
-    |*            +             +              +             +             |
-  0 +----------------------------------------------------------------------+
-    0             10            20             30            40            50
- </pre>
- */
-static
-void estimateRoot(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_Real             exponent,           /**< exponent */
-   SCIP_Bool             overestimate,       /**< should the power be overestimated? */
-   SCIP_Real             xlb,                /**< lower bound on x */
-   SCIP_Real             xub,                /**< upper bound on x */
-   SCIP_Real             xref,               /**< reference point (where to linearize) */
-   SCIP_Real*            constant,           /**< buffer to store constant term of estimator */
-   SCIP_Real*            slope,              /**< buffer to store slope of estimator */
-   SCIP_Bool*            islocal,            /**< buffer to store whether estimator only locally valid, that is,
-                                                  it depends on given bounds */
-   SCIP_Bool*            success             /**< buffer to store whether estimator could be computed */
-   )
-{
-   assert(scip != NULL);
-   assert(constant != NULL);
-   assert(slope != NULL);
-   assert(islocal != NULL);
-   assert(success != NULL);
-   assert(exponent > 0.0);
-   assert(exponent < 1.0);
-   assert(xlb >= 0.0);
-
-   if( !overestimate )
-   {
-      /* underestimate -> secant */
-      computeSecant(scip, FALSE, exponent, xlb, xub, constant, slope, success);
-      *islocal = TRUE;
-   }
-   else
-   {
-      /* overestimate -> tangent */
-
-      /* need to linearize right of 0 */
-      if( xref < 0.0 )
-         xref = 0.0;
-
-      if( SCIPisZero(scip, xref) )
-      {
-         if( SCIPisZero(scip, xub) )
-         {
-            *success = FALSE;
-            *islocal = FALSE;
-            return;
-         }
-
-         /* if xref is 0 (then xlb=0 probably), then slope is infinite, then try to move away from 0 */
-         if( xub < 0.2 )
-            xref = 0.5 * xlb + 0.5 * xub;
-         else
-            xref = 0.1;
-      }
-
-      computeTangent(scip, FALSE, exponent, xref, constant, slope, success);
-      *islocal = FALSE;
-   }
-}
-
 /** builds an estimator for a power function */
 static
 SCIP_RETCODE buildPowEstimator(
@@ -1086,9 +1000,9 @@ SCIP_RETCODE buildPowEstimator(
    SCIP_Real*            constant,           /**< pointer to store the constant of the estimator */
    SCIP_Bool*            success,            /**< pointer to store whether the estimator was built successfully */
    SCIP_Bool*            islocal,            /**< pointer to store whether the estimator is valid w.r.t. local bounds
-                                                  only */
+                                              *   only */
    SCIP_Bool*            branchcand          /**< pointer to indicate whether to consider child for branching
-                                                  (initialized to TRUE) */
+                                              *   (initialized to TRUE) */
    )
 {
    SCIP_Bool isinteger;
@@ -1193,7 +1107,7 @@ SCIP_RETCODE buildPowEstimator(
       assert(exponent < 1.0); /* the only case that should be left */
       assert(exponent > 0.0); /* should hold due to previous if */
 
-      estimateRoot(scip, exponent, overestimate, childlb, childub, refpoint, constant, coef, islocal, success);
+      SCIPestimateRoot(scip, exponent, overestimate, childlb, childub, refpoint, constant, coef, islocal, success);
 
       /* if estimate is locally valid, then we computed a secant, and so branching can improve it */
       *branchcand = *islocal;
@@ -1374,6 +1288,7 @@ SCIP_RETCODE chooseRefpointsPow(
    return SCIP_OKAY;
 }
 
+
 /*
  * Callback methods of expression handler
  */
@@ -1409,6 +1324,8 @@ SCIP_DECL_EXPRCOMPARE(comparePow)
 static
 SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
 {  /*lint --e{715}*/
+   SCIP_EXPRHDLR* exprhdlr;
+   SCIP_EXPRHDLRDATA* exprhdlrdata;
    SCIP_EXPR* base;
    SCIP_Real exponent;
 
@@ -1416,6 +1333,12 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
    assert(expr != NULL);
    assert(simplifiedexpr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
+
+   exprhdlr = SCIPexprGetHdlr(expr);
+   assert(exprhdlr != NULL);
+
+   exprhdlrdata = SCIPexprhdlrGetData(exprhdlr);
+   assert(exprhdlrdata != NULL);
 
    base = SCIPexprGetChildren(expr)[0];
    assert(base != NULL);
@@ -1525,6 +1448,20 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
       SCIP_EXPR* aux;
       SCIP_EXPR* simplifiedaux;
 
+      /* enforces POW12 (abs(x)^n = x^n if n is even) */
+      if( SCIPisExprAbs(scip, base) && (int)exponent % 2 == 0 )
+      {
+         SCIP_EXPR* newpow;
+
+         SCIPdebugPrintf("[simplifyPow] POWXX\n");
+
+         SCIP_CALL( SCIPcreateExprPow(scip, &newpow, SCIPexprGetChildren(base)[0], exponent, ownercreate, ownercreatedata) );
+         SCIP_CALL( simplifyPow(scip, newpow, simplifiedexpr, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &newpow) );
+
+         return SCIP_OKAY;
+      }
+
       /* enforces POW5
        * given (pow n (prod 1.0 expr_1 ... expr_k)) we distribute the exponent:
        * -> (prod 1.0 (pow n expr_1) ... (pow n expr_k))
@@ -1589,13 +1526,13 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
          return SCIP_OKAY;
       }
 
-      /* enforces POW7
+      /* enforces POW7 for exponent 2
        * (const + sum alpha_i expr_i)^2 = sum alpha_i^2 expr_i^2
        * + sum_{j < i} 2*alpha_i alpha_j expr_i expr_j
        * + sum const alpha_i expr_i
        * TODO: put some limits on the number of children of the sum being expanded
        */
-      if( SCIPisExprSum(scip, base) && exponent == 2.0 )
+      if( SCIPisExprSum(scip, base) && exponent == 2.0 && exprhdlrdata->expandmaxexponent >= 2 )
       {
          int i;
          int nchildren;
@@ -1668,6 +1605,16 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
 
          return SCIP_OKAY;
       }
+
+      /* enforces POW7 for exponent > 2 */
+      if( SCIPisExprSum(scip, base) && exponent > 2.0 && exponent <= exprhdlrdata->expandmaxexponent )
+      {
+         SCIPdebugPrintf("[simplifyPow] expanding sum^%g\n", exponent);
+
+         SCIP_CALL( SCIPpowerExprSum(scip, simplifiedexpr, base, (int)exponent, TRUE, ownercreate, ownercreatedata) );
+
+         return SCIP_OKAY;
+      }
    }
    else
    {
@@ -1704,6 +1651,41 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
          SCIP_CALL( SCIPreleaseExpr(scip, &aux) );
          SCIP_CALL( SCIPreleaseExpr(scip, &simplifiedaux) );
 
+         return SCIP_OKAY;
+      }
+
+      /* enforces POW5a
+       * given (pow n (prod 1.0 expr_1 ... expr_k)) we distribute the exponent:
+       * -> (prod 1.0 (pow n expr_1) ... (pow n expr_k))
+       * notes: - since base is simplified and its coefficient is 1.0 (SP8)
+       * TODO we can enable this more often by default when simplify makes use of bounds on factors
+       */
+      if( exprhdlrdata->distribfracexponent && SCIPisExprProduct(scip, base) )
+      {
+         SCIP_EXPR* aux;
+         SCIP_EXPR* simplifiedaux;
+         SCIP_EXPR* auxproduct;
+         int i;
+
+         /* create empty product */
+         SCIP_CALL( SCIPcreateExprProduct(scip, &auxproduct, 0, NULL, 1.0, ownercreate, ownercreatedata) );
+
+         for( i = 0; i < SCIPexprGetNChildren(base); ++i )
+         {
+            /* create (pow n expr_i) and simplify */
+            SCIP_CALL( SCIPcreateExprPow(scip, &aux, SCIPexprGetChildren(base)[i], exponent, ownercreate, ownercreatedata) );
+            SCIP_CALL( simplifyPow(scip, aux, &simplifiedaux, ownercreate, ownercreatedata) );
+            SCIP_CALL( SCIPreleaseExpr(scip, &aux) );
+
+            /* append (pow n expr_i) to product */
+            SCIP_CALL( SCIPappendExprChild(scip, auxproduct, simplifiedaux) );
+            SCIP_CALL( SCIPreleaseExpr(scip, &simplifiedaux) );
+         }
+
+         /* simplify (prod 1.0 (pow n expr_1) ... (pow n expr_k))
+          * this calls simplifyProduct directly, since we know its children are simplified */
+         SCIP_CALL( SCIPcallExprSimplify(scip, auxproduct, simplifiedexpr, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &auxproduct) );
          return SCIP_OKAY;
       }
    }
@@ -1769,6 +1751,29 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
 
    /* we have to capture it, since it must simulate a "normal" simplified call in which a new expression is created */
    SCIPcaptureExpr(*simplifiedexpr);
+
+   return SCIP_OKAY;
+}
+
+/** expression callback to get information for symmetry detection */
+static
+SCIP_DECL_EXPRGETSYMDATA(getSymDataPow)
+{  /*lint --e{715}*/
+   SCIP_EXPRDATA* exprdata;
+
+   assert(scip != NULL);
+   assert(expr != NULL);
+
+   exprdata = SCIPexprGetData(expr);
+   assert(exprdata != NULL);
+
+   SCIP_CALL( SCIPallocBlockMemory(scip, symdata) );
+
+   (*symdata)->nconstants = 1;
+   (*symdata)->ncoefficients = 0;
+
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(*symdata)->constants, 1) );
+   (*symdata)->constants[0] = exprdata->exponent;
 
    return SCIP_OKAY;
 }
@@ -1859,9 +1864,9 @@ SCIP_DECL_EXPRPRINT(printPow)
 
          /* print closing parenthesis */
          if( exponent >= 0.0 )
-            SCIPinfoMessage(scip, file, ")^%g", exponent);
+            SCIPinfoMessage(scip, file, ")^%.15g", exponent);
          else
-            SCIPinfoMessage(scip, file, ")^(%g)", exponent);
+            SCIPinfoMessage(scip, file, ")^(%.15g)", exponent);
 
          break;
       }
@@ -2084,7 +2089,6 @@ SCIP_DECL_EXPRESTIMATE(estimatePow)
    assert(scip != NULL);
    assert(expr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), POWEXPRHDLR_NAME) == 0);
    assert(refpoint != NULL);
    assert(coefs != NULL);
    assert(constant != NULL);
@@ -2092,6 +2096,8 @@ SCIP_DECL_EXPRESTIMATE(estimatePow)
    assert(branchcand != NULL);
    assert(*branchcand == TRUE);  /* the default */
    assert(success != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), POWEXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    *success = FALSE;
 
@@ -2445,24 +2451,18 @@ SCIP_DECL_EXPRINTEGRALITY(integralityPow)
 
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(isintegral != NULL);
+   assert(integrality != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-
-   *isintegral = FALSE;
 
    child = SCIPexprGetChildren(expr)[0];
    assert(child != NULL);
-
-   /* expression can not be integral if child is not */
-   if( !SCIPexprIsIntegral(child) )
-      return SCIP_OKAY;
 
    exponent = SCIPgetExponentExprPow(expr);
    assert(exponent != 0.0);
    expisint = EPSISINT(exponent, 0.0); /*lint !e835*/
 
-   /* expression is integral if and only if exponent non-negative and integral */
-   *isintegral = expisint && exponent >= 0.0;
+   /* maintain child integrality if exponent is non-negative and integral */
+   *integrality = (expisint && exponent >= 0.0) ? SCIPexprGetIntegrality(child) : SCIP_IMPLINTTYPE_NONE;
 
    return SCIP_OKAY;
 }
@@ -2675,7 +2675,7 @@ SCIP_DECL_EXPRPRINT(printSignpower)
 
       case SCIP_EXPRITER_LEAVEEXPR :
       {
-         SCIPinfoMessage(scip, file, ",%g)", SCIPgetExponentExprPow(expr));
+         SCIPinfoMessage(scip, file, ",%.15g)", SCIPgetExponentExprPow(expr));
          break;
       }
 
@@ -2718,7 +2718,7 @@ SCIP_DECL_EXPRPARSE(parseSignpower)
       return SCIP_READERROR;
    }
 
-   if( exponent <= 1.0 || SCIPisInfinity(scip, exponent) )
+   if( exponent <= 1.0 || !SCIPisFinite(exponent) || SCIPisInfinity(scip, exponent) )
    {
       SCIPerrorMessage("Expected finite exponent >= 1.0 for signpower().\n");
       return SCIP_READERROR;
@@ -2824,7 +2824,6 @@ SCIP_DECL_EXPRESTIMATE(estimateSignpower)
    assert(scip != NULL);
    assert(expr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), SIGNPOWEXPRHDLR_NAME) == 0);
    assert(refpoint != NULL);
    assert(coefs != NULL);
    assert(constant != NULL);
@@ -2832,6 +2831,8 @@ SCIP_DECL_EXPRESTIMATE(estimateSignpower)
    assert(branchcand != NULL);
    assert(*branchcand == TRUE);  /* the default */
    assert(success != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), SIGNPOWEXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    *success = FALSE;
 
@@ -2923,7 +2924,8 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesSignpower)
    assert(scip != NULL);
    assert(expr != NULL);
    assert(SCIPexprGetNChildren(expr) == 1);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), SIGNPOWEXPRHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), SIGNPOWEXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    childlb = bounds[0].inf;
    childub = bounds[0].sup;
@@ -3133,10 +3135,19 @@ SCIP_RETCODE SCIPincludeExprhdlrPow(
    SCIPexprhdlrSetCurvature(exprhdlr, curvaturePow);
    SCIPexprhdlrSetMonotonicity(exprhdlr, monotonicityPow);
    SCIPexprhdlrSetIntegrality(exprhdlr, integralityPow);
+   SCIPexprhdlrSetGetSymdata(exprhdlr, getSymDataPow);
 
    SCIP_CALL( SCIPaddRealParam(scip, "expr/" POWEXPRHDLR_NAME "/minzerodistance",
       "minimal distance from zero to enforce for child in bound tightening",
       &exprhdlrdata->minzerodistance, FALSE, SCIPepsilon(scip), 0.0, 1.0, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddIntParam(scip, "expr/" POWEXPRHDLR_NAME "/expandmaxexponent",
+      "maximal exponent when to expand power of sum in simplify",
+      &exprhdlrdata->expandmaxexponent, FALSE, 2, 1, INT_MAX, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddBoolParam(scip, "expr/" POWEXPRHDLR_NAME "/distribfracexponent",
+      "whether a fractional exponent is distributed onto factors on power of product",
+      &exprhdlrdata->distribfracexponent, FALSE, FALSE, NULL, NULL) );
 
    return SCIP_OKAY;
 }
@@ -3166,6 +3177,7 @@ SCIP_RETCODE SCIPincludeExprhdlrSignpower(
    SCIPexprhdlrSetCurvature(exprhdlr, curvatureSignpower);
    SCIPexprhdlrSetMonotonicity(exprhdlr, monotonicitySignpower);
    SCIPexprhdlrSetIntegrality(exprhdlr, integralityPow);
+   SCIPexprhdlrSetGetSymdata(exprhdlr, getSymDataPow);
 
    return SCIP_OKAY;
 }
@@ -3343,6 +3355,92 @@ void SCIPaddSquareSecant(
 
    *lincoef     += coef;
    *linconstant += constant;
+}
+
+/** Separation for roots with exponent in [0,1]
+ *
+ * - x^0.5 with x >= 0
+ <pre>
+  8 +----------------------------------------------------------------------+
+    |             +             +              +             +             |
+  7 |-+                                                     x**0.5 ********|
+    |                                                             *********|
+    |                                                      ********        |
+  6 |-+                                             ********             +-|
+    |                                         ******                       |
+  5 |-+                                 ******                           +-|
+    |                             ******                                   |
+    |                        *****                                         |
+  4 |-+                  ****                                            +-|
+    |               *****                                                  |
+  3 |-+          ****                                                    +-|
+    |         ***                                                          |
+    |      ***                                                             |
+  2 |-+  **                                                              +-|
+    |  **                                                                  |
+  1 |**                                                                  +-|
+    |*                                                                     |
+    |*            +             +              +             +             |
+  0 +----------------------------------------------------------------------+
+    0             10            20             30            40            50
+ </pre>
+ */
+void SCIPestimateRoot(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real             exponent,           /**< exponent */
+   SCIP_Bool             overestimate,       /**< should the power be overestimated? */
+   SCIP_Real             xlb,                /**< lower bound on x */
+   SCIP_Real             xub,                /**< upper bound on x */
+   SCIP_Real             xref,               /**< reference point (where to linearize) */
+   SCIP_Real*            constant,           /**< buffer to store constant term of estimator */
+   SCIP_Real*            slope,              /**< buffer to store slope of estimator */
+   SCIP_Bool*            islocal,            /**< buffer to store whether estimator only locally valid, that is,
+                                                  it depends on given bounds */
+   SCIP_Bool*            success             /**< buffer to store whether estimator could be computed */
+   )
+{
+   assert(scip != NULL);
+   assert(constant != NULL);
+   assert(slope != NULL);
+   assert(islocal != NULL);
+   assert(success != NULL);
+   assert(exponent > 0.0);
+   assert(exponent < 1.0);
+   assert(xlb >= 0.0);
+
+   if( !overestimate )
+   {
+      /* underestimate -> secant */
+      computeSecant(scip, FALSE, exponent, xlb, xub, constant, slope, success);
+      *islocal = TRUE;
+   }
+   else
+   {
+      /* overestimate -> tangent */
+
+      /* need to linearize right of 0 */
+      if( xref < 0.0 )
+         xref = 0.0;
+
+      if( SCIPisZero(scip, xref) )
+      {
+         if( SCIPisZero(scip, xub) )
+         {
+            *success = FALSE;
+            *islocal = FALSE;
+            return;
+         }
+
+         /* if xref is 0 (then xlb=0 probably), then slope is infinite, then try to move away from 0 */
+         if( xub < 0.2 )
+            xref = 0.5 * xlb + 0.5 * xub;
+         else
+            xref = 0.1;
+      }
+
+      computeTangent(scip, FALSE, exponent, xref, constant, slope, success);
+      *islocal = FALSE;
+   }
 }
 
 /* from pub_expr.h */

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -51,7 +51,6 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_var.h"
 #include "scip/sepa_impliedbounds.h"
-#include <string.h>
 
 
 #define SEPA_NAME              "impliedbounds"
@@ -168,8 +167,8 @@ SCIP_RETCODE separateCuts(
    /* search binary variables for violated implications */
    for( i = 0; i < nfracs; i++ )
    {
-      SCIP_BOUNDTYPE* impltypes; 
-      SCIP_Real* implbounds; 
+      SCIP_BOUNDTYPE* impltypes;
+      SCIP_Real* implbounds;
       SCIP_VAR** implvars;
       int nimpl;
       int j;
@@ -178,7 +177,7 @@ SCIP_RETCODE separateCuts(
       assert(fracvals != NULL);
 
       /* only process binary variables */
-      if( SCIPvarGetType(fracvars[i]) != SCIP_VARTYPE_BINARY )
+      if( SCIPvarGetType(fracvars[i]) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(fracvars[i]) )
          continue;
 
       /* get implications of x == 1 */
@@ -378,7 +377,8 @@ SCIP_DECL_SEPACOPY(sepaCopyImpliedbounds)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaImpliedbounds(scip) );
@@ -394,7 +394,8 @@ SCIP_DECL_SEPAFREE(sepaFreeImpliedbounds)
 
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* get separation data and free it */
    sepadata = SCIPsepaGetData(sepa);

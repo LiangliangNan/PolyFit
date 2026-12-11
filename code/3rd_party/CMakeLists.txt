@@ -13,8 +13,9 @@ add_subdirectory(rply)
 add_subdirectory(imgui)
 
 # the solvers of the binary programs, and 'triangle' for the 2D Delaunay triangulation
-add_subdirectory(scip)
+# SoPlex comes first: the LP interface of SCIP uses it.
 add_subdirectory(soplex)
+add_subdirectory(scip)
 add_subdirectory(triangle)
 
 # the Python bindings

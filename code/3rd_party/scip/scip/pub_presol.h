@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -66,6 +66,12 @@ SCIP_EXPORT
 void SCIPpresolSetData(
    SCIP_PRESOL*          presol,             /**< presolver */
    SCIP_PRESOLDATA*      presoldata          /**< new presolver user data */
+   );
+
+/** marks the presolver as safe to use in exact solving mode */
+SCIP_EXPORT
+void SCIPpresolMarkExact(
+   SCIP_PRESOL*          presol              /**< presolver */
    );
 
 /** gets name of presolver */

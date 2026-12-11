@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -52,9 +52,8 @@
 #include "scip/scip_var.h"
 #include "scip/sepa_clique.h"
 #include "tclique/tclique.h"
-#include <string.h>
-#if defined(_WIN32) || defined(_WIN64)
-#else
+
+#ifndef _WIN32
 #include <strings.h> /*lint --e{766}*/
 #endif
 
@@ -235,7 +234,7 @@ SCIP_RETCODE tcliquegraphAddNode(
    int i;
 
    assert(tcliquegraph != NULL);
-   assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY);
+   assert(SCIPvarGetType(var) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(var));
    assert(SCIPvarIsActive(var));
    assert(nodeidx != NULL);
 
@@ -405,7 +404,7 @@ SCIP_RETCODE tcliquegraphConstructCliqueTable(
          SCIP_VAR* var;
 
          /* implicit integer and integer variables are currently not present in the constructed tclique graph */
-         if( SCIPvarGetType(vars[u]) != SCIP_VARTYPE_BINARY )
+         if( SCIPvarGetType(vars[u]) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(vars[u]) )
             continue;
 
          var = (vals[u] ? vars[u] : SCIPvarGetNegatedVar(vars[u]));
@@ -425,7 +424,7 @@ SCIP_RETCODE tcliquegraphConstructCliqueTable(
          unsigned int colmask;
 
          /* implicit integer and integer variables are currently not present in the constructed tclique graph */
-         if( SCIPvarGetType(vars[u]) != SCIP_VARTYPE_BINARY )
+         if( SCIPvarGetType(vars[u]) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(vars[u]) )
             continue;
 
          nu = varids[u];
@@ -438,7 +437,7 @@ SCIP_RETCODE tcliquegraphConstructCliqueTable(
             unsigned int mask;
 
             /* implicit integer and integer variables are currently not present in the constructed tclique graph */
-            if( SCIPvarGetType(vars[v]) != SCIP_VARTYPE_BINARY )
+            if( SCIPvarGetType(vars[v]) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(vars[v]) )
                continue;
 
             nv = varids[v];
@@ -616,7 +615,7 @@ SCIP_Bool nodesHaveCommonClique(
    }
 }
 
-/** returns, whether the edge (node1, node2) is in the graph */
+/** returns whether the edge (node1, node2) is in the graph */
 static
 TCLIQUE_ISEDGE(tcliqueIsedgeClique)
 {
@@ -897,7 +896,7 @@ SCIP_RETCODE separateCuts(
           * implication graph or in the clique table -> nothing has to be done
           */
          else
-	 {
+         {
             SCIPdebugMsg(scip, "no 3-cliques found in implication graph\n");
          }
 
@@ -959,7 +958,8 @@ SCIP_DECL_SEPACOPY(sepaCopyClique)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaClique(scip) );

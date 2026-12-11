@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -40,8 +40,10 @@
 #include "scip/pub_misc.h"
 #include "scip/pub_var.h"
 #include "scip/scip_branch.h"
+#include "scip/scip_certificate.h"
 #include "scip/scip_cons.h"
 #include "scip/scip_copy.h"
+#include "scip/scip_exact.h"
 #include "scip/scip_general.h"
 #include "scip/scip_heur.h"
 #include "scip/scip_lp.h"
@@ -57,7 +59,7 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "locks"
 #define HEUR_DESC             "heuristic that fixes variables based on their rounding locks"
@@ -104,7 +106,7 @@ struct SCIP_HeurData
    SCIP_Bool             updatelocks;        /**< should the locks be updated based on LP rows? */
    SCIP_Bool             copycuts;           /**< should all active cuts from cutpool be copied to constraints in
                                               *   the subproblem? */
-   SCIP_Bool             usefinalsubmip;     /**< should a final sub-MIP be solved to costruct a feasible solution if
+   SCIP_Bool             usefinalsubmip;     /**< should a final sub-MIP be solved to construct a feasible solution if
                                               *   the LP was not roundable? */
 };
 
@@ -118,7 +120,8 @@ SCIP_DECL_HEURCOPY(heurCopyLocks)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurLocks(scip) );
@@ -134,7 +137,8 @@ SCIP_DECL_HEURFREE(heurFreeLocks)
 
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    heurdata = SCIPheurGetData(heur);
 
@@ -150,7 +154,8 @@ SCIP_DECL_HEURINIT(heurInitLocks) /*lint --e{715}*/
 {  /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
+
    heurdata = SCIPheurGetData(heur);
    assert(heurdata != NULL);
 
@@ -170,7 +175,7 @@ SCIP_DECL_HEUREXIT(heurExitLocks) /*lint --e{715}*/
 {  /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -181,9 +186,6 @@ SCIP_DECL_HEUREXIT(heurExitLocks) /*lint --e{715}*/
 
    return SCIP_OKAY;
 }
-
-#define heurInitsolLocks NULL
-#define heurExitsolLocks NULL
 
 /** apply fix-and-propagate scheme based on variable locks
  *
@@ -589,7 +591,7 @@ SCIP_RETCODE SCIPapplyLockFixings(
                for( w = ncols - 1; w >= 0; --w  )
                {
                   colvar = SCIPcolGetVar(cols[w]);
-                  if( SCIPvarGetType(colvar) == SCIP_VARTYPE_BINARY && colvar != var )
+                  if( SCIPvarGetType(colvar) == SCIP_VARTYPE_BINARY && !SCIPvarIsImpliedIntegral(colvar) && colvar != var )
                   {
                      assert(sortvars[varpos[SCIPvarGetProbindex(colvar)]] == colvar);
                      pos = varpos[SCIPvarGetProbindex(colvar)];
@@ -688,8 +690,11 @@ SCIP_DECL_HEUREXEC(heurExecLocks)
    {
       SCIP_CALL( SCIPconstructLP(scip, &cutoff) );
 
-      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a result) */
-      if( cutoff )
+      /* manually cut off the node if the LP construction detected infeasibility (heuristics cannot return such a
+       * result); the cutoff result is safe to use in exact solving mode, but we don't have enough information to
+       * give a certificate for the cutoff
+       */
+      if( cutoff && !SCIPisCertified(scip) )
       {
          SCIP_CALL( SCIPcutoffNode(scip, SCIPgetCurrentNode(scip)) );
          return SCIP_OKAY;
@@ -1083,18 +1088,28 @@ SCIP_RETCODE SCIPincludeHeurLocks(
    )
 {
    SCIP_HEURDATA* heurdata;
+   SCIP_HEUR* heur;
 
    /* create primal heuristic data */
    SCIP_CALL( SCIPallocBlockMemory(scip, &heurdata) );
 
    /* include primal heuristic */
-   SCIP_CALL( SCIPincludeHeur(scip, HEUR_NAME, HEUR_DESC, HEUR_DISPCHAR, HEUR_PRIORITY, HEUR_FREQ, HEUR_FREQOFS,
-         HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP,
-         heurCopyLocks,
-         heurFreeLocks, heurInitLocks, heurExitLocks,
-         heurInitsolLocks, heurExitsolLocks, heurExecLocks,
-         heurdata) );
+   SCIP_CALL( SCIPincludeHeurBasic(scip, &heur,
+         HEUR_NAME, HEUR_DESC, HEUR_DISPCHAR, HEUR_PRIORITY, HEUR_FREQ, HEUR_FREQOFS,
+         HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecLocks, heurdata) );
 
+   assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
+
+   /* set non-NULL pointers to callback methods */
+   SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyLocks) );
+   SCIP_CALL( SCIPsetHeurFree(scip, heur, heurFreeLocks) );
+   SCIP_CALL( SCIPsetHeurInit(scip, heur, heurInitLocks) );
+   SCIP_CALL( SCIPsetHeurExit(scip, heur, heurExitLocks) );
+
+   /* add locks primal heuristic parameters */
    SCIP_CALL( SCIPaddIntParam(scip, "heuristics/" HEUR_NAME "/maxproprounds",
          "maximum number of propagation rounds to be performed in each propagation call (-1: no limit, -2: parameter settings)",
          &heurdata->maxproprounds, TRUE, DEFAULT_MAXPROPROUNDS, -2, INT_MAX, NULL, NULL) );

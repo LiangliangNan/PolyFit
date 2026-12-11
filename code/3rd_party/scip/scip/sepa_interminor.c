@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -34,9 +34,6 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <assert.h>
-#include <string.h>
-
 #include "scip/sepa_interminor.h"
 #include "scip/expr.h"
 #include "scip/expr_var.h"
@@ -62,6 +59,9 @@
 #define BINSEARCH_MAXITERS          120 /**< default iteration limit for binary search */
 #define DEFAULT_USESTRENGTHENING  FALSE /**< default for using strengthend intersection cuts to separate */
 #define DEFAULT_USEBOUNDS         FALSE /**< default for using nonnegativity bounds when separating */
+
+/* TODO find a smarter less blunt way how to handle problems with many 2x2 minors (eigena2, elec100, sjup2) */
+#define MAXNMINORS               100000 /**< maximal minors to consider; minor detection stops when MAXNMINORS many have been found */
 
 /*
  * Data structures
@@ -417,7 +417,7 @@ SCIP_RETCODE detectMinors(
 
       rowi = (struct rowdata*)SCIPhashmapGetImage(rowmap, (void *)SCIPgetVars(scip)[rowvars[i]]);
 
-      for( j = i + 1; j < nrowvars; ++j )
+      for( j = i + 1; j < nrowvars && sepadata->nminors < MAXNMINORS ; ++j )
       {
          struct rowdata* rowj;
          int ninter;
@@ -489,7 +489,6 @@ SCIP_RETCODE detectMinors(
       SCIPfreeBufferArrayNull(scip, &rowi);
    }
 
-
    SCIPdebugMsg(scip, "found %d principal minors in total\n", sepadata->nminors);
 
    /* free memory */
@@ -533,7 +532,7 @@ SCIP_RETCODE constructBasicVars2TableauRowMap(
 }
 
 /** The restriction of the function representing the maximal S-free set to zlp + t * ray has the form
- * SQRT(A t^2 + B t + C) - (D t + E).
+ * sqrt(A t^2 + B t + C) - (D t + E).
  * This function computes the coefficients A, B, C, D, E for the given ray.
  */
 static
@@ -606,10 +605,9 @@ SCIP_RETCODE computeRestrictionToRay(
          if( usebounds )
          {
             norm1 += eigenvalues[i] * (1 - SQR( ad[posidx] )) * SQR( vzlp );
-            norm2 += SQRT( eigenvalues[i] ) * ad[posidx] * vzlp;
+            norm2 += sqrt( eigenvalues[i] ) * ad[posidx] * vzlp;
             ++posidx;
          }
-
       }
       else
       {
@@ -623,8 +621,8 @@ SCIP_RETCODE computeRestrictionToRay(
             coefs4b[0] -= eigenvalues[i] * (1 - SQR( ad[negidx] )) * SQR( vdotray );
             coefs4b[1] -= 2.0 * eigenvalues[i] * (1 - SQR( ad[negidx] )) * vzlp * vdotray;
             coefs4b[2] -= eigenvalues[i] * (1 - SQR( ad[negidx] )) * SQR( vzlp );
-            coefs4b[3] += SQRT( -eigenvalues[i] ) * ad[negidx] * vdotray;
-            coefs4b[4] += SQRT( -eigenvalues[i] ) * ad[negidx] * vzlp;
+            coefs4b[3] += sqrt( -eigenvalues[i] ) * ad[negidx] * vdotray;
+            coefs4b[4] += sqrt( -eigenvalues[i] ) * ad[negidx] * vzlp;
             ++negidx;
          }
       }
@@ -632,9 +630,9 @@ SCIP_RETCODE computeRestrictionToRay(
 
    assert(*e > 0);
 
-   if( SQRT( *c ) - SQRT( *e ) >= 0.0 )
+   if( sqrt( *c ) - sqrt( *e ) >= 0.0 )
    {
-      assert(SQRT( *c ) - SQRT( *e ) < 1e-6);
+      assert(sqrt( *c ) - sqrt( *e ) < 1e-6);
       *success = FALSE;
       return SCIP_OKAY;
    }
@@ -642,24 +640,24 @@ SCIP_RETCODE computeRestrictionToRay(
    /* finish computation of coefficients when using bounds */
    if( usebounds )
    {
-      coefscondition[0] = norm2 / SQRT( *e );
+      coefscondition[0] = norm2 / sqrt( *e );
       coefscondition[1] = coefs4b[3];
       coefscondition[2] = coefs4b[4];
 
       coefs4b[0] *= norm1 / *e;
       coefs4b[1] *= norm1 / *e;
       coefs4b[2] *= norm1 / *e;
-      coefs4b[3] *= norm2 / SQRT( *e );
-      coefs4b[4] *= norm2 / SQRT( *e );
+      coefs4b[3] *= norm2 / sqrt( *e );
+      coefs4b[4] *= norm2 / sqrt( *e );
 
-      coefs4b[3] += *d / SQRT( *e );
-      coefs4b[4] += SQRT( *e );
+      coefs4b[3] += *d / sqrt( *e );
+      coefs4b[4] += sqrt( *e );
 
-      assert( SQRT( coefs4b[2] ) - coefs4b[4] < 0.0 );
+      assert( sqrt( coefs4b[2] ) - coefs4b[4] < 0.0 );
    }
 
    /* finish computation of D and E */
-   *e = SQRT( *e );
+   *e = sqrt( *e );
    *d /= *e;
 
    /* maybe we want to avoid a large dynamism between A, B and C */
@@ -687,7 +685,7 @@ SCIP_RETCODE computeRestrictionToRay(
 
    /* some sanity checks */
    assert(*c >= 0); /* radicand at zero */
-   assert(SQRT( *c ) - *e < 0); /* the function at 0 must be negative */
+   assert(sqrt( *c ) - *e < 0); /* the function at 0 must be negative */
    assert(*a >= 0); /* the function inside the root is convex */
 
 #ifdef DEBUG_INTERSECTIONCUT
@@ -697,7 +695,7 @@ SCIP_RETCODE computeRestrictionToRay(
    return SCIP_OKAY;
 }
 
-/** returns phi(zlp + t * ray) = SQRT(A t^2 + B t + C) - (D t + E) */  /*lint -e{715}*/
+/** returns phi(zlp + t * ray) = sqrt(A t^2 + B t + C) - (D t + E) */  /*lint -e{715}*/
 static
 SCIP_Real evalPhiAtRay(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -750,7 +748,7 @@ SCIP_Real evalPhiAtRay(
 
    return  QUAD_TO_DBL(tmp);
 #else
-   return SQRT( a * t * t + b * t + c ) - ( d * t + e );
+   return sqrt( a * t * t + b * t + c ) - ( d * t + e );
 #endif
 }
 
@@ -792,21 +790,20 @@ void doBinarySearch(
    }
 
    *sol = lb;
-
 }
 
 /** checks if we are in case 4a, i.e., if
- * (num(xhat_{r+1}(zlp)) / E) * SQRT(A * tsol^2 + B * tsol + C) + w(ray) * tsol + num(yhat_{s+1}(zlp)) <= 0
+ * (num(xhat_{r+1}(zlp)) / E) * sqrt(A * tsol^2 + B * tsol + C) + w(ray) * tsol + num(yhat_{s+1}(zlp)) <= 0
  */
 static
 SCIP_Real isCase4a(
    SCIP_Real             tsol,               /**< t in the above formula */
    SCIP_Real*            coefs,              /**< coefficients A, B, C, D, and E of case 4a */
    SCIP_Real*            coefscondition      /**< extra coefficients needed for the evaluation of the condition:
-                                                num(xhat_{r+1}(zlp)) / E; w(ray); num(yhat_{s+1}(zlp)) */
+                                              *   num(xhat_{r+1}(zlp)) / E; w(ray); num(yhat_{s+1}(zlp)) */
    )
 {
-   return (coefscondition[0] * SQRT( coefs[0] * SQR( tsol ) + coefs[1] * tsol + coefs[2] ) + coefscondition[1] *
+   return (coefscondition[0] * sqrt( coefs[0] * SQR( tsol ) + coefs[1] * tsol + coefs[2] ) + coefscondition[1] *
       tsol + coefscondition[2]) <= 0.0;
 }
 
@@ -831,10 +828,10 @@ SCIP_Real computeRoot(
    SCIP_Real d = coefs[3];
    SCIP_Real e = coefs[4];
 
-   /* there is an intersection point if and only if SQRT(A) > D: here we are beliving in math, this might cause
+   /* there is an intersection point if and only if sqrt(A) > D: here we are beliving in math, this might cause
     * numerical issues
     */
-   if( SQRT( a ) <= d )
+   if( sqrt( a ) <= d )
    {
       sol = SCIPinfinity(scip);
 
@@ -884,16 +881,16 @@ SCIP_Real computeRoot(
  * That is, we find t >= 0 such that gamma(zlp + t * ray) = 0.
  *
  * In cases 1,2, and 3, gamma is of the form
- *    gamma(zlp + t * ray) = SQRT(A t^2 + B t + C) - (D t + E)
+ *    gamma(zlp + t * ray) = sqrt(A t^2 + B t + C) - (D t + E)
  *
  * In the case 4 gamma is of the form
- *    gamma(zlp + t * ray) = SQRT(A t^2 + B t + C) - (D t + E)          if some condition holds
- *                           SQRT(A' t^2 + B' t + C') - (D' t + E')     otherwise
+ *    gamma(zlp + t * ray) = sqrt(A t^2 + B t + C) - (D t + E)          if some condition holds
+ *                           sqrt(A' t^2 + B' t + C') - (D' t + E')     otherwise
  *
  * It can be shown (given the special properties of gamma) that the smallest positive root of each function of the form
- * SQRT(a t^2 + b t + c) - (d t + e)
+ * sqrt(a t^2 + b t + c) - (d t + e)
  * is the same as the smallest positive root of the quadratic equation:
- *       (SQRT(a t^2 + b t + c) - (d t + e)) * (SQRT(a t^2 + b t + c) + (d t + e)) = 0
+ *       (sqrt(a t^2 + b t + c) - (d t + e)) * (sqrt(a t^2 + b t + c) + (d t + e)) = 0
  *  <==> (a - d^2) t^2 + (b - 2 d*e) t + (c - e^2) = 0
  *
  * So, in cases 1, 2, and 3, this function just returns the solution of the above equation.
@@ -1088,7 +1085,6 @@ SCIP_RETCODE getTableauRows(
 
             /* insert tableau row in hashmap*/
             SCIP_CALL( SCIPhashmapInsert(tableau, (void*)vars[v], (void *)densetableaurow) );
-
          }
          else if( SCIPcolGetBasisStatus(col) == SCIP_BASESTAT_ZERO )
          {
@@ -1099,7 +1095,6 @@ SCIP_RETCODE getTableauRows(
          {
             SCIP_CALL( SCIPhashmapInsert(tableau, (void*)vars[v], (void *)NULL) );
          }
-
       }
 
       /* get tableau row of var */
@@ -1332,8 +1327,7 @@ SCIP_Bool raysAreDependent(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_Real*            ray1,               /**< coefficients of ray 1 */
    SCIP_Real*            ray2,               /**< coefficients of ray 2 */
-   SCIP_Real*            coef                /**< pointer to store coef (s.t. r1 = coef * r2) in case rays are
-                                                  dependent */
+   SCIP_Real*            coef                /**< pointer to store coef (s.t. r1 = coef * r2) in case rays are dependent */
    )
 {
    int i;
@@ -1573,6 +1567,7 @@ SCIP_RETCODE separateDeterminant(
    SCIP_Real solxil;
    SCIP_Real solxjk;
    SCIP_Real solxjl;
+   SCIP_Real viol;
 
    ncols = SCIPgetNLPCols(scip);
    nrows = SCIPgetNLPRows(scip);
@@ -1649,10 +1644,15 @@ SCIP_RETCODE separateDeterminant(
    /* merge coefficients that belong to same variable */
    SCIPmergeRowprepTerms(scip, rowprep);
 
-   SCIP_CALL( SCIPcleanupRowprep(scip, rowprep, NULL, sepadata->mincutviol, NULL, &success) );
+   SCIP_CALL( SCIPcleanupRowprep2(scip, rowprep, NULL, SCIPgetHugeValue(scip), &success) );
 
-   /* if cleanup was successfull, create row out of rowprep and add it */
-   if( success )
+   if( !success )
+      goto CLEANUP;
+
+   viol = SCIPgetRowprepViolation(scip, rowprep, NULL, &success);
+
+   /* if cut is violated, create row out of rowprep and add it */
+   if( success && viol >= sepadata->mincutviol )
    {
       SCIP_ROW* row;
       SCIP_Bool infeasible;
@@ -1802,7 +1802,8 @@ SCIP_DECL_SEPACOPY(sepaCopyMinor)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(sepa != NULL);
-   assert(strcmp(SCIPsepaGetName(sepa), SEPA_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPsepaGetName(sepa), SEPA_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeSepaInterminor(scip) );

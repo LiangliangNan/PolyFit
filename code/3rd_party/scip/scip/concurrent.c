@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -31,14 +31,14 @@
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "scip/concurrent.h"
-#include "scip/struct_concurrent.h"
 #include "scip/concsolver.h"
 #include "scip/event.h"
-#include "scip/struct_scip.h"
 #include "scip/stat.h"
+#include "scip/struct_concurrent.h"
+#include "scip/struct_scip.h"
 #include "scip/struct_set.h"
+#include "scip/struct_tree.h"
 #include "scip/struct_primal.h"
-#include "scip/struct_stat.h"
 #include "scip/struct_sol.h"
 #include "scip/struct_prop.h"
 #include "scip/struct_heur.h"
@@ -50,27 +50,37 @@
 #include "scip/event_globalbnd.h"
 #include "scip/scip.h"
 #include "scip/syncstore.h"
+#include "scip/type_syncstore.h"
 #include "scip/set.h"
 #include "tpi/tpi.h"
+#include "tpi/def_openmp.h"
+
+/** TPI job data */
+struct SCIP_ConcurrentData
+{
+   SCIP*                 scip;               /**< SCIP datastructure */
+   int                   solverindex;        /**< index of solver running concurrently */
+};
+typedef struct SCIP_ConcurrentData SCIP_CONCURRENTDATA;
 
 /** create concurrent data */
 SCIP_RETCODE SCIPcreateConcurrent(
    SCIP*                 scip,               /**< SCIP datastructure */
    SCIP_CONCSOLVER*      concsolver,         /**< concurrent solver of given SCIP instance */
-   int*                  varperm             /**< permutation of variables for communication */
+   int*                  varperm,            /**< permutation of variables for communication */
+   int                   nvars               /**< number of variables in problem */
    )
 {
-   int nvars;
-
    assert(scip != NULL);
    assert(concsolver != NULL);
    assert(varperm != NULL);
    assert(scip->concurrent == NULL);
+   assert(nvars >= 0);
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &scip->concurrent) );
 
-   nvars = SCIPgetNOrigVars(scip);
    scip->concurrent->varperm = NULL;
+   scip->concurrent->nvars = nvars;
 
    SCIP_CALL( SCIPduplicateBlockMemoryArray(scip, &scip->concurrent->varperm, varperm, nvars) );
 
@@ -159,7 +169,7 @@ SCIP_RETCODE SCIPfreeConcurrent(
 
    assert(scip->concurrent->varperm != NULL);
 
-   /* check if we are the SCIP that is responsible for freeing this concurent struct
+   /* check if we are the SCIP that is responsible for freeing this concurrent struct
     * or just a subscip */
    if( scip->concurrent->mainscip != scip )
    {
@@ -177,7 +187,7 @@ SCIP_RETCODE SCIPfreeConcurrent(
          SCIP_CALL( SCIPfreeClock(scip, &scip->concurrent->wallclock) );
       }
 
-      SCIPfreeBlockMemoryArray(scip, &scip->concurrent->varperm, SCIPgetNOrigVars(scip));
+      SCIPfreeBlockMemoryArray(scip, &scip->concurrent->varperm, scip->concurrent->nvars);
 
       SCIPfreeBlockMemory(scip, &scip->concurrent);
    }
@@ -191,9 +201,9 @@ SCIP_RETCODE SCIPincrementConcurrentTime(
    SCIP_Real             val                 /**< value by which the time counter for synchronization is incremented */
    )
 {
-   SCIP_Real           syncfreq;
-   SCIP*               mainscip;
-   SCIP_CLOCK*         wallclock;
+   SCIP_Real syncfreq;
+   SCIP* mainscip;
+   SCIP_CLOCK* wallclock;
 
    assert(scip != NULL);
 
@@ -211,26 +221,29 @@ SCIP_RETCODE SCIPincrementConcurrentTime(
       if( scip->concurrent->dettime >= syncfreq  )
       {
          SCIP_EVENT* event;
+
          SCIPconcsolverSetTimeSinceLastSync(scip->concurrent->concsolver, scip->concurrent->dettime);
          scip->concurrent->dettime = 0.0;
          SCIP_CALL( SCIPeventCreateSync(&event, SCIPblkmem(mainscip)) );
          SCIP_CALL( SCIPeventqueueAdd(mainscip->eventqueue, SCIPblkmem(mainscip), mainscip->set,
-                                      NULL, NULL, NULL, mainscip->eventfilter, &event) );
+               NULL, NULL, NULL, mainscip->eventfilter, &event) );
       }
    }
    else
    {
       SCIP_Real timesincelastsync;
+
       timesincelastsync = SCIPgetClockTime(mainscip, wallclock);
 
       if( timesincelastsync >= syncfreq )
       {
          SCIP_EVENT* event;
+
          SCIPconcsolverSetTimeSinceLastSync(scip->concurrent->concsolver, timesincelastsync);
 
          SCIP_CALL( SCIPeventCreateSync(&event, SCIPblkmem(mainscip)) );
          SCIP_CALL( SCIPeventqueueAdd(mainscip->eventqueue, SCIPblkmem(mainscip), mainscip->set,
-                                      NULL, NULL, NULL, mainscip->eventfilter, &event) );
+               NULL, NULL, NULL, mainscip->eventfilter, &event) );
 
          SCIP_CALL( SCIPresetClock(mainscip, wallclock) );
          SCIP_CALL( SCIPstartClock(mainscip, wallclock) );
@@ -366,8 +379,7 @@ SCIP_Longint SCIPgetConcurrentNTightenedIntBnds(
    return scip->concurrent->propsync != NULL ? SCIPpropSyncGetNTightenedIntBnds(scip->concurrent->propsync) : 0;
 }
 
-/** pass a solution to the given SCIP instance using that was received via synchronization by using
- * the sync heuristic */
+/** pass a solution to the given SCIP instance that was received via synchronization by using the sync heuristic */
 SCIP_RETCODE SCIPaddConcurrentSol(
    SCIP*                 scip,               /**< SCIP datastructure */
    SCIP_SOL*             sol                 /**< solution */
@@ -424,14 +436,23 @@ int SCIPgetConcurrentVaridx(
    SCIP_VAR*             var                 /**< variable */
    )
 {
+   int idx;
+
    assert(scip != NULL);
    assert(scip->concurrent != NULL);
    assert(scip->concurrent->varperm != NULL);
    assert(var != NULL);
    assert(SCIPvarIsOriginal(var));
-   assert(SCIPvarGetIndex(var) < SCIPgetNOrigVars(scip));
 
-   return scip->concurrent->varperm[SCIPvarGetIndex(var)];
+   /* the map only is valid for variables with a probindex */
+   idx = SCIPvarGetProbindex(var);
+   if( idx >= 0 )
+   {
+      assert( 0 <= idx && idx < scip->concurrent->nvars );
+      return scip->concurrent->varperm[idx];
+   }
+
+   return -1;
 }
 
 /** is the solution new since the last synchronization point */
@@ -467,14 +488,18 @@ SCIP_RETCODE execConcsolver(
    void*                 args                /**< SCIP data structure passed in as a void pointer */
    )
 {
+   SCIP_CONCURRENTDATA* concurrentdata;
    SCIP* scip;
+   int solverindex;
 
    assert(args != NULL);
 
-   scip = (SCIP*) args;
+   concurrentdata = (SCIP_CONCURRENTDATA*) args;
+   scip = concurrentdata->scip;
+   solverindex = concurrentdata->solverindex;
 
-   SCIP_CALL( SCIPconcsolverExec(scip->set->concsolvers[SCIPtpiGetThreadNum()]) );
-   SCIP_CALL( SCIPconcsolverSync(scip->set->concsolvers[SCIPtpiGetThreadNum()], scip->set) );
+   SCIP_CALL( SCIPconcsolverExec(scip->set->concsolvers[solverindex]) );
+   SCIP_CALL( SCIPconcsolverSync(scip->set->concsolvers[solverindex], scip->set) );
 
    return SCIP_OKAY;
 }
@@ -484,13 +509,14 @@ SCIP_RETCODE SCIPconcurrentSolve(
    SCIP*                 scip                /**< pointer to scip datastructure */
    )
 {
-   SCIP_SYNCSTORE*   syncstore;
-   int               idx;
-   int               jobid;
-   int               i;
-   SCIP_RETCODE      retcode;
    SCIP_CONCSOLVER** concsolvers;
-   int               nconcsolvers;
+   SCIP_SYNCSTORE* syncstore;
+   SCIP_RETCODE retcode;
+   SCIP_CONCURRENTDATA** concurrentdata;
+   int nconcsolvers;
+   int idx;
+   int jobid;
+   int i;
 
    assert(scip != NULL);
 
@@ -504,18 +530,26 @@ SCIP_RETCODE SCIPconcurrentSolve(
    SCIPsyncstoreSetSolveIsStopped(syncstore, FALSE);
    jobid = SCIPtpiGetNewJobID();
 
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &concurrentdata, nconcsolvers) );
+   for( i = 0; i < nconcsolvers; ++i )
+   {
+      SCIP_CALL( SCIPallocBlockMemory(scip, &concurrentdata[i]) );  /*lint !e866*/
+   }
+
    TPI_PARA
    {
       TPI_SINGLE
       {
          for( i = 0; i < nconcsolvers; ++i )
          {
-            /* cppcheck-suppress unassignedVariable */
-            SCIP_JOB*         job;
+            SCIP_JOB* job;
             SCIP_SUBMITSTATUS status;
 
-            SCIP_CALL_ABORT( SCIPtpiCreateJob(&job, jobid, execConcsolver, scip) );
-            SCIP_CALL_ABORT( SCIPtpiSumbitJob(job, &status) );
+            concurrentdata[i]->scip = scip;
+            concurrentdata[i]->solverindex = i;
+
+            SCIP_CALL_ABORT( SCIPtpiCreateJob(&job, jobid, execConcsolver, concurrentdata[i]) );
+            SCIP_CALL_ABORT( SCIPtpiSubmitJob(job, &status) );
 
             assert(status == SCIP_SUBMIT_SUCCESS);
          }
@@ -526,7 +560,15 @@ SCIP_RETCODE SCIPconcurrentSolve(
    idx = SCIPsyncstoreGetWinner(syncstore);
    assert(idx >= 0 && idx < nconcsolvers);
 
+   /* a paranoid safeguard for running in optimized mode */
+   if( idx < 0 || idx >= nconcsolvers )
+      idx = 0;
+
    SCIP_CALL( SCIPconcsolverGetSolvingData(concsolvers[idx], scip) );
+
+   for( i = nconcsolvers - 1; i >= 0; i-- )
+      SCIPfreeBlockMemory(scip, &concurrentdata[i]);   /*lint !e866*/
+   SCIPfreeBlockMemoryArray(scip, &concurrentdata, nconcsolvers);
 
    return retcode;
 }
@@ -537,21 +579,21 @@ SCIP_RETCODE SCIPcopyConcurrentSolvingStats(
    SCIP*                 target              /**< target SCIP data structure */
    )
 {
-   SCIP_Real     tmptime;
-   SCIP_HEUR*    heur;
-   SCIP_NODE*    root;
-   SCIP_PROP*    prop;
-   SCIP_SEPA*    sepa;
-   SCIP_PRESOL*  presol;
-   SCIP_HEUR**   heurs;
-   int           nheurs;
-   SCIP_PROP**   props;
-   int           nprops;
-   SCIP_SEPA**   sepas;
-   int           nsepas;
+   SCIP_HEUR* heur;
+   SCIP_NODE* root;
+   SCIP_PROP* prop;
+   SCIP_SEPA* sepa;
+   SCIP_PRESOL* presol;
+   SCIP_HEUR** heurs;
+   SCIP_PROP** props;
+   SCIP_SEPA** sepas;
    SCIP_PRESOL** presols;
-   int           npresols;
-   int           i;
+   SCIP_Real tmptime;
+   int nheurs;
+   int nprops;
+   int nsepas;
+   int npresols;
+   int i;
 
    assert(source != NULL);
    assert(target != NULL);
@@ -568,6 +610,7 @@ SCIP_RETCODE SCIPcopyConcurrentSolvingStats(
          heurs[i]->nbestsolsfound += heur->nbestsolsfound;
          heurs[i]->ncalls += heur->ncalls;
          heurs[i]->nsolsfound += heur->nsolsfound;
+
          /* TODO divesets */
          tmptime = SCIPgetClockTime(target, heurs[i]->setuptime);
          tmptime += SCIPgetClockTime(source, heur->setuptime);
@@ -690,7 +733,9 @@ SCIP_RETCODE SCIPcopyConcurrentSolvingStats(
    if( root != NULL )
    {
       /* in the copied SCIP the dualbound is in the transformed space of the target */
-      SCIP_CALL( SCIPupdateNodeLowerbound(target, root, SCIPgetDualbound(source)) );
+      root->lowerbound = SCIPgetDualbound(source);
+      root->estimate = root->lowerbound;
+      target->stat->rootlowerbound = root->lowerbound;
    }
 
    target->stat->nlpiterations = source->stat->nlpiterations;
@@ -751,7 +796,6 @@ SCIP_RETCODE SCIPcopyConcurrentSolvingStats(
    target->stat->nnodesbeforefirst = source->stat->nnodesbeforefirst;
    target->stat->ninitconssadded = source->stat->ninitconssadded;
    target->stat->firstlpdualbound = SCIPprobExternObjval(target->transprob, target->origprob, target->set, source->stat->firstlpdualbound);
-   target->stat->rootlowerbound = SCIPprobExternObjval(source->transprob, source->origprob, source->set, source->stat->rootlowerbound);
    target->stat->vsidsweight = source->stat->vsidsweight;
    target->stat->firstprimalbound = SCIPprobExternObjval(target->transprob, target->origprob, target->set, source->stat->firstprimalbound);
    target->stat->firstprimaltime = source->stat->firstprimaltime;
@@ -771,10 +815,10 @@ SCIP_RETCODE SCIPcopyConcurrentSolvingStats(
    target->stat->previousdualrefgap = source->stat->previousdualrefgap;
    target->stat->previousprimalrefgap = source->stat->previousprimalrefgap;
    target->stat->previntegralevaltime = source->stat->previntegralevaltime;
-   target->stat->lastprimalbound = SCIPprobExternObjval(source->transprob, source->origprob, source->set, source->stat->lastprimalbound);
-   target->stat->lastdualbound = SCIPprobExternObjval(source->transprob, source->origprob, source->set, source->stat->lastdualbound);
-   target->stat->lastlowerbound = SCIPprobExternObjval(source->transprob, source->origprob, source->set, source->stat->lastlowerbound);
-   target->stat->lastupperbound = SCIPprobExternObjval(source->transprob, source->origprob, source->set, source->stat->lastupperbound);
+   target->stat->lastlowerbound = source->stat->lastdualbound;
+   target->stat->lastupperbound = source->stat->lastprimalbound;
+   target->stat->lastdualbound = SCIPprobExternObjval(target->transprob, target->origprob, target->set, target->stat->lastlowerbound);
+   target->stat->lastprimalbound = SCIPprobExternObjval(target->transprob, target->origprob, target->set, target->stat->lastupperbound);
    target->stat->rootlpbestestimate = source->stat->rootlpbestestimate;
    target->stat->referencebound = source->stat->referencebound;
 

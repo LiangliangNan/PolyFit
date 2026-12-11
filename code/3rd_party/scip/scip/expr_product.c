@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -33,8 +33,6 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
-#include <string.h>
-
 #include "scip/pub_expr.h"
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
@@ -46,6 +44,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_misc.h"
 #include "scip/nlhdlr_bilinear.h"
+#include "symmetry/struct_symmetry.h"
 
 #define EXPRHDLR_NAME         "prod"
 #define EXPRHDLR_DESC         "product expression"
@@ -78,6 +77,8 @@ struct SCIP_ExprData
 struct SCIP_ExprhdlrData
 {
    SCIP_CONSHDLR*        conshdlr;           /**< nonlinear constraint handler (to compute estimates for > 2-dim products) */
+
+   SCIP_Bool             expandalways;       /**< whether to expand products of a sum and several factors in simplify (SP12b) */
 };
 
 /** node for linked list of expressions */
@@ -112,6 +113,7 @@ SCIP_RETCODE buildSimplifiedProduct(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_Real             simplifiedcoef,     /**< simplified product should be simplifiedcoef * PI simplifiedfactors */
    EXPRNODE**            simplifiedfactors,  /**< factors of simplified product */
+   SCIP_Bool             expandalways,       /**< whether to expand products of a sum and several factors in simplify (SP12b) */
    SCIP_Bool             changed,            /**< indicates whether some of the simplified factors was changed */
    SCIP_EXPR**           simplifiedexpr,     /**< buffer to store the simplified expression */
    SCIP_DECL_EXPR_OWNERCREATE((*ownercreate)), /**< function to call to create ownerdata */
@@ -390,7 +392,7 @@ SCIP_RETCODE mergeProductExprlist(
    EXPRNODE*             tomerge,            /**< list to merge */
    EXPRNODE**            finalchildren,      /**< pointer to store the result of merge between tomerge and *finalchildren */
    EXPRNODE**            unsimplifiedchildren,/**< the list of children that should go to the product expression;
-                                               *   they are unsimplified when seen as children of a simplified product */
+                                              *   they are unsimplified when seen as children of a simplified product */
    SCIP_Bool*            changed,            /**< pointer to store if some term actually got simplified */
    SCIP_DECL_EXPR_OWNERCREATE((*ownercreate)), /**< function to call to create ownerdata */
    void*                 ownercreatedata     /**< data to pass to ownercreate */
@@ -544,7 +546,8 @@ SCIP_RETCODE mergeProductExprlist(
          if( !issignpower1 && !issignpower2 )
          {
             /* and both are normal power, then add to unsimplifiedchildren the resulting expr of simplify(base^(expo1 + expo2)) */
-#if 0  /* TODO we should not loose the implicit base >= 0 constraint, if there is one, but then we should look at bounds on base; simplify currently doesn't */
+#ifdef SCIP_DISABLED_CODE
+            /* TODO we should not loose the implicit base >= 0 constraint, if there is one, but then we should look at bounds on base; simplify currently doesn't */
             /*
              * unless expo1 or expo2 are fractional but expo1+expo2 is not fractional, then we better keep the original
              * the reason for that is that x^fractional implies a constraint x >= 0
@@ -891,6 +894,7 @@ SCIP_RETCODE enforceSP12(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_Real             simplifiedcoef,     /**< simplified product should be simplifiedcoef * PI simplifiedfactors */
    EXPRNODE*             finalchildren,      /**< factors of simplified product */
+   SCIP_Bool             expandalways,       /**< whether to expand products of a sum and several factors in simplify (SP12b) */
    SCIP_EXPR**           simplifiedexpr,     /**< buffer to store the simplified expression */
    SCIP_DECL_EXPR_OWNERCREATE((*ownercreate)), /**< function to call to create ownerdata */
    void*                 ownercreatedata     /**< data to pass to ownercreate */
@@ -1014,7 +1018,7 @@ SCIP_RETCODE enforceSP12(
             }
 #endif
 
-            SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, TRUE, &term, ownercreate, ownercreatedata) );
+            SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, expandalways, TRUE, &term, ownercreate, ownercreatedata) );
             assert(finalfactors == NULL);
             assert(term != NULL);
 
@@ -1081,7 +1085,7 @@ SCIP_RETCODE enforceSP12(
          SCIP_CALL( simplifyMultiplyChildren(scip, factors, 2, &termcoef, &finalfactors, &dummy, ownercreate, ownercreatedata) );
          assert(termcoef != 0.0);
 
-         SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, TRUE, &term, ownercreate, ownercreatedata) );
+         SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, expandalways, TRUE, &term, ownercreate, ownercreatedata) );
          assert(finalfactors == NULL);
          assert(term != NULL);
 
@@ -1097,6 +1101,115 @@ SCIP_RETCODE enforceSP12(
    return SCIP_OKAY;
 }
 
+/* expands product of one sum and other expressions
+ * -) (prod factor ... factor (sum c s1 ... sn) factor ... factor )
+ *    - c != 0 --> c * factor is simplified (i.e. factor is not sum!)
+ *    - factor ... factor * si may be not be simplified, so put them in a product list and simplify them from there
+ */
+static
+SCIP_RETCODE enforceSP12b(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real             simplifiedcoef,     /**< simplified product should be simplifiedcoef * prod simplifiedfactors */
+   EXPRNODE*             finalchildren,      /**< factors of simplified product */
+   SCIP_EXPR**           simplifiedexpr,     /**< buffer to store the simplified expression */
+   SCIP_DECL_EXPR_OWNERCREATE((*ownercreate)), /**< function to call to create ownerdata */
+   void*                 ownercreatedata     /**< data to pass to ownercreate */
+   )
+{
+   EXPRNODE* sum_node = NULL;
+   EXPRNODE* n;
+   int nfactors = 0;
+   SCIP_EXPR** factors;
+   int nchildren;
+   SCIP_EXPR* expanded;
+   int j;
+
+   /* check whether there is exactly one sum, calc number of factors */
+   for( n = finalchildren; n != NULL; n = n->next )
+   {
+      if( SCIPisExprSum(scip, n->expr) )
+      {
+         if( sum_node == NULL )
+            sum_node = n;
+         else
+            return SCIP_OKAY;  /* more than one sum */
+      }
+      else
+      {
+         ++nfactors;
+      }
+   }
+   if( sum_node == NULL || nfactors == 0 )  /* no sum or no other factors */
+      return SCIP_OKAY;
+
+   /* collect exprs of all factors other than the sum */
+   SCIP_CALL( SCIPallocBufferArray(scip, &factors, nfactors + 1) );
+   for( n = finalchildren, j = 0; n != NULL; n = n->next )
+      if( n != sum_node )
+         factors[j++] = n->expr;
+
+   /* build new sum expression */
+   nchildren = SCIPexprGetNChildren(sum_node->expr);
+   SCIP_CALL( SCIPcreateExprSum(scip, &expanded, 0, NULL, NULL, 0.0, ownercreate, ownercreatedata) );
+
+   /* handle constant-from-sum * factors */
+   if( SCIPgetConstantExprSum(sum_node->expr) != 0.0 )
+   {
+      if( nfactors == 1 )
+      {
+         SCIP_CALL( SCIPappendExprSumExpr(scip, expanded, factors[0], simplifiedcoef * SCIPgetConstantExprSum(sum_node->expr)) );
+      }
+      else
+      {
+         SCIP_Real termcoef = 1.0;
+         SCIP_Bool dummy;
+         EXPRNODE* finalfactors;
+         SCIP_EXPR* term = NULL;
+
+         SCIP_CALL( simplifyMultiplyChildren(scip, factors, nfactors, &termcoef, &finalfactors, &dummy, ownercreate, ownercreatedata) );
+         assert(termcoef != 0.0);
+
+         SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, TRUE, TRUE, &term, ownercreate, ownercreatedata) );
+         assert(finalfactors == NULL);
+         assert(term != NULL);
+
+         SCIP_CALL( SCIPappendExprSumExpr(scip, expanded, term, termcoef * simplifiedcoef * SCIPgetConstantExprSum(sum_node->expr)) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &term) );
+      }
+   }
+
+   for( j = 0; j < nchildren; ++j )
+   {
+      SCIP_Real coef;
+      SCIP_Real termcoef;
+      SCIP_Bool dummy;
+      EXPRNODE* finalfactors;
+      SCIP_EXPR* term = NULL;
+
+      coef = SCIPgetCoefsExprSum(sum_node->expr)[j];
+      factors[nfactors] = SCIPexprGetChildren(sum_node->expr)[j];
+
+      termcoef = coef;
+      SCIP_CALL( simplifyMultiplyChildren(scip, factors, nfactors + 1, &termcoef, &finalfactors, &dummy, ownercreate, ownercreatedata) );
+      assert(termcoef != 0.0);
+
+      SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, TRUE, TRUE, &term, ownercreate, ownercreatedata) );
+      assert(finalfactors == NULL);
+      assert(term != NULL);
+
+      SCIP_CALL( SCIPappendExprSumExpr(scip, expanded, term, termcoef * simplifiedcoef) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &term) );
+   }
+
+   /* simplify the sum */
+   SCIP_CALL( SCIPcallExprSimplify(scip, expanded, simplifiedexpr, ownercreate, ownercreatedata) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expanded) );
+
+   SCIPfreeBufferArray(scip, &factors);
+
+   return SCIP_OKAY;
+}
+
 /** builds a simplified product from simplifiedfactors
  *
  * @note this function also releases simplifiedfactors
@@ -1106,6 +1219,7 @@ SCIP_RETCODE buildSimplifiedProduct(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_Real             simplifiedcoef,     /**< simplified product should be simplifiedcoef * PI simplifiedfactors */
    EXPRNODE**            simplifiedfactors,  /**< factors of simplified product */
+   SCIP_Bool             expandalways,       /**< whether to expand products of a sum and several factors in simplify (SP12b) */
    SCIP_Bool             changed,            /**< indicates whether some of the simplified factors was changed */
    SCIP_EXPR**           simplifiedexpr,     /**< buffer to store the simplified expression */
    SCIP_DECL_EXPR_OWNERCREATE((*ownercreate)), /**< function to call to create ownerdata */
@@ -1123,9 +1237,16 @@ SCIP_RETCODE buildSimplifiedProduct(
    if( *simplifiedexpr != NULL )
       goto CLEANUP;
 
-   SCIP_CALL( enforceSP12(scip, simplifiedcoef, *simplifiedfactors, simplifiedexpr, ownercreate, ownercreatedata) );
+   SCIP_CALL( enforceSP12(scip, simplifiedcoef, *simplifiedfactors, expandalways, simplifiedexpr, ownercreate, ownercreatedata) );
    if( *simplifiedexpr != NULL )
       goto CLEANUP;
+
+   if( expandalways )
+   {
+      SCIP_CALL( enforceSP12b(scip, simplifiedcoef, *simplifiedfactors, simplifiedexpr, ownercreate, ownercreatedata) );
+      if( *simplifiedexpr != NULL )
+         goto CLEANUP;
+   }
 
    SCIP_CALL( enforceSP10(scip, simplifiedcoef, *simplifiedfactors, simplifiedexpr, ownercreate, ownercreatedata) );
    if( *simplifiedexpr != NULL )
@@ -1293,7 +1414,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyProduct)
 #endif
 
    /* get simplified product from simplified factors in finalchildren */
-   SCIP_CALL( buildSimplifiedProduct(scip, simplifiedcoef, &finalchildren, changed, simplifiedexpr, ownercreate,
+   SCIP_CALL( buildSimplifiedProduct(scip, simplifiedcoef, &finalchildren, SCIPexprhdlrGetData(SCIPexprGetHdlr(expr))->expandalways, changed, simplifiedexpr, ownercreate,
          ownercreatedata) );
    assert(finalchildren == NULL);
 
@@ -1457,11 +1578,11 @@ SCIP_DECL_EXPRPRINT(printProduct)
          {
             if( exprdata->coefficient < 0.0 && EXPRHDLR_PRECEDENCE > parentprecedence )
             {
-               SCIPinfoMessage(scip, file, "(%g)", exprdata->coefficient);
+               SCIPinfoMessage(scip, file, "(%.15g)", exprdata->coefficient);
             }
             else
             {
-               SCIPinfoMessage(scip, file, "%g", exprdata->coefficient);
+               SCIPinfoMessage(scip, file, "%.15g", exprdata->coefficient);
             }
          }
          break;
@@ -1765,7 +1886,6 @@ SCIP_DECL_EXPRESTIMATE(estimateProduct)
 
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
    assert(refpoint != NULL);
    assert(coefs != NULL);
    assert(constant != NULL);
@@ -1773,6 +1893,8 @@ SCIP_DECL_EXPRESTIMATE(estimateProduct)
    assert(branchcand != NULL);
    assert(*branchcand == TRUE);
    assert(success != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    exprdata = SCIPexprGetData(expr);
    assert(exprdata != NULL);
@@ -1863,8 +1985,9 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesProduct)
 
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME) == 0);
    assert(nreturned != NULL);
+
+   SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
    nchildren = SCIPexprGetNChildren(expr);
 
@@ -2075,20 +2198,38 @@ SCIP_DECL_EXPRINTEGRALITY(integralityProduct)
 
    assert(scip != NULL);
    assert(expr != NULL);
-   assert(isintegral != NULL);
+   assert(integrality != NULL);
 
    exprdata = SCIPexprGetData(expr);
    assert(exprdata != NULL);
 
-   *isintegral = EPSISINT(exprdata->coefficient, 0.0); /*lint !e835*/
+   *integrality = EPSISINT(exprdata->coefficient, 0.0) ? SCIP_IMPLINTTYPE_STRONG : SCIP_IMPLINTTYPE_NONE; /*lint !e835*/
 
-   for( i = 0; i < SCIPexprGetNChildren(expr) && *isintegral; ++i )
+   for( i = 0; i < SCIPexprGetNChildren(expr) && *integrality != SCIP_IMPLINTTYPE_NONE; ++i )
    {
       SCIP_EXPR* child = SCIPexprGetChildren(expr)[i];
       assert(child != NULL);
 
-      *isintegral = SCIPexprIsIntegral(child);
+      *integrality = MIN(*integrality, SCIPexprGetIntegrality(child)); /*lint !e666*/
    }
+
+   return SCIP_OKAY;
+}
+
+/** expression callback to get information for symmetry detection */
+static
+SCIP_DECL_EXPRGETSYMDATA(getSymDataProduct)
+{  /*lint --e{715}*/
+   assert(scip != NULL);
+   assert(expr != NULL);
+   assert(symdata != NULL);
+
+   SCIP_CALL( SCIPallocBlockMemory(scip, symdata) );
+
+   (*symdata)->nconstants = 1;
+   (*symdata)->ncoefficients = 0;
+   SCIP_CALL( SCIPallocBlockMemoryArray(scip, &(*symdata)->constants, 1) );
+   (*symdata)->constants[0] = SCIPgetCoefExprProduct(expr);
 
    return SCIP_OKAY;
 }
@@ -2122,6 +2263,11 @@ SCIP_RETCODE SCIPincludeExprhdlrProduct(
    SCIPexprhdlrSetCurvature(exprhdlr, curvatureProduct);
    SCIPexprhdlrSetMonotonicity(exprhdlr, monotonicityProduct);
    SCIPexprhdlrSetIntegrality(exprhdlr, integralityProduct);
+   SCIPexprhdlrSetGetSymdata(exprhdlr, getSymDataProduct);
+
+   SCIP_CALL( SCIPaddBoolParam(scip, "expr/" EXPRHDLR_NAME "/expandalways",
+      "whether to expand products of a sum and several factors in simplify",
+      &exprhdlrdata->expandalways, FALSE, FALSE, NULL, NULL) );
 
    return SCIP_OKAY;
 }

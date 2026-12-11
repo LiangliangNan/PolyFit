@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -41,6 +41,7 @@
 #include "scip/type_scip.h"
 #include "scip/type_var.h"
 #include "scip/type_stat.h"
+#include "scip/type_nlpi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,7 +52,7 @@ extern "C" {
  * @{
  */
 
-/** compares two benderss w. r. to their priority */
+/** compares two benderss w.r.t. their priority */
 SCIP_EXPORT
 SCIP_DECL_SORTPTRCOMP(SCIPbendersComp);
 
@@ -168,6 +169,12 @@ SCIP_Bool SCIPbendersOnlyCheckConvexRelax(
    SCIP_Bool             subscipsoff         /**< flag indicating whether plugins using sub-SCIPs are deactivated */
    );
 
+/** returns NLP solver parameters used for solving NLP subproblems */
+SCIP_EXPORT
+SCIP_NLPPARAM SCIPbendersGetNLPParam(
+   SCIP_BENDERS*         benders             /**< Benders' decomposition */
+);
+
 /** Are Benders' cuts generated from the LP solutions? */
 SCIP_EXPORT
 SCIP_Bool SCIPbendersCutLP(
@@ -207,6 +214,12 @@ SCIP_Bool SCIPbendersSubproblemIsSetup(
    int                   probnumber          /**< the subproblem number */
    );
 
+/** returns the master auxiliary variable that represents an underestimation of the subproblem objective value */
+SCIP_EXPORT
+SCIP_VAR* SCIPbenderGetMasterAuxiliaryVar(
+   SCIP_BENDERS*         benders             /**< Benders' decomposition */
+   );
+
 /** returns the auxiliary variable for the given subproblem */
 SCIP_EXPORT
 SCIP_VAR* SCIPbendersGetAuxiliaryVar(
@@ -218,6 +231,31 @@ SCIP_VAR* SCIPbendersGetAuxiliaryVar(
 SCIP_EXPORT
 SCIP_VAR** SCIPbendersGetAuxiliaryVars(
    SCIP_BENDERS*         benders             /**< Benders' decomposition */
+   );
+
+/** returns the subproblem master variables for the given subproblem */
+SCIP_EXPORT
+SCIP_VAR** SCIPbendersGetSubproblemMasterVars(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   int                   probnumber          /**< the subproblem number */
+   );
+
+/** returns the number of subproblem master variables for the given subproblem */
+SCIP_EXPORT
+int SCIPbendersGetNSubproblemMasterVars(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   int                   probnumber          /**< the subproblem number */
+   );
+
+/** returns the subproblem master variable data for the given subproblem */
+SCIP_EXPORT
+void SCIPbendersGetSubproblemMasterVarsData(
+   SCIP_BENDERS*         benders,            /**< Benders' decomposition */
+   int                   probnumber,         /**< the subproblem number */
+   SCIP_VAR***           vars,               /**< pointer to store the master variables, or NULL */
+   int*                  nvars,              /**< the number of master problem variables, or NULL */
+   int*                  nbinvars,           /**< the number of binary master problem variables, or NULL */
+   int*                  nintvars            /**< the number of integer master problem variables, or NULL */
    );
 
 /** stores the objective function value of the subproblem for use in cut generation */
@@ -282,7 +320,7 @@ SCIP_BENDERSCUT* SCIPfindBenderscut(
 
 
 /** returns the array of currently available Benders' cuts; active Benders' decomposition are in the first slots of
- * the array
+ *  the array
  */
 SCIP_EXPORT
 SCIP_BENDERSCUT** SCIPbendersGetBenderscuts(
@@ -374,7 +412,7 @@ void SCIPbendersSetSubproblemIsNonlinear(
    SCIP_Bool             isnonlinear         /**< flag to indicate whether the subproblem contains non-linear constraints */
    );
 
-/** returns whether the subproblem contains non-linear constraints. */
+/** returns whether the subproblem contains non-linear constraints */
 SCIP_EXPORT
 SCIP_Bool SCIPbendersSubproblemIsNonlinear(
    SCIP_BENDERS*         benders,            /**< Benders' decomposition */
@@ -394,15 +432,30 @@ void SCIPbendersSetMasterIsNonlinear(
    SCIP_Bool             isnonlinear         /**< flag to indicate whether the subproblem contains non-linear constraints */
    );
 
-/** returns whether the master problem contains non-linear constraints. */
+/** returns whether the master problem contains non-linear constraints */
 SCIP_EXPORT
 SCIP_Bool SCIPbendersMasterIsNonlinear(
+   SCIP_BENDERS*         benders             /**< Benders' decomposition */
+   );
+
+/** returns the objective type for the aggregation of the Benders' decomposition subproblem objectives */
+SCIP_EXPORT
+SCIP_BENDERSOBJTYPE SCIPbendersGetObjectiveType(
    SCIP_BENDERS*         benders             /**< Benders' decomposition */
    );
 
 /** returns the flag indicating that Benders' decomposition is in a cut strengthening round */
 SCIP_EXPORT
 SCIP_Bool SCIPbendersInStrengthenRound(
+   SCIP_BENDERS*         benders             /**< Benders' decomposition */
+   );
+
+/** returns whether at least one of the subproblems has been identified as infeasible.
+ *
+ *  NOTE: this is without any variable fixing being performed
+ */
+SCIP_EXPORT
+SCIP_Bool SCIPbendersSubproblemsAreInfeasible(
    SCIP_BENDERS*         benders             /**< Benders' decomposition */
    );
 
@@ -467,7 +520,7 @@ SCIP_Bool SCIPbendersSubproblemIsIndependent(
    int                   probnumber          /**< the subproblem number */
    );
 
-/** returns whether the subproblem is enabled, i.e. the subproblem is still solved in the solving loop. */
+/** returns whether the subproblem is enabled, i.e. the subproblem is still solved in the solving loop */
 SCIP_EXPORT
 SCIP_Bool SCIPbendersSubproblemIsEnabled(
    SCIP_BENDERS*         benders,            /**< Benders' decomposition */

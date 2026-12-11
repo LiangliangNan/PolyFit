@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -38,6 +38,7 @@
 #include "scip/visual.h"
 #include "scip/event.h"
 #include "scip/lp.h"
+#include "scip/lpexact.h"
 #include "scip/var.h"
 #include "scip/prob.h"
 #include "scip/sol.h"
@@ -46,8 +47,10 @@
 #include "scip/reopt.h"
 #include "scip/disp.h"
 #include "scip/struct_event.h"
+#include "scip/struct_lpexact.h"
 #include "scip/pub_message.h"
 #include "scip/pub_var.h"
+#include "scip/scip_message.h"
 #include "scip/scip_solvingstats.h"
 
 
@@ -150,8 +153,10 @@ SCIP_RETCODE SCIPprimalCreate(
    (*primal)->nbestsolsfound = 0;
    (*primal)->nlimbestsolsfound = 0;
    (*primal)->upperbound = SCIP_INVALID;
+   (*primal)->upperboundexact = NULL;
    (*primal)->cutoffbound = SCIP_INVALID;
    (*primal)->updateviolations = TRUE;
+   (*primal)->cutoffboundexact = NULL;
 
    return SCIP_OKAY;
 }
@@ -162,38 +167,20 @@ SCIP_RETCODE SCIPprimalFree(
    BMS_BLKMEM*           blkmem              /**< block memory */
    )
 {
-   int s;
-
    assert(primal != NULL);
    assert(*primal != NULL);
 
-   /* free temporary solution for storing current solution */
-   if( (*primal)->currentsol != NULL )
-   {
-      SCIP_CALL( SCIPsolFree(&(*primal)->currentsol, blkmem, *primal) );
-   }
-
-   /* free solution for storing primal ray */
-   if( (*primal)->primalray != NULL )
-   {
-      SCIP_CALL( SCIPsolFree(&(*primal)->primalray, blkmem, *primal) );
-   }
-
-   /* free feasible primal CIP solutions */
-   for( s = 0; s < (*primal)->nsols; ++s )
-   {
-      SCIP_CALL( SCIPsolFree(&(*primal)->sols[s], blkmem, *primal) );
-   }
-   /* free partial CIP solutions */
-   for( s = 0; s < (*primal)->npartialsols; ++s )
-   {
-      SCIP_CALL( SCIPsolFree(&(*primal)->partialsols[s], blkmem, *primal) );
-   }
-   assert((*primal)->nexistingsols == 0);
+   SCIP_CALL( SCIPprimalClear(*primal, blkmem) );
 
    BMSfreeMemoryArrayNull(&(*primal)->sols);
    BMSfreeMemoryArrayNull(&(*primal)->partialsols);
    BMSfreeMemoryArrayNull(&(*primal)->existingsols);
+   if( (*primal)->cutoffboundexact != NULL )
+   {
+      SCIPrationalFreeBlock(blkmem, &(*primal)->upperboundexact);
+      SCIPrationalFreeBlock(blkmem, &(*primal)->cutoffboundexact);
+   }
+
    BMSfreeMemory(primal);
 
    return SCIP_OKAY;
@@ -201,43 +188,50 @@ SCIP_RETCODE SCIPprimalFree(
 
 /** clears primal data */
 SCIP_RETCODE SCIPprimalClear(
-   SCIP_PRIMAL**         primal,             /**< pointer to primal data */
+   SCIP_PRIMAL*          primal,             /**< pointer to primal data */
    BMS_BLKMEM*           blkmem              /**< block memory */
    )
 {
    int s;
 
    assert(primal != NULL);
-   assert(*primal != NULL);
 
    /* free temporary solution for storing current solution */
-   if( (*primal)->currentsol != NULL )
+   if( primal->currentsol != NULL )
    {
-      SCIP_CALL( SCIPsolFree(&(*primal)->currentsol, blkmem, *primal) );
+      SCIP_CALL( SCIPsolFree(&primal->currentsol, blkmem, primal) );
    }
 
    /* free solution for storing primal ray */
-   if( (*primal)->primalray != NULL )
+   if( primal->primalray != NULL )
    {
-      SCIP_CALL( SCIPsolFree(&(*primal)->primalray, blkmem, *primal) );
+      SCIP_CALL( SCIPsolFree(&primal->primalray, blkmem, primal) );
    }
 
    /* free feasible primal CIP solutions */
-   for( s = 0; s < (*primal)->nsols; ++s )
+   for( s = 0; s < primal->nsols; ++s )
    {
-      SCIP_CALL( SCIPsolFree(&(*primal)->sols[s], blkmem, *primal) );
+      SCIP_CALL( SCIPsolFree(&primal->sols[s], blkmem, primal) );
    }
 
-   (*primal)->currentsol = NULL;
-   (*primal)->primalray = NULL;
-   (*primal)->nsols = 0;
-   (*primal)->nsolsfound = 0;
-   (*primal)->nlimsolsfound = 0;
-   (*primal)->nbestsolsfound = 0;
-   (*primal)->nlimbestsolsfound = 0;
-   (*primal)->upperbound = SCIP_INVALID;
-   (*primal)->cutoffbound = SCIP_INVALID;
-   (*primal)->updateviolations = TRUE;
+   /* free partial CIP solutions */
+   for( s = 0; s < primal->npartialsols; ++s )
+   {
+      SCIP_CALL( SCIPsolFree(&primal->partialsols[s], blkmem, primal) );
+   }
+   assert(primal->nexistingsols == 0);
+
+   primal->currentsol = NULL;
+   primal->primalray = NULL;
+   primal->nsols = 0;
+   primal->nsolsfound = 0;
+   primal->npartialsols = 0;
+   primal->nlimsolsfound = 0;
+   primal->nbestsolsfound = 0;
+   primal->nlimbestsolsfound = 0;
+   primal->upperbound = SCIP_INVALID;
+   primal->cutoffbound = SCIP_INVALID;
+   primal->updateviolations = TRUE;
 
    return SCIP_OKAY;
 }
@@ -277,8 +271,8 @@ SCIP_RETCODE primalSetCutoffbound(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
    SCIP_PROB*            prob,               /**< problem data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
@@ -294,11 +288,58 @@ SCIP_RETCODE primalSetCutoffbound(
 
    primal->cutoffbound = MIN(cutoffbound, primal->upperbound); /* get rid of numerical issues */
 
+   /* possibly update the exact cutoffbound */
+   if( set->exact_enable )
+   {
+      SCIP_RATIONAL* tmp;
+
+      SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &tmp) );
+      SCIPrationalSetReal(tmp, primal->cutoffbound);
+      if( SCIPrationalIsGT(primal->cutoffboundexact, tmp) )
+         SCIPrationalSetRational(primal->cutoffboundexact, tmp);
+      SCIPrationalFreeBuffer(set->buffer, &tmp);
+   }
+
    /* set cut off value in LP solver */
    SCIP_CALL( SCIPlpSetCutoffbound(lp, set, prob, primal->cutoffbound) );
 
    /* cut off leaves of the tree */
-   SCIP_CALL( SCIPtreeCutoff(tree, reopt, blkmem, set, stat, eventfilter, eventqueue, lp, primal->cutoffbound) );
+   SCIP_CALL( SCIPtreeCutoff(tree, reopt, blkmem, set, stat, eventqueue, eventfilter, lp, primal->cutoffbound) );
+
+   return SCIP_OKAY;
+}
+
+/** sets the cutoff bound in primal data and in LP solver */
+static
+SCIP_RETCODE primalSetCutoffboundExact(
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            prob,               /**< problem data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LP*              lp,                 /**< current LP data */
+   SCIP_RATIONAL*        cutoffbound         /**< new cutoff bound */
+   )
+{
+   assert(primal != NULL);
+   assert(SCIPrationalIsLEReal(cutoffbound, SCIPsetInfinity(set)));
+   assert(!SCIPtreeInRepropagation(tree));
+   assert(set->exact_enable);
+
+   SCIPrationalDebugMessage("changing exact cutoff bound from %q to %q\n", primal->cutoffboundexact, cutoffbound);
+
+   SCIPrationalMin(primal->cutoffboundexact, cutoffbound, primal->upperboundexact); /* get rid of numerical issues */
+   primal->cutoffbound = SCIPrationalRoundReal(primal->cutoffboundexact, SCIP_R_ROUND_UPWARDS);
+
+   /* set cut off value in LP solver */
+   SCIP_CALL( SCIPlpSetCutoffbound(lp, set, prob, primal->cutoffbound) );
+
+   /* cut off leaves of the tree */
+   SCIP_CALL( SCIPtreeCutoff(tree, reopt, blkmem, set, stat, eventqueue, eventfilter, lp, primal->cutoffbound) );
 
    return SCIP_OKAY;
 }
@@ -309,8 +350,8 @@ SCIP_RETCODE SCIPprimalSetCutoffbound(
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_PROB*            transprob,          /**< transformed problem data */
    SCIP_PROB*            origprob,           /**< original problem data */
    SCIP_TREE*            tree,               /**< branch and bound tree */
@@ -345,7 +386,7 @@ SCIP_RETCODE SCIPprimalSetCutoffbound(
       }
 
       /* update cutoff bound */
-      SCIP_CALL( primalSetCutoffbound(primal, blkmem, set, stat, transprob, eventfilter, eventqueue, tree, reopt, lp, cutoffbound) );
+      SCIP_CALL( primalSetCutoffbound(primal, blkmem, set, stat, transprob, eventqueue, eventfilter, tree, reopt, lp, cutoffbound) );
    }
    else if( cutoffbound > primal->cutoffbound )
    {
@@ -363,8 +404,8 @@ SCIP_RETCODE primalSetUpperbound(
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_PROB*            prob,               /**< transformed problem after presolve */
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
@@ -400,7 +441,7 @@ SCIP_RETCODE primalSetUpperbound(
    /* update cutoff bound */
    if( cutoffbound < primal->cutoffbound )
    {
-      SCIP_CALL( primalSetCutoffbound(primal, blkmem, set, stat, prob, eventfilter, eventqueue, tree, reopt, lp, cutoffbound) );
+      SCIP_CALL( primalSetCutoffbound(primal, blkmem, set, stat, prob, eventqueue, eventfilter, tree, reopt, lp, cutoffbound) );
    }
 
    /* update upper bound in visualization output */
@@ -413,13 +454,74 @@ SCIP_RETCODE primalSetUpperbound(
 }
 
 /** sets upper bound in primal data and in LP solver */
+static
+SCIP_RETCODE primalSetUpperboundExact(
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
+   SCIP_PROB*            prob,               /**< transformed problem after presolve */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LP*              lp,                 /**< current LP data */
+   SCIP_RATIONAL*        upperbound          /**< new upper bound */
+   )
+{
+   SCIP_RATIONAL* cutoffbound;
+
+   assert(primal != NULL);
+   assert(stat != NULL);
+   assert(set->exact_enable);
+   assert(SCIPrationalIsLEReal(upperbound, SCIPsetInfinity(set)));
+   assert(SCIPrationalIsLEReal(upperbound, primal->upperbound) || stat->nnodes == 0);
+
+   SCIPrationalDebugMessage("changing upper bound from %q to %q\n", primal->upperboundexact, upperbound);
+
+   SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &cutoffbound) );
+   SCIPrationalSetRational(primal->upperboundexact, upperbound);
+   primal->upperbound = SCIPrationalRoundReal(primal->upperboundexact, SCIP_R_ROUND_UPWARDS);
+
+   /* if objective value is always integral, the cutoff bound can be reduced to nearly the previous integer number */
+   if( SCIPprobIsObjIntegral(prob) && !SCIPrationalIsInfinity(upperbound) )
+   {
+      SCIP_Real delta;
+
+      delta = SCIPsetCutoffbounddelta(set);
+
+      SCIPrationalRoundInteger(cutoffbound, primal->upperboundexact, SCIP_R_ROUND_UPWARDS);
+      SCIPrationalDiffReal(cutoffbound, cutoffbound, 1.0);
+      SCIPrationalAddReal(cutoffbound, cutoffbound, delta);
+   }
+   else
+      SCIPrationalSetRational(cutoffbound, upperbound);
+
+   /* update cutoff bound */
+   if( SCIPrationalIsLT(cutoffbound, primal->cutoffboundexact) )
+   {
+      SCIP_CALL( primalSetCutoffboundExact(primal, blkmem, set, stat, prob, eventqueue, eventfilter, tree, reopt, lp, cutoffbound) );
+   }
+
+   /* update upper bound in visualization output */
+   if( SCIPtreeGetCurrentDepth(tree) >= 0 )
+   {
+      SCIPvisualUpperbound(stat->visual, set, stat, primal->upperbound);
+   }
+
+   SCIPrationalFreeBuffer(set->buffer, &cutoffbound);
+
+   return SCIP_OKAY;
+}
+
+/** sets upper bound in primal data and in LP solver */
 SCIP_RETCODE SCIPprimalSetUpperbound(
    SCIP_PRIMAL*          primal,             /**< primal data */
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_PROB*            prob,               /**< transformed problem after presolve */
    SCIP_TREE*            tree,               /**< branch and bound tree */
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
@@ -433,7 +535,7 @@ SCIP_RETCODE SCIPprimalSetUpperbound(
    if( upperbound < primal->upperbound )
    {
       /* update primal bound */
-      SCIP_CALL( primalSetUpperbound(primal, blkmem, set, stat, eventfilter, eventqueue, prob, tree, reopt, lp, upperbound) );
+      SCIP_CALL( primalSetUpperbound(primal, blkmem, set, stat, eventqueue, eventfilter, prob, tree, reopt, lp, upperbound) );
    }
    else if( upperbound > primal->upperbound )
    {
@@ -450,8 +552,8 @@ SCIP_RETCODE SCIPprimalUpdateObjlimit(
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_PROB*            transprob,          /**< transformed problem data */
    SCIP_PROB*            origprob,           /**< original problem data */
    SCIP_TREE*            tree,               /**< branch and bound tree */
@@ -472,13 +574,13 @@ SCIP_RETCODE SCIPprimalUpdateObjlimit(
    /* update the cutoff bound */
    if( objlimit < primal->cutoffbound )
    {
-      SCIP_CALL( primalSetCutoffbound(primal, blkmem, set, stat, transprob, eventfilter, eventqueue, tree, reopt, lp, objlimit) );
+      SCIP_CALL( primalSetCutoffbound(primal, blkmem, set, stat, transprob, eventqueue, eventfilter, tree, reopt, lp, objlimit) );
    }
 
    /* set new upper bound (and decrease cutoff bound, if objective value is always integral) */
    if( objlimit < primal->upperbound )
    {
-      SCIP_CALL( primalSetUpperbound(primal, blkmem, set, stat, eventfilter, eventqueue, transprob, tree, reopt, lp, objlimit) );
+      SCIP_CALL( primalSetUpperbound(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, tree, reopt, lp, objlimit) );
    }
 
    return SCIP_OKAY;
@@ -490,8 +592,8 @@ SCIP_RETCODE SCIPprimalUpdateObjoffset(
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_PROB*            transprob,          /**< tranformed problem data */
    SCIP_PROB*            origprob,           /**< original problem data */
    SCIP_TREE*            tree,               /**< branch and bound tree */
@@ -525,17 +627,90 @@ SCIP_RETCODE SCIPprimalUpdateObjoffset(
    }
 
    /* invalidate old upper bound */
-   SCIP_CALL( primalSetUpperbound(primal, blkmem, set, stat, eventfilter, eventqueue, transprob, tree, reopt, lp, SCIPsetInfinity(set)) );
+   SCIP_CALL( primalSetUpperbound(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, tree, reopt, lp, SCIPsetInfinity(set)) );
 
    /* reset the cutoff bound
     *
     * @note we might need to relax the bound since in presolving the objective correction of an
     *       aggregation is still in progress
     */
-   SCIP_CALL( primalSetCutoffbound(primal, blkmem, set, stat, transprob, eventfilter, eventqueue, tree, reopt, lp, upperbound) );
+   SCIP_CALL( primalSetCutoffbound(primal, blkmem, set, stat, transprob, eventqueue, eventfilter, tree, reopt, lp, upperbound) );
 
    /* set new upper bound (and decrease cutoff bound, if objective value is always integral) */
-   SCIP_CALL( primalSetUpperbound(primal, blkmem, set, stat, eventfilter, eventqueue, transprob, tree, reopt, lp, upperbound) );
+   SCIP_CALL( primalSetUpperbound(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, tree, reopt, lp, upperbound) );
+
+   return SCIP_OKAY;
+}
+
+/** recalculates upper bound and cutoff bound in primal data after a change of the problem's objective offset */
+SCIP_RETCODE SCIPprimalUpdateObjoffsetExact(
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
+   SCIP_PROB*            transprob,          /**< tranformed problem data */
+   SCIP_PROB*            origprob,           /**< original problem data */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LP*              lp                  /**< current LP data */
+   )
+{
+   SCIP_RATIONAL* upperbound;
+   SCIP_RATIONAL* tmp;
+   SCIP_RATIONAL* inf;
+
+   assert(primal != NULL);
+   assert(SCIPsetGetStage(set) <= SCIP_STAGE_PRESOLVED);
+
+   SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &tmp) );
+   SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &upperbound) );
+   SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &inf) );
+
+   /* recalculate internal objective limit */
+   SCIPrationalSetReal(tmp, SCIPprobGetObjlim(origprob, set));
+   SCIPrationalSetInfinity(inf);
+   SCIPprobInternObjvalExact(transprob, origprob, set, tmp, upperbound);
+
+   /* resort current primal solutions */
+   sortPrimalSols(primal, set, origprob, transprob);
+
+   /* compare objective limit to currently best solution */
+   if( primal->nsols > 0 )
+   {
+      SCIP_RATIONAL* obj;
+
+      SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &obj) );
+
+      assert(SCIPsolIsOriginal(primal->sols[0]));
+
+      if( !SCIPsolIsExact(primal->sols[0]) )
+         SCIPrationalSetReal(obj, SCIPsolGetObj(primal->sols[0], set, transprob, origprob));
+      else
+         SCIPsolGetObjExact(primal->sols[0], set, transprob, origprob, obj);
+
+      SCIPrationalMin(upperbound, upperbound, obj);
+
+      SCIPrationalFreeBuffer(set->buffer, &obj);
+   }
+
+   /* invalidate old upper bound */
+   SCIP_CALL( primalSetUpperboundExact(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, tree, reopt, lp, inf) );
+
+   /* reset the cutoff bound
+    *
+    * @note we might need to relax the bound since in presolving the objective correction of an
+    *       aggregation is still in progress
+    */
+   SCIP_CALL( primalSetCutoffboundExact(primal, blkmem, set, stat, transprob, eventqueue, eventfilter, tree, reopt, lp, upperbound) );
+
+   /* set new upper bound (and decrease cutoff bound, if objective value is always integral) */
+   SCIP_CALL( primalSetUpperboundExact(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, tree, reopt, lp, upperbound) );
+
+   SCIPrationalFreeBuffer(set->buffer, &inf);
+   SCIPrationalFreeBuffer(set->buffer, &upperbound);
+   SCIPrationalFreeBuffer(set->buffer, &tmp);
 
    return SCIP_OKAY;
 }
@@ -551,6 +726,7 @@ void SCIPprimalAddOrigObjoffset(
 
    assert(primal != NULL);
    assert(set != NULL);
+   assert(!set->exact_enable);
    assert(SCIPsetGetStage(set) == SCIP_STAGE_PROBLEM);
 
 #ifndef NDEBUG
@@ -569,6 +745,39 @@ void SCIPprimalAddOrigObjoffset(
    {
       assert(primal->existingsols[i] != NULL);
       SCIPsolOrigAddObjval(primal->existingsols[i], addval);
+   }
+}
+
+/** adds additional objective offset in original space to all existing solution (in original space) */
+void SCIPprimalAddOrigObjoffsetExact(
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_RATIONAL*        addval              /**< additional objective offset in original space */
+   )
+{
+   int i;
+
+   assert(primal != NULL);
+   assert(set != NULL);
+   assert(set->exact_enable);
+   assert(SCIPsetGetStage(set) == SCIP_STAGE_PROBLEM);
+
+#ifndef NDEBUG
+   assert(primal->nsols == 0 || SCIPsolGetOrigin(primal->sols[0]) == SCIP_SOLORIGIN_ORIGINAL);
+
+   /* check current order of primal solutions */
+   for( i = 1; i < primal->nsols; ++i )
+   {
+      assert(SCIPsolGetOrigin(primal->sols[i]) == SCIP_SOLORIGIN_ORIGINAL);
+      assert(SCIPsetIsLE(set, SCIPsolGetOrigObj(primal->sols[i-1]), SCIPsolGetOrigObj(primal->sols[i])));
+   }
+#endif
+
+   /* check current order of primal solutions */
+   for( i = 0; i < primal->nexistingsols; ++i )
+   {
+      assert(primal->existingsols[i] != NULL);
+      SCIPsolOrigAddObjvalExact(primal->existingsols[i], addval);
    }
 }
 
@@ -625,6 +834,26 @@ SCIP_RETCODE SCIPprimalUpdateRay(
    return SCIP_OKAY;
 }
 
+/** forward declaration; adds exact primal solution to solution storage at given position */
+static
+SCIP_RETCODE primalAddSolExact(
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            origprob,           /**< original problem */
+   SCIP_PROB*            transprob,          /**< transformed problem after presolve */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LPEXACT*         lpexact,            /**< current LP data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_SOL**            solptr,             /**< pointer to primal CIP solution */
+   int                   insertpos,          /**< position in solution storage to add solution to */
+   SCIP_Bool             replace             /**< should the solution at insertpos be replaced by the new solution? */
+   );
+
 /** adds primal solution to solution storage at given position */
 static
 SCIP_RETCODE primalAddSol(
@@ -639,14 +868,13 @@ SCIP_RETCODE primalAddSol(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_SOL**            solptr,             /**< pointer to primal CIP solution */
    int                   insertpos,          /**< position in solution storage to add solution to */
    SCIP_Bool             replace             /**< should the solution at insertpos be replaced by the new solution? */
    )
 {
    SCIP_SOL* sol;
-   /* cppcheck-suppress unassignedVariable */
    SCIP_EVENT event;
    SCIP_Real obj;
    int pos;
@@ -662,15 +890,58 @@ SCIP_RETCODE primalAddSol(
 
    sol = *solptr;
    assert(sol != NULL);
+
+   /* if the solution is added during presolving and it is not defined on original variables,
+    * presolving operations will destroy its validity, so we retransform it to the original space
+    */
+   if( set->stage < SCIP_STAGE_PRESOLVED && !SCIPsolIsOriginal(sol) )
+   {
+      SCIP_Bool hasinfval;
+
+      SCIP_CALL( SCIPsolUnlink(sol, set, transprob) );
+      SCIP_CALL( SCIPsolRetransform(sol, set, stat, origprob, transprob, &hasinfval) );
+   }
+
    obj = SCIPsolGetObj(sol, set, transprob, origprob);
+
+   if( set->exact_enable )
+   {
+      if( !SCIPsolIsExact(sol) )
+      {
+         if( SCIPsolGetOrigin(sol) == SCIP_SOLORIGIN_ORIGINAL )
+            SCIP_CALL( SCIPsolMakeExact(sol, blkmem, set, stat, origprob) );
+         else
+            SCIP_CALL( SCIPsolMakeExact(sol, blkmem, set, stat, transprob) );
+
+         SCIP_CALL( primalAddSolExact(primal, blkmem, set, messagehdlr, stat, origprob, transprob,
+               tree, reopt, lp->lpexact, eventqueue, eventfilter, solptr, insertpos, replace) );
+
+         return SCIP_OKAY;
+      }
+      else
+      {
+         SCIP_RATIONAL* objexact;
+
+         SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &objexact) );
+
+         SCIPsolGetObjExact(sol, set, transprob, origprob, objexact);
+
+         if( SCIPrationalIsLT(objexact, primal->upperboundexact) )
+         {
+            SCIP_CALL( primalSetUpperboundExact(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, tree, reopt, lp, objexact) );
+         }
+
+         SCIPrationalFreeBuffer(set->buffer, &objexact);
+      }
+   }
 
    SCIPsetDebugMsg(set, "insert primal solution %p with obj %g at position %d (replace=%u):\n",
       (void*)sol, obj, insertpos, replace);
 
    /* make sure that the primal bound is at least the lower bound */
-   if( ! SCIPsetIsInfinity(set, obj) && ! SCIPsetIsInfinity(set, -SCIPgetLowerbound(set->scip)) && SCIPsetIsFeasGT(set, SCIPgetLowerbound(set->scip), obj) )
+   if( !SCIPsetIsInfinity(set, obj) && !SCIPsetIsInfinity(set, -SCIPgetLowerbound(set->scip)) && SCIPsetIsFeasGT(set, SCIPgetLowerbound(set->scip), obj) )
    {
-      if( origprob->objsense == SCIP_OBJSENSE_MINIMIZE )
+      if( SCIPprobGetObjsense(origprob) == SCIP_OBJSENSE_MINIMIZE )
       {
          SCIPmessagePrintWarning(messagehdlr, "Dual bound %g is larger than the objective of the primal solution %g. The solution might not be optimal.\n",
             SCIPprobExternObjval(transprob, origprob, set, SCIPgetLowerbound(set->scip)), SCIPprobExternObjval(transprob, origprob, set, obj));
@@ -680,14 +951,27 @@ SCIP_RETCODE primalAddSol(
          SCIPmessagePrintWarning(messagehdlr, "Dual bound %g is smaller than the objective of the primal solution %g. The solution might not be optimal.\n",
             SCIPprobExternObjval(transprob, origprob, set, SCIPgetLowerbound(set->scip)), SCIPprobExternObjval(transprob, origprob, set, obj));
       }
+
 #ifdef WITH_DEBUG_SOLUTION
-      SCIPABORT();
+      /* check for missed debugsol cutoff */
+      if( SCIPdebugSolIsEnabled(set->scip) )
+      {
+         SCIP_SOL* debugsol;
+
+         SCIPdebugGetSol(set->scip, &debugsol);
+
+         if( SCIPprobGetObjsense(origprob) == SCIP_OBJSENSE_MINIMIZE )
+            assert(SCIPsetIsFeasLE(set, SCIPgetDualbound(set->scip), SCIPsolGetOrigObj(debugsol)));
+         else
+            assert(SCIPsetIsFeasGE(set, SCIPgetDualbound(set->scip), SCIPsolGetOrigObj(debugsol)));
+      }
 #endif
    }
 
    SCIPdebug( SCIP_CALL( SCIPsolPrint(sol, set, messagehdlr, stat, transprob, NULL, NULL, FALSE, FALSE) ) );
 
-#if 0 /* this is not a valid debug check, but can be used to track down numerical troubles */
+#ifdef SCIP_DISABLED_CODE
+   /* this is not a valid debug check, but can be used to track down numerical troubles */
 #ifndef NDEBUG
    /* check solution again completely
     * it fail for different reasons:
@@ -734,7 +1018,7 @@ SCIP_RETCODE primalAddSol(
    }
    else
    {
-      if( primal->nsols == set->limit_maxsol )
+      if( primal->nsols == set->limit_maxsol )  /* cppcheck-suppress knownConditionTrueFalse */
       {
          SCIP_CALL( SCIPsolFree(&primal->sols[set->limit_maxsol - 1], blkmem, primal) );
       }
@@ -793,11 +1077,14 @@ SCIP_RETCODE primalAddSol(
    /* check, if the global upper bound has to be updated */
    if( obj < primal->cutoffbound && insertpos == 0 )
    {
-      /* update the upper bound */
-      SCIP_CALL( SCIPprimalSetUpperbound(primal, blkmem, set, stat, eventfilter, eventqueue, transprob, tree, reopt, lp, obj) );
-
       /* issue BESTSOLFOUND event */
       SCIP_CALL( SCIPeventChgType(&event, SCIP_EVENTTYPE_BESTSOLFOUND) );
+      SCIP_CALL( SCIPeventChgSol(&event, sol) );
+      SCIP_CALL( SCIPeventProcess(&event, set, NULL, NULL, NULL, eventfilter) );
+
+      /* update the upper bound */
+      SCIP_CALL( SCIPprimalSetUpperbound(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, tree, reopt, lp, obj) );
+
       primal->nbestsolsfound++;
       stat->bestsolnode = stat->nnodes;
    }
@@ -805,9 +1092,9 @@ SCIP_RETCODE primalAddSol(
    {
       /* issue POORSOLFOUND event */
       SCIP_CALL( SCIPeventChgType(&event, SCIP_EVENTTYPE_POORSOLFOUND) );
+      SCIP_CALL( SCIPeventChgSol(&event, sol) );
+      SCIP_CALL( SCIPeventProcess(&event, set, NULL, NULL, NULL, eventfilter) );
    }
-   SCIP_CALL( SCIPeventChgSol(&event, sol) );
-   SCIP_CALL( SCIPeventProcess(&event, set, NULL, NULL, NULL, eventfilter) );
 
    /* display node information line */
    if( insertpos == 0 && !replace && set->stage >= SCIP_STAGE_SOLVING )
@@ -1042,7 +1329,7 @@ SCIP_Bool primalExistsSol(
 
       if( SCIPsolsAreEqual(sol, primal->sols[i], set, stat, origprob, transprob) )
       {
-         if( SCIPsolIsOriginal(primal->sols[i]) && !SCIPsolIsOriginal(sol) )
+         if( set->stage >= SCIP_STAGE_PRESOLVED && SCIPsolIsOriginal(primal->sols[i]) && !SCIPsolIsOriginal(sol) )
          {
             (*insertpos) = i;
             (*replace) = TRUE;
@@ -1061,14 +1348,14 @@ SCIP_Bool primalExistsSol(
       /* due to transferring the objective value of transformed solutions to the original space, small numerical errors might occur
        * which can lead to SCIPsetIsLE() failing in case of high absolute numbers
        */
-      assert( SCIPsetIsGE(set, solobj, obj) || (REALABS(obj) > 1e+13 * SCIPsetEpsilon(set) && SCIPsetIsFeasGE(set, solobj, obj)));
+      assert(SCIPsetIsGE(set, solobj, obj) || (REALABS(obj) > 1e+13 * SCIPsetEpsilon(set) && SCIPsetIsFeasGE(set, solobj, obj)));
 
       if( SCIPsetIsGT(set, solobj, obj) )
          break;
 
       if( SCIPsolsAreEqual(sol, primal->sols[i], set, stat, origprob, transprob) )
       {
-         if( SCIPsolIsOriginal(primal->sols[i]) && !SCIPsolIsOriginal(sol) )
+         if( set->stage >= SCIP_STAGE_PRESOLVED && SCIPsolIsOriginal(primal->sols[i]) && !SCIPsolIsOriginal(sol) )
          {
             (*insertpos) = i;
             (*replace) = TRUE;
@@ -1146,14 +1433,54 @@ SCIP_Bool solOfInterest(
                                               *   (e.g., because it lives in the original space) */
    )
 {
-   SCIP_Real obj;
+   SCIP_Bool solisacceptable;
 
-   obj = SCIPsolGetObj(sol, set, transprob, origprob);
+   /* in exact solving mode, we need to compare the exact objective value with the exact cutoff bound */
+   if( set->exact_enable )
+   {
+      SCIP_RATIONAL* objexact;
 
-   /* check if we are willing to check worse solutions; a solution is better if the objective is smaller than the
-    * current cutoff bound; solutions with infinite objective value are never accepted
-    */
-   if( (!set->misc_improvingsols || obj < primal->cutoffbound) && !SCIPsetIsInfinity(set, obj) )
+      SCIP_CALL_ABORT( SCIPrationalCreateBuffer(set->buffer, &objexact) );
+
+      /* We may arrive here with a floating-point solution without exact data when, e.g., a floating-point heuristic has
+       * found a solution and calls SCIPtrySol(). Before checking feasibility of this solution, solOfInterest() is
+       * called to avoid effort for checking suboptimal solutions. If we conclude TRUE here and the solution is found
+       * exactly feasible afterwards, then the exact data will be added and the objective value will be recomputed
+       * exactly. If the floating-point objective value in the else case is wrong, we may accept or reject solutions
+       * unnecessarily, but this will not lead to incorrect primal bounds or missing an optimal solution, because this
+       * should come in with SCIPsolIsExact() being true.
+       */
+      if( SCIPsolIsExact(sol) )
+         SCIPsolGetObjExact(sol, set, transprob, origprob, objexact);
+      else
+         SCIPrationalSetReal(objexact, SCIPsolGetObj(sol, set, transprob, origprob));
+
+      if( !SCIPrationalIsInfinity(objexact) )
+         solisacceptable = !set->exact_improvingsols || SCIPrationalIsLT(objexact, primal->cutoffboundexact);
+      else
+      {
+         solisacceptable = FALSE;
+         SCIPwarningMessage(set->scip, "Ignoring primal solution candidate with objective value beyond infinity threshold.\n");
+      }
+
+      SCIPrationalFreeBuffer(set->buffer, &objexact);
+   }
+   /* in real solving mode, we need to compare the real objective value with the real cutoff bound */
+   else
+   {
+      SCIP_Real obj = SCIPsolGetObj(sol, set, transprob, origprob);
+
+      if( !SCIPsetIsInfinity(set, obj) )
+         solisacceptable = !set->misc_improvingsols || obj < primal->cutoffbound;
+      else
+      {
+         solisacceptable = FALSE;
+         SCIPwarningMessage(set->scip, "Ignoring primal solution candidate with objective value beyond infinity threshold.\n");
+      }
+   }
+
+   /* a solution is acceptable if its objective is finite and either not cut off or non-improving solutions enabled */
+   if( solisacceptable )
    {
       /* find insert position for the solution */
       (*insertpos) = primalSearchSolPos(primal, set, transprob, origprob, sol);
@@ -1205,7 +1532,7 @@ SCIP_RETCODE SCIPprimalAddSol(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_SOL*             sol,                /**< primal CIP solution */
    SCIP_Bool*            stored              /**< stores whether given solution was good enough to keep */
    )
@@ -1244,8 +1571,16 @@ SCIP_RETCODE SCIPprimalAddSol(
       SCIP_CALL( SCIPsolCopy(&solcopy, blkmem, set, stat, primal, sol) );
 
       /* insert copied solution into solution storage */
-      SCIP_CALL( primalAddSol(primal, blkmem, set, messagehdlr, stat, origprob, transprob,
-            tree, reopt, lp, eventqueue, eventfilter, &solcopy, insertpos, replace) );
+      if( SCIPsolIsExact(sol) )
+      {
+         SCIP_CALL( primalAddSolExact(primal, blkmem, set, messagehdlr, stat, origprob, transprob,
+               tree, reopt, lp->lpexact, eventqueue, eventfilter, &solcopy, insertpos, replace) );
+      }
+      else
+      {
+         SCIP_CALL( primalAddSol(primal, blkmem, set, messagehdlr, stat, origprob, transprob,
+               tree, reopt, lp, eventqueue, eventfilter, &solcopy, insertpos, replace) );
+      }
 #ifdef SCIP_MORE_DEBUG
       for( i = 0; i < primal->nsols - 1; ++i )
       {
@@ -1273,7 +1608,7 @@ SCIP_RETCODE SCIPprimalAddSolFree(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_SOL**            sol,                /**< pointer to primal CIP solution; is cleared in function call */
    SCIP_Bool*            stored              /**< stores whether given solution was good enough to keep */
    )
@@ -1467,7 +1802,7 @@ SCIP_RETCODE SCIPprimalAddCurrentSol(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_HEUR*            heur,               /**< heuristic that found the solution (or NULL if it's from the tree) */
    SCIP_Bool*            stored              /**< stores whether given solution was good enough to keep */
    )
@@ -1497,7 +1832,7 @@ SCIP_RETCODE SCIPprimalTrySol(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_SOL*             sol,                /**< primal CIP solution */
    SCIP_Bool             printreason,        /**< Should all reasons of violations be printed? */
    SCIP_Bool             completely,         /**< Should all violations be checked? */
@@ -1520,7 +1855,7 @@ SCIP_RETCODE SCIPprimalTrySol(
    assert(stored != NULL);
 
    /* if we want to solve exactly, the constraint handlers cannot rely on the LP's feasibility */
-   checklprows = checklprows || set->misc_exactsolve;
+   checklprows = checklprows || set->exact_enable;
 
    insertpos = -1;
 
@@ -1567,7 +1902,7 @@ SCIP_RETCODE SCIPprimalTrySolFree(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_SOL**            sol,                /**< pointer to primal CIP solution; is cleared in function call */
    SCIP_Bool             printreason,        /**< Should all the reasons of violations be printed? */
    SCIP_Bool             completely,         /**< Should all violations be checked? */
@@ -1592,7 +1927,7 @@ SCIP_RETCODE SCIPprimalTrySolFree(
    *stored = FALSE;
 
    /* if we want to solve exactly, the constraint handlers cannot rely on the LP's feasibility */
-   checklprows = checklprows || set->misc_exactsolve;
+   checklprows = checklprows || set->exact_enable;
 
    insertpos = -1;
 
@@ -1641,7 +1976,7 @@ SCIP_RETCODE SCIPprimalTryCurrentSol(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_HEUR*            heur,               /**< heuristic that found the solution (or NULL if it's from the tree) */
    SCIP_Bool             printreason,        /**< Should all reasons of violations be printed? */
    SCIP_Bool             completely,         /**< Should all violations be checked? */
@@ -1744,8 +2079,8 @@ SCIP_RETCODE SCIPprimalRetransformSolutions(
    BMS_BLKMEM*           blkmem,             /**< block memory */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_PROB*            origprob,           /**< original problem */
    SCIP_PROB*            transprob,          /**< transformed problem */
    SCIP_TREE*            tree,               /**< branch and bound tree */
@@ -1780,7 +2115,7 @@ SCIP_RETCODE SCIPprimalRetransformSolutions(
       if( obj < primal->cutoffbound )
       {
          /* update the upper bound */
-         SCIP_CALL( SCIPprimalSetUpperbound(primal, blkmem, set, stat, eventfilter, eventqueue, transprob, tree, reopt, lp, obj) );
+         SCIP_CALL( SCIPprimalSetUpperbound(primal, blkmem, set, stat, eventqueue, eventfilter, transprob, tree, reopt, lp, obj) );
       }
    }
 
@@ -1801,7 +2136,7 @@ SCIP_RETCODE SCIPprimalTransformSol(
    SCIP_REOPT*           reopt,              /**< reoptimization data structure */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
-   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter,        /**< global event filter */
    SCIP_Real*            solvals,            /**< array for internal use to store solution values, or NULL;
                                               *   if the method is called multiple times in a row, an array with size >=
                                               *   number of active variables should be given for performance reasons */
@@ -1834,10 +2169,10 @@ SCIP_RETCODE SCIPprimalTransformSol(
    assert(solvalssize == 0 || solvals != NULL);
    assert(solvalssize == 0 || solvalset != NULL);
 
-   origvars = origprob->vars;
-   norigvars = origprob->nvars;
-   transvars = transprob->vars;
-   ntransvars = transprob->nvars;
+   origvars = SCIPprobGetVars(origprob);
+   norigvars = SCIPprobGetNVars(origprob);
+   transvars = SCIPprobGetVars(transprob);
+   ntransvars = SCIPprobGetNVars(transprob);
    assert(solvalssize == 0 || solvalssize >= ntransvars);
 
    SCIPsetDebugMsg(set, "try to transfer original solution %p with objective %g into the transformed problem space\n",
@@ -1981,4 +2316,192 @@ void SCIPprimalSetUpdateViolations(
    assert(primal != NULL);
 
    primal->updateviolations = updateviolations;
+}
+
+/** adds exact primal solution to solution storage at given position */
+static
+SCIP_RETCODE primalAddSolExact(
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            origprob,           /**< original problem */
+   SCIP_PROB*            transprob,          /**< transformed problem after presolve */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LPEXACT*         lpexact,            /**< current LP data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_SOL**            solptr,             /**< pointer to primal CIP solution */
+   int                   insertpos,          /**< position in solution storage to add solution to */
+   SCIP_Bool             replace             /**< should the solution at insertpos be replaced by the new solution? */
+   )
+{
+   SCIP_Bool stored;
+   SCIP_RATIONAL* obj;
+   SCIP_SOL* sol;
+
+   assert(primal != NULL);
+   assert(set != NULL);
+   assert(solptr != NULL);
+   assert(stat != NULL);
+   assert(transprob != NULL);
+   assert(origprob != NULL);
+   assert(0 <= insertpos && insertpos < set->limit_maxsol);
+   assert(tree == NULL || !SCIPtreeInRepropagation(tree));
+
+   sol = *solptr;
+   assert(sol != NULL);
+
+   SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &obj) );
+
+   SCIPsolGetObjExact(sol, set, transprob, origprob, obj);
+
+   SCIPsetDebugMsg(set, "insert exact primal solution %p with obj %g at position %d (replace=%u):\n",
+      (void*)sol, SCIPrationalGetReal(obj), insertpos, replace);
+
+   SCIPdebug( SCIP_CALL( SCIPsolPrintExact(sol, set, messagehdlr, stat, transprob, NULL, NULL, FALSE, FALSE) ) );
+
+   /* completely fill the solution's own value array to unlink it from the LP or pseudo solution */
+   SCIP_CALL( SCIPsolUnlinkExact(sol, set, transprob) );
+
+   SCIP_CALL( SCIPsolOverwriteFPSolWithExact(sol, set, stat, origprob, transprob, tree) );
+
+   /* note: we copy the solution so to not destroy the double-link between sol and fpsol */
+   SCIP_CALL( SCIPprimalAddSolFree(primal, blkmem, set, messagehdlr, stat,
+            origprob, transprob, tree, reopt,
+            lpexact->fplp, eventqueue, eventfilter, &sol, &stored) );
+
+   SCIPrationalFreeBuffer(set->buffer, &obj);
+
+   return SCIP_OKAY;
+}
+
+/** adds exact primal solution to solution storage, frees the solution afterwards */
+SCIP_RETCODE SCIPprimalTrySolFreeExact(
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            origprob,           /**< original problem */
+   SCIP_PROB*            transprob,          /**< transformed problem after presolve */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LPEXACT*         lpexact,            /**< current LP data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_SOL**            sol,                /**< pointer to primal CIP solution; is cleared in function call */
+   SCIP_Bool             printreason,        /**< Should all the reasons of violations be printed? */
+   SCIP_Bool             completely,         /**< Should all violations be checked? */
+   SCIP_Bool             checkbounds,        /**< Should the bounds of the variables be checked? */
+   SCIP_Bool             checkintegrality,   /**< Has integrality to be checked? */
+   SCIP_Bool             checklprows,        /**< Do constraints represented by rows in the current LP have to be checked? */
+   SCIP_Bool*            stored              /**< stores whether given solution was good enough to keep */
+   )
+{
+   SCIP_Bool replace = FALSE;
+   SCIP_Bool feasible;
+   int insertpos;
+
+   assert(primal != NULL);
+   assert(transprob != NULL);
+   assert(origprob != NULL);
+   assert(sol != NULL);
+   assert(*sol != NULL);
+   assert(stored != NULL);
+
+   insertpos = -1;
+
+   /* insert solution into solution storage */
+
+   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace) )
+   {
+      /* check solution for feasibility */
+      SCIP_CALL( SCIPsolCheck(*sol, set, messagehdlr, blkmem, stat, transprob, printreason, completely, checkbounds,
+            checkintegrality, checklprows, &feasible) );
+   }
+   else
+      feasible  = FALSE;
+
+   if( feasible )
+   {
+      SCIP_CALL( primalAddSolExact(primal, blkmem, set, messagehdlr, stat, origprob, transprob,
+            tree, reopt, lpexact, eventqueue, eventfilter, sol, insertpos, replace) );
+
+      /* clear the pointer, such that the user cannot access the solution anymore */
+      *sol = NULL;
+      *stored = TRUE;
+   }
+   else
+   {
+      SCIP_CALL( SCIPsolFree(sol, blkmem, primal) );
+      *stored = FALSE;
+   }
+
+   assert(*sol == NULL);
+
+   return SCIP_OKAY;
+}
+
+/** adds exact primal solution to solution storage by copying it and frees the solution afterwards */
+SCIP_RETCODE SCIPprimalAddSolFreeExact(
+   SCIP_PRIMAL*          primal,             /**< primal data */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_MESSAGEHDLR*     messagehdlr,        /**< message handler */
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_PROB*            origprob,           /**< original problem */
+   SCIP_PROB*            transprob,          /**< transformed problem after presolve */
+   SCIP_TREE*            tree,               /**< branch and bound tree */
+   SCIP_REOPT*           reopt,              /**< reoptimization data structure */
+   SCIP_LPEXACT*         lpexact,            /**< current exact LP data */
+   SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
+   SCIP_EVENTFILTER*     eventfilter,        /**< event filter for global (not variable dependent) events */
+   SCIP_SOL**            sol,                /**< primal CIP solution */
+   SCIP_Bool*            stored              /**< stores whether given solution was good enough to keep */
+   )
+{
+   SCIP_Bool replace;
+   int insertpos;
+
+   assert(primal != NULL);
+   assert(blkmem != NULL);
+   assert(set != NULL);
+   assert(messagehdlr != NULL);
+   assert(stat != NULL);
+   assert(origprob != NULL);
+   assert(transprob != NULL);
+   assert(tree != NULL);
+   assert(lpexact != NULL);
+   assert(eventqueue != NULL);
+   assert(eventfilter != NULL);
+   assert(*sol != NULL);
+   assert(stored != NULL);
+
+   insertpos = -1;
+
+   assert(!SCIPsolIsPartial(*sol));
+
+   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace) )
+   {
+      assert(insertpos >= 0 && insertpos < set->limit_maxsol);
+
+      /* insert copied solution into solution storage */
+      SCIP_CALL( primalAddSolExact(primal, blkmem, set, messagehdlr, stat, origprob, transprob,
+            tree, reopt, lpexact, eventqueue, eventfilter, sol, insertpos, replace) );
+      *stored = TRUE;
+      *sol = NULL;
+   }
+   else
+   {
+      /* the solution is too bad -> free it immediately */
+      SCIP_CALL( SCIPsolFree(sol, blkmem, primal) );
+
+      *stored = FALSE;
+   }
+   assert(*sol == NULL);
+
+   return SCIP_OKAY;
 }

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -63,7 +63,7 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define HEUR_NAME             "nlpdiving"
 #define HEUR_DESC             "NLP diving heuristic that chooses fixings w.r.t. the fractionalities"
@@ -150,6 +150,7 @@ struct SCIP_HeurData
 #endif
    SCIP_EVENTHDLR*       eventhdlr;          /**< event handler for bound change events */
    SCIP_RANDNUMGEN*      randnumgen;         /**< random number generator */
+   SCIP_HEURTIMING       inittiming;         /**< initial heuristic timing */
 };
 
 
@@ -482,7 +483,7 @@ SCIP_RETCODE chooseVeclenVar(
       score = (objdelta + SCIPsumepsilon(scip))/((SCIP_Real)nlocks+1.0);
 
       /* prefer decisions on binary variables */
-      if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY )
+      if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(var) )
          score *= 1000.0;
 
       /* prefer decisions on cover variables */
@@ -1457,8 +1458,9 @@ SCIP_DECL_EVENTEXEC(eventExecNlpdiving)
 
    assert(eventhdlr != NULL);
    assert(eventdata != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
    assert(event != NULL);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    heurdata = (SCIP_HEURDATA*)eventdata;
    assert(heurdata != NULL);
@@ -1514,7 +1516,8 @@ SCIP_DECL_HEURCOPY(heurCopyNlpdiving)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurNlpdiving(scip) );
@@ -1529,8 +1532,9 @@ SCIP_DECL_HEURFREE(heurFreeNlpdiving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -1549,7 +1553,8 @@ SCIP_DECL_HEURINIT(heurInitNlpdiving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -1583,7 +1588,8 @@ SCIP_DECL_HEUREXIT(heurExitNlpdiving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -1608,6 +1614,49 @@ SCIP_DECL_HEUREXIT(heurExitNlpdiving) /*lint --e{715}*/
 
    return SCIP_OKAY;
 }
+
+
+/** solving process initialization method of primal heuristic (called when branch and bound process is about to begin) */
+static
+SCIP_DECL_HEURINITSOL(heurInitsolNlpdiving)
+{  /*lint --e{715}*/
+   SCIP_HEURDATA* heurdata;
+
+   assert(heur != NULL);
+
+   /* get heuristic data */
+   heurdata = SCIPheurGetData(heur);
+   assert(heurdata != NULL);
+
+   /* store nlpdiving timing */
+   heurdata->inittiming = SCIPheurGetTimingmask(heur);
+
+   /* disable nlpdiving heuristic */
+   if( !SCIPisNLPConstructed(scip) || SCIPgetNNlpis(scip) == 0 )
+      SCIPheurSetTimingmask(heur, SCIP_HEURTIMING_NONE);
+
+   return SCIP_OKAY;
+}
+
+
+/** solving process deinitialization method of primal heuristic (called before branch and bound process data is freed) */
+static
+SCIP_DECL_HEUREXITSOL(heurExitsolNlpdiving)
+{  /*lint --e{715}*/
+   SCIP_HEURDATA* heurdata;
+
+   assert(heur != NULL);
+
+   /* get heuristic data */
+   heurdata = SCIPheurGetData(heur);
+   assert(heurdata != NULL);
+
+   /* reset nlpdiving timing */
+   SCIPheurSetTimingmask(heur, heurdata->inittiming);
+
+   return SCIP_OKAY;
+}
+
 
 /** execution method of primal heuristic */
 static
@@ -1643,6 +1692,10 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
    SCIP_Bool solvesubmip;
    SCIP_Longint ncalls;
    SCIP_Longint nsolsfound;
+   SCIP_VAR* backtrackvar;     /* (first) variable to fix differently in backtracking */
+   SCIP_Real backtrackvarval;  /* (fractional) value of backtrack variable */
+   SCIP_Bool backtrackroundup; /* whether variable should be rounded up in backtracking */
+   int backtrackdepth;         /* depth where to go when backtracking */
    int avgnnlpiterations;
    int maxnnlpiterations;
    int npseudocands;
@@ -1658,25 +1711,13 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
    int nfeasnlps;
    int bestcand;
    int c;
-   int       backtrackdepth;   /* depth where to go when backtracking */
-   SCIP_VAR* backtrackvar;     /* (first) variable to fix differently in backtracking */
-   SCIP_Real backtrackvarval;  /* (fractional) value of backtrack variable */
-   SCIP_Bool backtrackroundup; /* whether variable should be rounded up in backtracking */
 
-   backtrackdepth = -1;
-   backtrackvar = NULL;
-   backtrackvarval = 0.0;
-   backtrackroundup = FALSE;
-   bestsol = NULL;
-   pseudocandsnlpsol = NULL;
-   pseudocandslpsol = NULL;
-   covervars = NULL;
-
-   assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
-   /* assert(SCIPhasCurrentNodeLP(scip)); */
+   assert(SCIPisNLPConstructed(scip));
+   assert(SCIPgetNNlpis(scip) >= 1);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTRUN;
 
@@ -1684,11 +1725,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
    if( nodeinfeasible )
       return SCIP_OKAY;
 
-   /* only call heuristic, if an NLP relaxation has been constructed */
-   if( !SCIPisNLPConstructed(scip) || SCIPgetNNlpis(scip) == 0 )
-      return SCIP_OKAY;
-
-   /* only call heuristic, if the current node will not be cutoff, e.g., due to a (integer and NLP-)feasible LP solution */
+   /* only call heuristic if the current node will not be cutoff, e.g., due to a (integer and NLP-)feasible LP solution */
    if( SCIPisFeasGE(scip, SCIPgetLocalLowerbound(scip), SCIPgetUpperbound(scip)) )
       return SCIP_OKAY;
 
@@ -1696,7 +1733,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
    heurdata = SCIPheurGetData(heur);
    assert(heurdata != NULL);
 
-   /* do not call heuristic, if it barely succeded */
+   /* do not call heuristic if it barely succeded */
    if( (SCIPheurGetNSolsFound(heur) + 1.0) / (SCIP_Real)(SCIPheurGetNCalls(heur) + 1.0) < heurdata->minsuccquot )
       return SCIP_OKAY;
 
@@ -1708,7 +1745,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
 
    *result = SCIP_DIDNOTRUN;
 
-   /* only try to dive, if we are in the correct part of the tree, given by minreldepth and maxreldepth */
+   /* only try to dive if we are in the correct part of the tree, given by minreldepth and maxreldepth */
    depth = SCIPgetDepth(scip);
    maxdepth = SCIPgetMaxDepth(scip);
    maxdepth = MAX(maxdepth, 30);
@@ -1723,7 +1760,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
    maxnnlpiterations = heurdata->maxnlpiterabs;
    maxnnlpiterations += (int)((1.0 + 10.0*(nsolsfound+1.0)/(ncalls+1.0)) * heurdata->maxnlpiterrel);
 
-   /* don't try to dive, if we took too many NLP iterations during diving */
+   /* don't try to dive if we took too many NLP iterations during diving */
    if( heurdata->nnlpiterations >= maxnnlpiterations )
       return SCIP_OKAY;
 
@@ -1731,7 +1768,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
    avgnnlpiterations = (int)(heurdata->nnlpiterations / MAX(ncalls, 1.0));
    maxnnlpiterations = (int)MAX((SCIP_Real) maxnnlpiterations, (SCIP_Real) heurdata->nnlpiterations + 1.2*avgnnlpiterations);
 
-   /* don't try to dive, if there are no unfixed discrete variables */
+   /* don't try to dive if there are no unfixed discrete variables */
    SCIP_CALL( SCIPgetPseudoBranchCands(scip, NULL, &npseudocands, NULL) );
    if( npseudocands == 0 )
       return SCIP_OKAY;
@@ -1741,7 +1778,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
    /* set starting point to lp solution */
    SCIP_CALL( SCIPsetNLPInitialGuessSol(scip, NULL) );
 
-   /* solve NLP relaxation, if not solved already */
+   /* solve NLP relaxation if not solved already */
    nlpsolstat = SCIPgetNLPSolstat(scip);
    if( nlpsolstat > SCIP_NLPSOLSTAT_FEASIBLE )
    {
@@ -1870,10 +1907,20 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
       searchbound = SCIPceil(scip, searchbound);
 
    /* calculate the maximal diving depth: 10 * min{number of integer variables, max depth} */
-   maxdivedepth = SCIPgetNBinVars(scip) + SCIPgetNIntVars(scip);
+   maxdivedepth = SCIPgetNVars(scip) - SCIPgetNContVars(scip) - SCIPgetNContImplVars(scip);
+   assert(maxdivedepth >= 0);
    maxdivedepth = MIN(maxdivedepth, maxdepth);
    maxdivedepth *= 10;
 
+   /* initialize local variables */
+   backtrackdepth = -1;
+   backtrackvar = NULL;
+   backtrackvarval = 0.0;
+   backtrackroundup = FALSE;
+   bestsol = NULL;
+   pseudocandsnlpsol = NULL;
+   pseudocandslpsol = NULL;
+   covervars = NULL;
    covercomputed = FALSE;
    varincover = NULL;
 
@@ -1896,12 +1943,14 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
          memorylimit -= SCIPgetMemExternEstim(scip)/1048576.0;
       }
 
-      /* compute cover */
+      /* compute cover; use local bounds; only cover "and" and nonlinear constraints (no bounddisjunction or indicator),
+       * including convex constraints */
       ncovervars = -1;
       SCIP_CALL( SCIPallocBufferArray(scip, &covervars, SCIPgetNVars(scip)) );
       if( memorylimit > 2.0*SCIPgetMemExternEstim(scip)/1048576.0 && timelimit > 0.05 )
       {
-         SCIP_CALL( SCIPcomputeCoverUndercover(scip, &ncovervars, covervars, timelimit, memorylimit, SCIPinfinity(scip), FALSE, FALSE, FALSE, 'u', &covercomputed) );
+         SCIP_CALL( SCIPcomputeCoverUndercover(scip, &ncovervars, covervars, timelimit, memorylimit, SCIPinfinity(scip),
+               FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, 'u', &covercomputed) );
       }
 
       if( covercomputed )
@@ -1916,7 +1965,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
          for( c = 0; c < ncovervars; c++ )
          {
             /* insert variable into hash map */
-            if( SCIPvarGetType(covervars[c]) < SCIP_VARTYPE_IMPLINT )
+            if( SCIPvarGetType(covervars[c]) != SCIP_VARTYPE_CONTINUOUS )
             {
                assert(!SCIPhashmapExists(varincover, covervars[c]));
                SCIP_CALL( SCIPhashmapInsertInt(varincover, covervars[c], c+1) );
@@ -2124,7 +2173,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
             assert(backtrackvar != NULL);
 
             /* if the variable is already fixed or if the solution value is outside the domain, numerical troubles may have
-             * occured or variable was fixed by propagation while backtracking => Abort diving!
+             * occurred or variable was fixed by propagation while backtracking => Abort diving!
              */
             if( SCIPvarGetLbLocal(backtrackvar) >= SCIPvarGetUbLocal(backtrackvar) - 0.5 )
             {
@@ -2172,7 +2221,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
             assert(var != NULL);
 
             /* if the variable is already fixed or if the solution value is outside the domain, numerical troubles may have
-             * occured or variable was fixed by propagation while backtracking => Abort diving!
+             * occurred or variable was fixed by propagation while backtracking => Abort diving!
              */
             if( SCIPvarGetLbLocal(var) >= SCIPvarGetUbLocal(var) - 0.5 )
             {
@@ -2281,7 +2330,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
                      nlpsolval = SCIPvarGetNLPSol(covervars[c]);
                      nlpsolval = MIN(nlpsolval,ub);
                      nlpsolval = MAX(nlpsolval,lb);
-                     assert(SCIPvarGetType(covervars[c]) >= SCIP_VARTYPE_IMPLINT || SCIPisFeasIntegral(scip, nlpsolval));
+                     assert(SCIPvarGetType(covervars[c]) == SCIP_VARTYPE_CONTINUOUS || SCIPisFeasIntegral(scip, nlpsolval));
 
                      /* open a new probing node if this will not exceed the maximal tree depth,
                       * otherwise fix all the remaining variables at the same probing node
@@ -2301,7 +2350,9 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
                      if( SCIPisLbBetter(scip, nlpsolval, lb, ub) )
                      {
                         SCIP_CALL( SCIPchgVarLbProbing(scip, covervars[c], nlpsolval) );
-                        /* if covervar was implicit integer and fractional, then nlpsolval may be below lower bound now, so adjust to new bound */
+                        /* if covervar was continuous implied integral and fractional, then nlpsolval may be below
+                         * lower bound now, so adjust to new bound
+                         */
                         nlpsolval = MAX(nlpsolval, SCIPvarGetLbLocal(covervars[c])); /*lint !e666*/
                      }
                      if( SCIPisUbBetter(scip, nlpsolval, lb, ub) )
@@ -2324,7 +2375,7 @@ SCIP_DECL_HEUREXEC(heurExecNlpdiving)
                SCIP_Bool success;
                success = FALSE;
 
-               SCIP_CALL( solveSubMIP(scip, heur, covervars, ncovervars, &success));
+               SCIP_CALL( solveSubMIP(scip, heur, covervars, ncovervars, &success) );
                if( success )
                   *result = SCIP_FOUNDSOL;
                backtracked = TRUE; /* to avoid backtracking */
@@ -2669,6 +2720,7 @@ SCIP_RETCODE SCIPincludeHeurNlpdiving(
 
    /* create heuristic data */
    SCIP_CALL( SCIPallocBlockMemory(scip, &heurdata) );
+   heurdata->inittiming = HEUR_TIMING;
 
    /* include heuristic */
    SCIP_CALL( SCIPincludeHeurBasic(scip, &heur, HEUR_NAME, HEUR_DESC, HEUR_DISPCHAR, HEUR_PRIORITY, HEUR_FREQ, HEUR_FREQOFS,
@@ -2679,6 +2731,8 @@ SCIP_RETCODE SCIPincludeHeurNlpdiving(
    SCIP_CALL( SCIPsetHeurFree(scip, heur, heurFreeNlpdiving) );
    SCIP_CALL( SCIPsetHeurInit(scip, heur, heurInitNlpdiving) );
    SCIP_CALL( SCIPsetHeurExit(scip, heur, heurExitNlpdiving) );
+   SCIP_CALL( SCIPsetHeurInitsol(scip, heur, heurInitsolNlpdiving) );
+   SCIP_CALL( SCIPsetHeurExitsol(scip, heur, heurExitsolNlpdiving) );
 
    /* get event handler for bound change events */
    heurdata->eventhdlr = NULL;

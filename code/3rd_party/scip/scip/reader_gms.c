@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -34,6 +34,7 @@
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "blockmemshell/memory.h"
+#include "scip/cons_and.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/cons_indicator.h"
 #include "scip/cons_knapsack.h"
@@ -58,7 +59,6 @@
 #include "scip/scip_reader.h"
 #include "scip/scip_var.h"
 #include "scip/expr_abs.h"
-#include <string.h>
 
 
 #define READER_NAME             "gmsreader"
@@ -72,7 +72,6 @@
 #define GMS_PRINTLEN         100
 #define GMS_DEFAULT_BIGM     1e+6
 #define GMS_DEFAULT_INDICATORREFORM 's'
-#define GMS_DEFAULT_SIGNPOWER FALSE
 
 /*
  * Local methods (for writing)
@@ -107,7 +106,7 @@ SCIP_RETCODE getActiveVariables(
 
    if( transformed )
    {
-      SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *varssize, constant, &requiredsize, TRUE) );
+      SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *varssize, constant, &requiredsize) );
 
       if( requiredsize > *varssize )
       {
@@ -115,9 +114,10 @@ SCIP_RETCODE getActiveVariables(
          SCIP_CALL( SCIPreallocBufferArray(scip, vars, *varssize) );
          SCIP_CALL( SCIPreallocBufferArray(scip, scalars, *varssize) );
 
-         SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *varssize, constant, &requiredsize, TRUE) );
+         SCIP_CALL( SCIPgetProbvarLinearSum(scip, *vars, *scalars, nvars, *varssize, constant, &requiredsize) );
          assert(requiredsize <= *varssize);
       }
+      assert(requiredsize == *nvars);
    }
    else
    {
@@ -207,7 +207,7 @@ void appendLine(
    assert( strlen(linebuffer) + strlen(extension) < GMS_MAX_PRINTLEN );
 
    /* NOTE: avoid
-    *   sprintf(linebuffer, "%s%s", linebuffer, extension); 
+    *   sprintf(linebuffer, "%s%s", linebuffer, extension);
     * because of overlapping memory areas in memcpy used in sprintf.
     */
    len = strlen(linebuffer);
@@ -546,7 +546,7 @@ SCIP_RETCODE printLinearCons(
       return SCIP_OKAY;
 
    nactivevars = nvars;
-   if( nvars > 0 ) 
+   if( nvars > 0 )
    {
       /* duplicate variable and value array */
       SCIP_CALL( SCIPduplicateBufferArray(scip, &activevars, vars, nactivevars) );
@@ -573,7 +573,7 @@ SCIP_RETCODE printLinearCons(
       assert( !SCIPisInfinity(scip, rhs) );
 
       /* print equality constraint */
-      SCIP_CALL( printLinearRow(scip, file, rowname, "", "=e=", 
+      SCIP_CALL( printLinearRow(scip, file, rowname, "", "=e=",
             nactivevars, activevars, activevals, rhs - activeconstant) );
    }
    else
@@ -793,6 +793,161 @@ SCIP_RETCODE printSOSCons(
    return SCIP_OKAY;
 }
 
+/** print "and" constraint using a product of binary variables (performing retransformation to active variables) */
+static
+SCIP_RETCODE printAndCons(
+   SCIP*                 scip,               /**< SCIP data structure */
+   FILE*                 file,               /**< output file (or NULL for standard output) */
+   const char*           rowname,            /**< row name */
+   int                   nvars,              /**< number of variables in and */
+   SCIP_VAR**            vars,               /**< variables in and */
+   SCIP_VAR*             resultant,          /**< resultant variable */
+   SCIP_Bool             transformed         /**< transformed constraint? */
+   )
+{
+   char linebuffer[GMS_MAX_PRINTLEN+1] = { '\0' };
+   int linecnt;
+   char name[GMS_MAX_NAMELEN];
+   char buffer[GMS_MAX_PRINTLEN];
+   SCIP_VAR** activevars = NULL;
+   SCIP_Real* activecoefs = NULL;
+   int nactivevars;
+   int activevarssize;
+   SCIP_Real activeconstant = 0.0;
+   SCIP_Bool needsign;
+   int i, v;
+
+   assert( scip != NULL );
+   assert( strlen(rowname) > 0 );
+   assert( vars != NULL );
+   assert( nvars > 0 );
+   assert( resultant != NULL );
+
+   activevarssize = 5;
+   SCIP_CALL( SCIPallocBufferArray(scip, &activevars, activevarssize) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &activecoefs, activevarssize) );
+
+   clearLine(linebuffer, &linecnt);
+
+   /* start each line with a space */
+   appendLine(scip, file, linebuffer, &linecnt, " ");
+
+   /* print equation name */
+   (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, "%s ..", rowname);
+   SCIP_CALL( printConformName(scip, name, GMS_MAX_NAMELEN, buffer) );
+   appendLine(scip, file, linebuffer, &linecnt, name);
+
+   for( v = 0; v < nvars; ++v )
+   {
+      /* if we start a new line, tab this line */
+      if( linecnt == 0 )
+         appendLine(scip, file, linebuffer, &linecnt, "     ");
+
+      activevars[0] = vars[v];
+      activecoefs[0] = 1.0;
+      nactivevars = 1;
+
+      SCIP_CALL( getActiveVariables(scip, &activevars, &activecoefs, &nactivevars, &activevarssize, &activeconstant, transformed) );
+
+      if( nactivevars == 1 && activecoefs[0] == 1.0 && activeconstant == 0.0 )
+      {
+         buffer[0] = ' ';
+         SCIP_CALL( printConformName(scip, buffer+1, GMS_MAX_NAMELEN, SCIPvarGetName(activevars[0])) );
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
+      }
+      else
+      {
+         appendLine(scip, file, linebuffer, &linecnt, " (");
+
+         needsign = FALSE;
+         if( activeconstant != 0.0 )
+         {
+            (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, "%.15g", activeconstant);
+            appendLine(scip, file, linebuffer, &linecnt, buffer);
+            needsign = TRUE;
+         }
+
+         for( i = 0; i < nactivevars; ++i )
+         {
+            if( REALABS(activecoefs[i]) != 1.0 )
+            {
+               (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, needsign ? "%+.15g*" : "%.15g*", activecoefs[i]);
+               appendLine(scip, file, linebuffer, &linecnt, buffer);
+            }
+            else if( activecoefs[i] == 1.0 && needsign )
+            {
+               appendLine(scip, file, linebuffer, &linecnt, "+");
+            }
+            else if( activecoefs[i] == -1.0 )
+            {
+               appendLine(scip, file, linebuffer, &linecnt, "-");
+            }
+
+            SCIP_CALL( printConformName(scip, name, GMS_MAX_NAMELEN, SCIPvarGetName(activevars[i])) );
+            appendLine(scip, file, linebuffer, &linecnt, name);
+
+            needsign = TRUE;
+         }
+
+         appendLine(scip, file, linebuffer, &linecnt, ")");
+      }
+
+      if( v < nvars - 1 )
+         appendLine(scip, file, linebuffer, &linecnt, " *");
+   }
+
+   /* if we start a new line, tab this line */
+   if( linecnt == 0 )
+      appendLine(scip, file, linebuffer, &linecnt, "     ");
+
+   /* print right hand side */
+   appendLine(scip, file, linebuffer, &linecnt, " =e= ");
+
+   activevars[0] = resultant;
+   activecoefs[0] = 1.0;
+   nactivevars = 1;
+
+   SCIP_CALL( getActiveVariables(scip, &activevars, &activecoefs, &nactivevars, &activevarssize, &activeconstant, transformed) );
+
+   needsign = FALSE;
+   if( activeconstant != 0.0 )
+   {
+      (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, "%.15g", activeconstant);
+      appendLine(scip, file, linebuffer, &linecnt, buffer);
+      needsign = TRUE;
+   }
+
+   for( i = 0; i < nactivevars; ++i )
+   {
+      if( REALABS(activecoefs[i]) != 1.0 )
+      {
+         (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, needsign ? "%+.15g*" : "%.15g*", activecoefs[i]);
+         appendLine(scip, file, linebuffer, &linecnt, buffer);
+      }
+      else if( activecoefs[i] == 1.0 && needsign )
+      {
+         appendLine(scip, file, linebuffer, &linecnt, "+");
+      }
+      else if( activecoefs[i] == -1.0 )
+      {
+         appendLine(scip, file, linebuffer, &linecnt, "-");
+      }
+
+      SCIP_CALL( printConformName(scip, name, GMS_MAX_NAMELEN, SCIPvarGetName(activevars[i])) );
+      appendLine(scip, file, linebuffer, &linecnt, name);
+
+      needsign = TRUE;
+   }
+
+   appendLine(scip, file, linebuffer, &linecnt, ";");
+   endLine(scip, file, linebuffer, &linecnt);
+
+   SCIPfreeBufferArray(scip, &activecoefs);
+   SCIPfreeBufferArray(scip, &activevars);
+
+   return SCIP_OKAY;
+}
+
 /** prints expression in GAMS format to file stream */
 static
 SCIP_RETCODE printExpr(
@@ -917,7 +1072,7 @@ SCIP_RETCODE printExpr(
                      SCIPinfoMessage(scip, file, "-");
                   }
 
-                  SCIP_CALL( printConformName(scip, varname, GMS_MAX_NAMELEN, SCIPvarGetName(activevars[0])) );
+                  SCIP_CALL( printConformName(scip, varname, GMS_MAX_NAMELEN, SCIPvarGetName(activevars[i])) );
                   SCIPinfoMessage(scip, file, "%s", varname);
 
                   needsign = TRUE;
@@ -954,7 +1109,7 @@ SCIP_RETCODE printExpr(
             if( stage == SCIP_EXPRITER_ENTEREXPR )
                SCIPinfoMessage(scip, file, "power(");
             else if( stage == SCIP_EXPRITER_LEAVEEXPR )
-               SCIPinfoMessage(scip, file, ",%g)", exponent);
+               SCIPinfoMessage(scip, file, ",%.15g)", exponent);
             /* if power but not square, then we are no longer quadratic */
             *nqcons = FALSE;
          }
@@ -1155,7 +1310,7 @@ SCIP_RETCODE checkVarnames(
 
       if( strlen(SCIPvarGetName(var)) > GMS_MAX_NAMELEN )
       {
-         SCIPwarningMessage(scip, "there is a variable name which has to be cut down to %d characters; GAMS model might be corrupted.\n", 
+         SCIPwarningMessage(scip, "there is a variable name which has to be cut down to %d characters; GAMS model might be corrupted.\n",
             GMS_MAX_NAMELEN - 1);
          break;
       }
@@ -1263,7 +1418,8 @@ SCIP_DECL_READERCOPY(readerCopyGms)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderGms(scip) );
@@ -1302,10 +1458,6 @@ SCIP_RETCODE SCIPincludeReaderGms(
 
    /* add gms reader parameters for writing routines*/
    SCIP_CALL( SCIPaddBoolParam(scip,
-         "reading/gmsreader/freeints", "have integer variables no upper bound by default (depending on GAMS version)?",
-         NULL, FALSE, FALSE, NULL, NULL) );
-
-   SCIP_CALL( SCIPaddBoolParam(scip,
          "reading/gmsreader/replaceforbiddenchars", "shall characters '#', '*', '+', '/', and '-' in variable and constraint names be replaced by '_'?",
          NULL, FALSE, FALSE, NULL, NULL) );
 
@@ -1316,10 +1468,6 @@ SCIP_RETCODE SCIPincludeReaderGms(
    SCIP_CALL( SCIPaddCharParam(scip,
          "reading/gmsreader/indicatorreform", "which reformulation to use for indicator constraints: 'b'ig-M, 's'os1",
          NULL, FALSE, GMS_DEFAULT_INDICATORREFORM, "bs", NULL, NULL) );
-
-   SCIP_CALL( SCIPaddBoolParam(scip,
-         "reading/gmsreader/signpower", "is it allowed to use the gams function signpower(x,a)?",
-         NULL, FALSE, GMS_DEFAULT_SIGNPOWER, NULL, NULL) );
 
    return SCIP_OKAY;
 }
@@ -1370,7 +1518,6 @@ SCIP_RETCODE SCIPwriteGms(
    SCIP_VAR* objvar;
    SCIP_Real lb;
    SCIP_Real ub;
-   SCIP_Bool freeints;
    SCIP_Bool nondefbounds;
    SCIP_Bool nlcons = FALSE;  /* whether there are nonlinear constraints */
    SCIP_Bool nqcons = TRUE;   /* whether nonlinear constraints are at most quadratic */
@@ -1378,18 +1525,17 @@ SCIP_RETCODE SCIPwriteGms(
    SCIP_Bool discrete;
    SCIP_Bool rangedrow;
    SCIP_Bool indicatorsosdef;
-   SCIP_Bool signpowerallowed;
    SCIP_Bool needcomma;
 
-   assert( scip != NULL );
-   assert( vars != NULL || nvars == 0 );
+   SCIP_VARTYPE vartype;
+   int implintlevel;
+   int nintegers = nvars - ncontvars;
+   assert(nintegers >= 0);
 
    /* check if the variable names are not too long */
    SCIP_CALL( checkVarnames(scip, vars, nvars) );
    /* check if the constraint names are too long */
    SCIP_CALL( checkConsnames(scip, conss, nconss, transformed) );
-
-   SCIP_CALL( SCIPgetBoolParam(scip, "reading/gmsreader/signpower", &signpowerallowed) );
 
    /* check if the objective is a single continuous variable, so we would not have to introduce an auxiliary variable
     * for GAMS
@@ -1399,7 +1545,9 @@ SCIP_RETCODE SCIPwriteGms(
    {
       for( v = 0; v < nvars; ++v )
       {
-         if( SCIPvarGetObj(vars[v]) == 0.0 ) /*lint !e613*/
+         var = vars[v];
+
+         if( SCIPvarGetObj(var) == 0.0 ) /*lint !e613*/
             continue;
 
          if( objvar == NULL )
@@ -1407,11 +1555,10 @@ SCIP_RETCODE SCIPwriteGms(
             /* first variable with nonzero obj coefficient
              * if not active or having coefficient != 1.0, or being binary/integer, then give up
              */
-            if( !SCIPvarIsActive(vars[v]) || SCIPvarGetObj(vars[v]) != 1.0 ||
-               SCIPvarGetType(vars[v]) < SCIP_VARTYPE_IMPLINT ) /*lint !e613*/
+            if( !SCIPvarIsActive(var) || SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS || SCIPvarGetObj(var) != 1.0 ) /*lint !e613*/
                break;
 
-            objvar = vars[v]; /*lint !e613*/
+            objvar = var; /*lint !e613*/
          }
          else
          {
@@ -1421,6 +1568,11 @@ SCIP_RETCODE SCIPwriteGms(
          }
       }
    }
+
+   /* adjust written integrality constraints on implied integral variables based on the implied integral level */
+   SCIP_CALL( SCIPgetIntParam(scip, "write/implintlevel", &implintlevel) );
+   assert(implintlevel >= -2);
+   assert(implintlevel <= 2);
 
    /* print statistics as comment to file */
    SCIPinfoMessage(scip, file, "$OFFLISTING\n");
@@ -1447,8 +1599,7 @@ SCIP_RETCODE SCIPwriteGms(
    /* "model" variables */
    for( v = 0; v < nvars; ++v )
    {
-      var = vars[v]; /*lint !e613*/
-      assert( var != NULL );
+      var = vars[v];
 
       SCIP_CALL( printConformName(scip, varname, GMS_MAX_NAMELEN, SCIPvarGetName(var)) );
       (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, " %s%c", varname, (v < nvars - 1) ? ',' : ';');
@@ -1456,62 +1607,104 @@ SCIP_RETCODE SCIPwriteGms(
 
       if( (linecnt > 0 && (v == nbinvars - 1 || v == nbinvars + nintvars - 1 ||
             v == nbinvars + nintvars + nimplvars - 1)) || v == nvars - 1 )
-      {
          endLine(scip, file, linebuffer, &linecnt);
-         clearLine(linebuffer, &linecnt);
-      }
    }
 
    SCIPinfoMessage(scip, file, "\n");
+   discrete = FALSE;
 
    /* declare binary variables if present */
-   if( nbinvars > 0 )
    {
-      SCIPinfoMessage(scip, file, "Binary variables\n");
-      clearLine(linebuffer, &linecnt);
+      SCIP_Bool initial = TRUE;
 
-      for( v = 0; v < nbinvars; ++v )
+      /* output active variables */
+      for( v = 0; v < nintegers; ++v )
       {
-         var = vars[v]; /*lint !e613*/
+         var = vars[v];
+
+         if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+            continue;
+
+         if( initial )
+            SCIPinfoMessage(scip, file, "Binary variables\n");
 
          SCIP_CALL( printConformName(scip, varname, GMS_MAX_NAMELEN, SCIPvarGetName(var)) );
-         (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, " %s%s", varname, (v < nbinvars - 1) ? "," : ";");
-
+         (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, initial ? " %s" : ", %s", varname);
          appendLine(scip, file, linebuffer, &linecnt, buffer);
+         initial = FALSE;
       }
 
-      endLine(scip, file, linebuffer, &linecnt);
-      SCIPinfoMessage(scip, file, "\n");
+      if( !initial )
+      {
+         appendLine(scip, file, linebuffer, &linecnt, ";\n");
+         endLine(scip, file, linebuffer, &linecnt);
+         discrete = TRUE;
+      }
    }
 
    /* declare integer variables if present */
-   if( nintvars > 0 )
    {
-      SCIPinfoMessage(scip, file, "Integer variables\n");
-      clearLine(linebuffer, &linecnt);
+      SCIP_Bool initial = TRUE;
 
-      for( v = 0; v < nintvars; ++v )
+      /* output active variables */
+      for( v = nbinvars; v < nintegers; ++v )
       {
-         var = vars[nbinvars + v]; /*lint !e613*/
+         var = vars[v];
+
+         switch( SCIPvarGetType(var) )
+         {
+            case SCIP_VARTYPE_BINARY:
+               continue;
+            case SCIP_VARTYPE_INTEGER:
+               if( (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+                  continue;
+               break;
+            case SCIP_VARTYPE_CONTINUOUS:
+               if( (int)SCIPvarGetImplType(var) <= 2 - implintlevel )
+                  continue;
+               break;
+            default:
+               SCIPerrorMessage("unknown variable type\n");
+               return SCIP_INVALIDDATA;
+         } /*lint !e788*/
+
+         if( initial )
+            SCIPinfoMessage(scip, file, "Integer variables\n");
 
          SCIP_CALL( printConformName(scip, varname, GMS_MAX_NAMELEN, SCIPvarGetName(var)) );
-         (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, " %s%s", varname, (v < nintvars - 1) ? "," : ";");
-
+         (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, initial ? " %s" : ", %s", varname);
          appendLine(scip, file, linebuffer, &linecnt, buffer);
+         initial = FALSE;
       }
-      endLine(scip, file, linebuffer, &linecnt);
-      SCIPinfoMessage(scip, file, "\n");
+
+      if( !initial )
+      {
+         appendLine(scip, file, linebuffer, &linecnt, ";\n");
+         endLine(scip, file, linebuffer, &linecnt);
+         discrete = TRUE;
+      }
    }
 
    /* print variable bounds */
    SCIPinfoMessage(scip, file, "* Variable bounds\n");
-   SCIP_CALL( SCIPgetBoolParam(scip, "reading/gmsreader/freeints", &freeints) );
    nondefbounds = FALSE;
 
    for( v = 0; v < nvars; ++v )
    {
-      var = vars[v]; /*lint !e613*/
-      assert( var != NULL );
+      var = vars[v];
+      vartype = SCIPvarGetType(var);
+
+      /* determine written type */
+      if( vartype == SCIP_VARTYPE_CONTINUOUS )
+      {
+         if( (int)SCIPvarGetImplType(var) > 2 - implintlevel )
+            vartype = SCIP_VARTYPE_INTEGER;
+      }
+      else
+      {
+         if( (int)SCIPvarGetImplType(var) > 2 + implintlevel )
+            vartype = SCIP_VARTYPE_CONTINUOUS;
+      }
 
       SCIP_CALL( printConformName(scip, varname, GMS_MAX_NAMELEN, SCIPvarGetName(var)) );
 
@@ -1531,10 +1724,10 @@ SCIP_RETCODE SCIPwriteGms(
       /* fixed */
       if( SCIPisEQ(scip, lb, ub) )
       {
-         if( v < nintvars )
-            SCIPinfoMessage(scip, file, " %s.fx = %g;\n", varname, SCIPfloor(scip, lb + 0.5));
-         else
+         if( vartype == SCIP_VARTYPE_CONTINUOUS )
             SCIPinfoMessage(scip, file, " %s.fx = %.15g;\n", varname, lb);
+         else
+            SCIPinfoMessage(scip, file, " %s.fx = %g;\n", varname, SCIPfloor(scip, lb + 0.5));
          nondefbounds = TRUE;
 
          /* no need to write lower and upper bounds additionally */
@@ -1542,21 +1735,19 @@ SCIP_RETCODE SCIPwriteGms(
       }
 
       /* lower bound */
-      if( v < nbinvars + nintvars )
+      if( vartype != SCIP_VARTYPE_CONTINUOUS )
       {
-         /* default lower bound of binaries and integers is 0 (also in recent gams versions if pf4=0 is given) */
+         /* default lower bound of binaries and integers is 0 */
          if( !SCIPisZero(scip, lb) )
          {
             if( !SCIPisInfinity(scip, -lb) )
                SCIPinfoMessage(scip, file, " %s.lo = %g;\n", varname, SCIPceil(scip, lb));
-            else if( freeints )
-               SCIPinfoMessage(scip, file, " %s.lo = -inf;\n", varname); /* -inf is allowed when running gams with pf4=0, which we assume if freeints is TRUE */
             else
-               SCIPinfoMessage(scip, file, " %s.lo = %g;\n", varname, -SCIPinfinity(scip)); /* sorry, -inf not allowed in gams file here */
+               SCIPinfoMessage(scip, file, " %s.lo = -inf;\n", varname);
             nondefbounds = TRUE;
          }
       }
-      else if( v >= nbinvars + nintvars && !SCIPisInfinity(scip, -lb) )
+      else if( !SCIPisInfinity(scip, -lb) )
       {
          /* continuous variables are free by default */
          SCIPinfoMessage(scip, file, " %s.lo = %.15g;\n", varname, lb);
@@ -1564,42 +1755,35 @@ SCIP_RETCODE SCIPwriteGms(
       }
 
       /* upper bound */
-      if( v < nbinvars )
+      if( vartype == SCIP_VARTYPE_BINARY )
       {
+         /* binary variables have default upper bound 1.0 */
          if( !SCIPisFeasEQ(scip, ub, 1.0) )
          {
             SCIPinfoMessage(scip, file, " %s.up = %g;\n", varname, SCIPfeasFloor(scip, ub));
             nondefbounds = TRUE;
          }
       }
-      else if( v < nbinvars + nintvars && !freeints )
+      else if( vartype == SCIP_VARTYPE_INTEGER )
       {
-         /* freeints == FALSE: integer variables have upper bound 100 by default */
-         if( !SCIPisFeasEQ(scip, ub, 100.0) )
+         /* integer variables have default upper bound +inf */
+         if( !SCIPisInfinity(scip, ub) )
          {
-            if( !SCIPisInfinity(scip, ub) )
-               SCIPinfoMessage(scip, file, " %s.up = %g;\n", varname, SCIPfeasFloor(scip, ub));
-            else
-               SCIPinfoMessage(scip, file, " %s.up = +inf;\n", varname);
+            SCIPinfoMessage(scip, file, " %s.up = %g;\n", varname, SCIPfeasFloor(scip, ub));
             nondefbounds = TRUE;
          }
       }
-      else if( v < nbinvars + nintvars && !SCIPisInfinity(scip, ub) )
+      else if( !SCIPisInfinity(scip, ub) )
       {
-         /* freeints == TRUE: integer variables have no upper bound by default */
-         SCIPinfoMessage(scip, file, " %s.up = %g;\n", varname, SCIPfloor(scip, ub));
-         nondefbounds = TRUE;
-      }
-      else if( v >= nbinvars + nintvars && !SCIPisInfinity(scip, ub) )
-      {
-         /* continuous variables are free by default */
+         assert(vartype == SCIP_VARTYPE_CONTINUOUS);
+         /* continuous variables have default upper bound +inf */
          SCIPinfoMessage(scip, file, " %s.up = %.15g;\n", varname, ub);
          nondefbounds = TRUE;
       }
    }
 
    if( !nondefbounds )
-      SCIPinfoMessage(scip, file, "* (All other bounds at default value: binary [0,1], integer [%s], continuous [-inf,+inf].)\n", freeints ? "0,+inf" : "0,100");
+      SCIPinfoMessage(scip, file, "* (All other bounds at default value: binary [0,1], integer [0,+inf], continuous [-inf,+inf].)\n");
    SCIPinfoMessage(scip, file, "\n");
 
    /* print equations section */
@@ -1642,7 +1826,7 @@ SCIP_RETCODE SCIPwriteGms(
       /* we declare only those constraints which we can print in GAMS format */
       if( strcmp(conshdlrname, "knapsack") != 0 && strcmp(conshdlrname, "logicor") != 0 && strcmp(conshdlrname, "setppc") != 0
           && strcmp(conshdlrname, "linear") != 0 && strcmp(conshdlrname, "SOS1") != 0 && strcmp(conshdlrname, "SOS2") != 0
-          && strcmp(conshdlrname, "nonlinear") != 0
+          && strcmp(conshdlrname, "nonlinear") != 0 && strcmp(conshdlrname, "and") != 0
           && strcmp(conshdlrname, "varbound") != 0
           && strcmp(conshdlrname, "indicator") != 0 )
       {
@@ -1690,8 +1874,7 @@ SCIP_RETCODE SCIPwriteGms(
 
       for( v = 0; v < nvars; ++v )
       {
-         var = vars[v]; /*lint !e613*/
-         assert( var != NULL );
+         var = vars[v];
 
          /* in case the original problem has to be posted the variables have to be either "original" or "negated" */
          assert( transformed || SCIPvarGetStatus(var) == SCIP_VARSTATUS_ORIGINAL || SCIPvarGetStatus(var) == SCIP_VARSTATUS_NEGATED );
@@ -1707,7 +1890,6 @@ SCIP_RETCODE SCIPwriteGms(
    }
 
    /* print constraints */
-   discrete = nbinvars > 0 || nintvars > 0;
    indicatorsosdef = FALSE;
    for( c = 0; c < nconss; ++c )
    {
@@ -1819,6 +2001,16 @@ SCIP_RETCODE SCIPwriteGms(
             transformed) );
          discrete = TRUE;
       }
+      else if( strcmp(conshdlrname, "and") == 0 )
+      {
+         SCIP_CALL( printAndCons(scip, file, consname,
+            SCIPgetNVarsAnd(scip, cons), SCIPgetVarsAnd(scip, cons), SCIPgetResultantAnd(scip, cons),
+            transformed) );
+         nlcons = TRUE;
+         /* disable nqcons if no longer quadratic */
+         if( SCIPgetNVarsAnd(scip, cons) > 2 )
+            nqcons = FALSE;
+      }
       else
       {
          SCIPwarningMessage(scip, "constraint handler <%s> cannot print requested format\n", conshdlrname );
@@ -1837,11 +2029,13 @@ SCIP_RETCODE SCIPwriteGms(
 
    /* set some options to reduce listing file size */
    SCIPinfoMessage(scip, file, "option limrow = 0;\n");
-   SCIPinfoMessage(scip, file, "option limcol = 0;\n\n");
+   SCIPinfoMessage(scip, file, "option limcol = 0;\n");
+   /* if GAMS >= 24.2, then set option to ensure default upper bound on integer vars is inf (since 32.1 this is also the default) */
+   SCIPinfoMessage(scip, file, "$if gamsversion 242 option intvarup = 0;\n\n");
 
    /* print solve command */
    (void) SCIPsnprintf(buffer, GMS_MAX_PRINTLEN, "%s%s",
-         discrete ? "MI" : "", nlcons ? (nqcons ? "QCP" : ((nsmooth && !discrete) ? "DNLP" : "NLP")) : (discrete > 0 ? "P" : "LP"));
+         discrete ? "MI" : "", nlcons ? (nqcons ? "QCP" : ((nsmooth && !discrete) ? "DNLP" : "NLP")) : (discrete ? "P" : "LP"));
 
    if( objvar != NULL )
    {

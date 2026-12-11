@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -255,6 +255,22 @@ SCIP_RETCODE SCIPeventCreateUbChanged(
    SCIP_Real             newbound            /**< new bound after bound changed */
    );
 
+/** adds the data for the exact changes to existing bound event */
+SCIP_RETCODE SCIPeventAddExactBdChg(
+   SCIP_EVENT*           event,              /**< the event */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_RATIONAL*        oldbound,           /**< old bound before bound changed */
+   SCIP_RATIONAL*        newbound            /**< new bound after bound changed */
+   );
+
+/** adds the data for the exact changes to existing obj event */
+SCIP_RETCODE SCIPeventAddExactObjChg(
+   SCIP_EVENT*           event,              /**< the event */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_RATIONAL*        oldobj,             /**< old obj before change */
+   SCIP_RATIONAL*        newobj              /**< new obj after change */
+   );
+
 /** creates an event for an addition of a global domain hole to a variable */
 SCIP_RETCODE SCIPeventCreateGholeAdded(
    SCIP_EVENT**          event,              /**< pointer to store the event */
@@ -298,14 +314,23 @@ SCIP_RETCODE SCIPeventCreateImplAdded(
    SCIP_VAR*             var                 /**< variable that was fixed */
    );
 
-/** creates an event for a changeing the type of a variable */
+/** creates an event for changing the type of a variable */
 SCIP_RETCODE SCIPeventCreateTypeChanged(
    SCIP_EVENT**          event,              /**< pointer to store the event */
    BMS_BLKMEM*           blkmem,             /**< block memory */
-   SCIP_VAR*             var,                /**< variable whose objective value changed */
+   SCIP_VAR*             var,                /**< variable whose type changed */
    SCIP_VARTYPE          oldtype,            /**< old variable type */
    SCIP_VARTYPE          newtype             /**< new variable type */
    );
+
+/** creates an event for changing the implied integral type of a variable */
+SCIP_RETCODE SCIPeventCreateImplTypeChanged(
+   SCIP_EVENT**          event,              /**< pointer to store the event */
+   BMS_BLKMEM*           blkmem,             /**< block memory */
+   SCIP_VAR*             var,                /**< variable whose implied type changed */
+   SCIP_IMPLINTTYPE      oldtype,            /**< old variable implied type */
+   SCIP_IMPLINTTYPE      newtype             /**< new variable implied type */
+);
 
 /** creates an event for the addition of a linear row to the separation storage */
 SCIP_RETCODE SCIPeventCreateRowAddedSepa(
@@ -493,7 +518,7 @@ SCIP_RETCODE SCIPeventqueueProcess(
    SCIP_PRIMAL*          primal,             /**< primal data */
    SCIP_LP*              lp,                 /**< current LP data */
    SCIP_BRANCHCAND*      branchcand,         /**< branching candidate storage */
-   SCIP_EVENTFILTER*     eventfilter         /**< event filter for global (not variable dependent) events */
+   SCIP_EVENTFILTER*     eventfilter         /**< global event filter */
    );
 
 /** returns TRUE iff events of the queue are delayed until the next SCIPeventqueueProcess() call */

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -42,7 +42,7 @@
 #include "scip/pub_misc_linear.h"
 #include "scip/pub_var.h"
 #include "scip/scip.h"
-#include <string.h>
+
 
 #define BENDERSCUT_NAME             "optimality"
 #define BENDERSCUT_DESC             "Standard Benders' decomposition optimality cut"
@@ -156,6 +156,7 @@ SCIP_RETCODE checkSetupTolerances(
 static
 SCIP_RETCODE resolveNLPWithTighterFeastol(
    SCIP*                 subproblem,         /**< the SCIP data structure */
+   SCIP_BENDERS*         benders,            /**< the benders' decomposition structure */
    SCIP_Real             multiplier,         /**< the amount by which to decrease the tolerance */
    SCIP_Bool*            success             /**< TRUE is the resolving of the LP was successful */
    )
@@ -164,7 +165,7 @@ SCIP_RETCODE resolveNLPWithTighterFeastol(
 #ifdef SCIP_DEBUG
    SCIP_NLPTERMSTAT nlptermstat;
 #endif
-   SCIP_NLPPARAM nlpparam = SCIP_NLPPARAM_DEFAULT(subproblem);  /*lint !e446*/
+   SCIP_NLPPARAM nlpparam = SCIPbendersGetNLPParam(benders);
 #ifdef SCIP_MOREDEBUG
    SCIP_SOL* nlpsol;
 #endif
@@ -271,7 +272,6 @@ SCIP_RETCODE computeMIRForOptimalityCut(
    SCIP_VAR**            vars,               /**< pointer to array of variables in the generated cut with non-zero coefficient */
    SCIP_Real*            vals,               /**< pointer to array of coefficients of the variables in the generated cut */
    SCIP_Real             lhs,                /**< the left hand side of the cut */
-   SCIP_Real             rhs,                /**< the right hand side of the cut */
    int                   nvars,              /**< the number of variables in the cut */
    SCIP_Real*            cutcoefs,           /**< the coefficients of the MIR cut */
    int*                  cutinds,            /**< the variable indices of the MIR cut */
@@ -303,11 +303,11 @@ SCIP_RETCODE computeMIRForOptimalityCut(
    SCIP_CALL( SCIPallocBufferArray(masterprob, &rowvals, nvars) );
    SCIP_CALL( SCIPallocBufferArray(masterprob, &rowinds, nvars) );
 
-   assert(SCIPisInfinity(masterprob, rhs));
    assert(!SCIPisInfinity(masterprob, lhs));
    for( i = 0; i < nvars; i++ )
    {
       rowinds[i] = SCIPvarGetProbindex(vars[i]);
+      assert(rowinds[i] >= 0);
       rowvals[i] = -vals[i];
    }
 
@@ -315,12 +315,13 @@ SCIP_RETCODE computeMIRForOptimalityCut(
    SCIP_CALL( SCIPaggrRowAddCustomCons(masterprob, aggrrow, rowinds, rowvals, nvars, -lhs, 1.0, 1, FALSE) );
 
    /* calculating a flow cover for the optimality cut */
+   cutefficacy = 0.0;
    SCIP_CALL( SCIPcalcFlowCover(masterprob, sol, TRUE, 0.9999, FALSE, aggrrow, cutcoefs, cutrhs, cutinds, cutnnz,
          &cutefficacy, NULL, &cutislocal, &cutsuccess) );
    (*success) = cutsuccess;
 
    /* calculating the MIR coefficients for the optimality cut */
-   SCIP_CALL( SCIPcalcMIR(masterprob, sol, TRUE, 0.9999, TRUE, FALSE, FALSE, NULL, NULL, 0.001, 0.999, 1.0, aggrrow,
+   SCIP_CALL( SCIPcalcMIR(masterprob, sol, TRUE, 0.9999, 1, FALSE, FALSE, NULL, NULL, 0.001, 0.999, 1.0, aggrrow,
          cutcoefs, cutrhs, cutinds, cutnnz, &cutefficacy, &cutrank, &cutislocal, &cutsuccess) );
    (*success) = ((*success) || cutsuccess);
 
@@ -355,7 +356,6 @@ SCIP_RETCODE computeStandardLPOptimalityCut(
    SCIP_VAR***           vars,               /**< pointer to array of variables in the generated cut with non-zero coefficient */
    SCIP_Real**           vals,               /**< pointer to array of coefficients of the variables in the generated cut */
    SCIP_Real*            lhs,                /**< the left hand side of the cut */
-   SCIP_Real*            rhs,                /**< the right hand side of the cut */
    int*                  nvars,              /**< the number of variables in the cut */
    int*                  varssize,           /**< the number of variables in the array */
    SCIP_Real*            checkobj,           /**< stores the objective function computed from the dual solution */
@@ -371,8 +371,6 @@ SCIP_RETCODE computeStandardLPOptimalityCut(
    int nrows;
    int i;
 
-   (*checkobj) = 0;
-
    assert(masterprob != NULL);
    assert(subproblem != NULL);
    assert(benders != NULL);
@@ -381,6 +379,7 @@ SCIP_RETCODE computeStandardLPOptimalityCut(
    assert(vals != NULL);
    assert(*vals != NULL);
 
+   (*checkobj) = 0;
    (*success) = FALSE;
 
    /* looping over all LP rows and setting the coefficients of the cut */
@@ -477,15 +476,6 @@ SCIP_RETCODE computeStandardLPOptimalityCut(
       }
    }
 
-   assert(SCIPisInfinity(masterprob, (*rhs)));
-   /* the rhs should be infinite. If it changes, then there is an error */
-   if( !SCIPisInfinity(masterprob, (*rhs)) )
-   {
-      (*success) = FALSE;
-      SCIPdebugMsg(masterprob, "RHS is not infinite. rhs = %g.\n", (*rhs));
-      return SCIP_OKAY;
-   }
-
    (*success) = TRUE;
 
    return SCIP_OKAY;
@@ -500,7 +490,6 @@ SCIP_RETCODE computeStandardNLPOptimalityCut(
    SCIP_VAR***           vars,               /**< pointer to array of variables in the generated cut with non-zero coefficient */
    SCIP_Real**           vals,               /**< pointer to array of coefficients of the variables in the generated cut */
    SCIP_Real*            lhs,                /**< the left hand side of the cut */
-   SCIP_Real*            rhs,                /**< the right hand side of the cut */
    int*                  nvars,              /**< the number of variables in the cut */
    int*                  varssize,           /**< the number of variables in the array */
    SCIP_Real             objective,          /**< the objective function of the subproblem */
@@ -524,8 +513,6 @@ SCIP_RETCODE computeStandardNLPOptimalityCut(
    int idx;
    int i;
 
-   (*checkobj) = 0;
-
    assert(masterprob != NULL);
    assert(subproblem != NULL);
    assert(benders != NULL);
@@ -533,6 +520,7 @@ SCIP_RETCODE computeStandardNLPOptimalityCut(
    assert(SCIPgetNLPSolstat(subproblem) <= SCIP_NLPSOLSTAT_FEASIBLE || consdualvals != NULL);
    assert(SCIPhasNLPSolution(subproblem) || consdualvals != NULL);
 
+   (*checkobj) = 0;
    (*success) = FALSE;
 
    if( !(primalvals == NULL && consdualvals == NULL && varlbdualvals == NULL && varubdualvals == NULL && row2idx == NULL && var2idx == NULL)
@@ -560,8 +548,6 @@ SCIP_RETCODE computeStandardNLPOptimalityCut(
 
    (*lhs) = objective;
    assert(!SCIPisInfinity(subproblem, REALABS(*lhs)));
-
-   (*rhs) = SCIPinfinity(masterprob);
 
    dirderiv = 0.0;
 
@@ -656,7 +642,8 @@ SCIP_DECL_BENDERSCUTFREE(benderscutFreeOpt)
    SCIP_BENDERSCUTDATA* benderscutdata;
 
    assert( benderscut != NULL );
-   assert( strcmp(SCIPbenderscutGetName(benderscut), BENDERSCUT_NAME) == 0 );
+
+   SCIP_STRINGEQ( SCIPbenderscutGetName(benderscut), BENDERSCUT_NAME, SCIP_INVALIDCALL );
 
    /* free Benders' cut data */
    benderscutdata = SCIPbenderscutGetData(benderscut);
@@ -759,7 +746,7 @@ SCIP_DECL_BENDERSCUTEXEC(benderscutExecOpt)
 
             while( multiplier > 1e-06 && (*result) == SCIP_DIDNOTFIND )
             {
-               SCIP_CALL( resolveNLPWithTighterFeastol(subproblem, multiplier, &success) );
+               SCIP_CALL( resolveNLPWithTighterFeastol(subproblem, benders, multiplier, &success) );
 
                if( success )
                {
@@ -920,16 +907,17 @@ SCIP_RETCODE SCIPgenerateAndApplyBendersOptCut(
    if( SCIPisNLPConstructed(subproblem) && SCIPgetNNlpis(subproblem) )
    {
       /* computing the coefficients of the optimality cut */
-      SCIP_CALL( computeStandardNLPOptimalityCut(masterprob, subproblem, benders, &vars, &vals, &lhs, &rhs, &nvars,
+      SCIP_CALL( computeStandardNLPOptimalityCut(masterprob, subproblem, benders, &vars, &vals, &lhs, &nvars,
             &varssize, objective, primalvals, consdualvals, varlbdualvals, varubdualvals, row2idx,
             var2idx, &checkobj, &success) );
    }
    else
    {
       /* computing the coefficients of the optimality cut */
-      SCIP_CALL( computeStandardLPOptimalityCut(masterprob, subproblem, benders, &vars, &vals, &lhs, &rhs, &nvars,
+      SCIP_CALL( computeStandardLPOptimalityCut(masterprob, subproblem, benders, &vars, &vals, &lhs, &nvars,
             &varssize, &checkobj, &success) );
    }
+   assert(SCIPisInfinity(masterprob, rhs));
 
    /* if success is FALSE, then there was an error in generating the optimality cut. No cut will be added to the master
     * problem. Otherwise, the constraint is added to the master problem.
@@ -1038,7 +1026,7 @@ SCIP_RETCODE SCIPgenerateAndApplyBendersOptCut(
             SCIP_CALL( SCIPallocBufferArray(masterprob, &cutcoefs, nvars) );
             SCIP_CALL( SCIPallocBufferArray(masterprob, &cutinds, nvars) );
 
-            SCIP_CALL( computeMIRForOptimalityCut(masterprob, sol, vars, vals, lhs, rhs, nvars, cutcoefs,
+            SCIP_CALL( computeMIRForOptimalityCut(masterprob, sol, vars, vals, lhs, nvars, cutcoefs,
                   cutinds, &cutrhs, &cutnnz, &mirsuccess) );
 
             /* if the MIR cut was computed successfully, then the current row/constraint needs to be destroyed and

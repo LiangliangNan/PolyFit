@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -29,9 +29,6 @@
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
-
-#include <assert.h>
-#include <string.h>
 
 #include "scip/heur_adaptivediving.h"
 #include "scip/heuristics.h"
@@ -60,7 +57,7 @@
 #define DEFAULT_USEADAPTIVECONTEXT FALSE
 #define DEFAULT_SELCONFIDENCECOEFF 10.0      /**< coefficient c to decrease initial confidence (calls + 1.0) / (calls + c) in scores */
 #define DEFAULT_EPSILON             1.0      /**< parameter that increases probability of exploration among divesets (only active if seltype is 'e') */
-#define DEFAULT_MAXLPITERQUOT       0.1      /**< maximal fraction of diving LP iterations compared to node LP iterations */
+#define DEFAULT_MAXLPITERQUOT      0.15      /**< maximal fraction of diving LP iterations compared to node LP iterations */
 #define DEFAULT_MAXLPITEROFS      1500L      /**< additional number of allowed LP iterations */
 #define DEFAULT_BESTSOLWEIGHT      10.0      /**< weight of incumbent solutions compared to other solutions in computation of LP iteration limit */
 
@@ -148,7 +145,8 @@ SCIP_DECL_HEURCOPY(heurCopyAdaptivediving)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of primal heuristic */
    SCIP_CALL( SCIPincludeHeurAdaptivediving(scip) );
@@ -163,8 +161,9 @@ SCIP_DECL_HEURFREE(heurFreeAdaptivediving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* free heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -234,7 +233,6 @@ SCIP_RETCODE findAndStoreDivesets(
    return SCIP_OKAY;
 }
 
-
 /** initialization method of primal heuristic (called after problem was transformed) */
 static
 SCIP_DECL_HEURINIT(heurInitAdaptivediving) /*lint --e{715}*/
@@ -242,7 +240,8 @@ SCIP_DECL_HEURINIT(heurInitAdaptivediving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get and reset heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -275,7 +274,8 @@ SCIP_DECL_HEUREXIT(heurExitAdaptivediving) /*lint --e{715}*/
    SCIP_HEURDATA* heurdata;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    /* get heuristic data */
    heurdata = SCIPheurGetData(heur);
@@ -328,21 +328,16 @@ SCIP_Longint getLPIterlimit(
 #ifdef SCIP_DEBUG
 /** print array for debug purpose */
 static
-char* printRealArray(
+void printRealArray(
    char*                 strbuf,             /**< string buffer array */
    SCIP_Real*            elems,              /**< array elements */
    int                   nelems              /**< number of elements */
    )
 {
    int c;
-   char* pos = strbuf;
 
    for( c = 0; c < nelems; ++c )
-   {
-      pos += sprintf(pos, "%.4f ", elems[c]);
-   }
-
-   return strbuf;
+      strbuf += sprintf(strbuf, "%.4f ", elems[c]);
 }
 #endif
 
@@ -360,7 +355,8 @@ int sampleWeighted(
    int w;
 #ifdef SCIP_DEBUG
    char strbuf[SCIP_MAXSTRLEN];
-   SCIPdebugMsg(scip, "Weights: %s\n", printRealArray(strbuf, weights, nweights));
+   printRealArray(strbuf, weights, nweights);
+   SCIPdebugMsg(scip, "Weights: %s\n", strbuf);
 #endif
 
    weightsum = 0.0;
@@ -513,10 +509,11 @@ SCIP_DECL_HEUREXEC(heurExecAdaptivediving) /*lint --e{715}*/
    int selection;
 
    assert(heur != NULL);
-   assert(strcmp(SCIPheurGetName(heur), HEUR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
    assert(SCIPhasCurrentNodeLP(scip));
+
+   SCIP_STRINGEQ( SCIPheurGetName(heur), HEUR_NAME, SCIP_INVALIDCALL );
 
    heurdata = SCIPheurGetData(heur);
    if( heurdata->divesets == NULL )
@@ -579,7 +576,7 @@ SCIP_DECL_HEUREXEC(heurExecAdaptivediving) /*lint --e{715}*/
    SCIPdebugMsg(scip, "Selected diveset %s\n", SCIPdivesetGetName(diveset));
 
    SCIP_CALL( SCIPperformGenericDivingAlgorithm(scip, diveset, heurdata->sol, heur, result, nodeinfeasible,
-         lpiterlimit, SCIP_DIVECONTEXT_ADAPTIVE) );
+         lpiterlimit, -1, -1.0, SCIP_DIVECONTEXT_ADAPTIVE) );
 
    if( *result == SCIP_FOUNDSOL )
    {
@@ -614,6 +611,9 @@ SCIP_RETCODE SCIPincludeHeurAdaptivediving(
          HEUR_MAXDEPTH, HEUR_TIMING, HEUR_USESSUBSCIP, heurExecAdaptivediving, heurdata) );
 
    assert(heur != NULL);
+
+   /* primal heuristic is safe to use in exact solving mode */
+   SCIPheurMarkExact(heur);
 
    /* set non-NULL pointers to callback methods */
    SCIP_CALL( SCIPsetHeurCopy(scip, heur, heurCopyAdaptivediving) );
@@ -655,7 +655,6 @@ SCIP_RETCODE SCIPincludeHeurAdaptivediving(
          "weight of incumbent solutions compared to other solutions in computation of LP iteration limit",
          &heurdata->bestsolweight, FALSE, DEFAULT_BESTSOLWEIGHT, 0.0, SCIP_REAL_MAX, NULL, NULL) );
 
-/* cppcheck-suppress unusedLabel */
 TERMINATE:
    if( retcode != SCIP_OKAY )
    {

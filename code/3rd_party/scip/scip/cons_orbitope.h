@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -24,9 +24,7 @@
 
 /**@file   cons_orbitope.h
  * @ingroup CONSHDLRS
- * @brief  constraint handler for (partitioning/packing/full) orbitope constraints w.r.t. the full symmetric group
- * @author Timo Berthold
- * @author Marc Pfetsch
+ * @brief  interface for constraint handlers of type partitioning, packing, and full
  * @author Christopher Hojny
  */
 
@@ -46,44 +44,15 @@
 extern "C" {
 #endif
 
-/** creates the handler for orbitope constraints and includes it in SCIP
+/** includes orbitope constraint handlers
  *
- * @ingroup ConshdlrIncludes
+ *  cons_orbitope serves as an interface for the constraint handlers cons_orbitope_full and cons_orbitope_pp;
+ *  this function includes their respective constraint handlers
  */
 SCIP_EXPORT
 SCIP_RETCODE SCIPincludeConshdlrOrbitope(
    SCIP*                 scip                /**< SCIP data structure */
    );
-
-/**@addtogroup CONSHDLRS
- *
- * @{
- *
- * @name Orbitope Constraints
- *
- * @{
- *
- * This constraint handler can be used to handle symmetries in certain 0/1-programs. The principle
- * structure is that some variables can be ordered in matrix form, such that permuting columns does
- * not change the validity and objective function value of a solution. That is, the symmetry group
- * of the program contains the full symmetric group obtained by permuting the columns of this
- * matrix. These symmetries can be handled by so-called full orbitopes.
- *
- * Moreover, if the variables in each row are contained in set packing or partitioning
- * constraint, these symmetries can be handled by specialized packing or partitioning orbitopes.
- *
- * In more mathematical terms the structure has to be as follows: There are 0/1-variables
- * \f$x_{ij}\f$, \f$i \in \{1, \dots, p\}\f$, \f$j \in \{1, \dots, q\}\f$. The variables may be coupled
- * through set packing or partitioning constraints:
- * \f[
- *    \sum_{j = 1}^q x_{ij} \leq 1  \quad \mbox{or} \quad \sum_{j = 1}^q x_{ij} = 1 \quad \mbox{for all }i = 1, \ldots, p.
- * \f]
- * Permuting columns of \f$x\f$ does not change the validity and objective function value of any feasible solution.
- *
- * We distinguish whether an orbitope is a model constraint or not. If it is a model constraint, then
- * its information are copied to subSCIPs. Otherwise, the constraint was added just for the purpose of
- * symmetry handling and we do not copy its information to subSCIPs.
- */
 
 /** creates and captures a orbitope constraint
  *
@@ -96,13 +65,11 @@ SCIP_RETCODE SCIPcreateConsOrbitope(
    const char*           name,               /**< name of constraint */
    SCIP_VAR***           vars,               /**< matrix of variables on which the symmetry acts */
    SCIP_ORBITOPETYPE     orbitopetype,       /**< type of orbitope constraint */
-   int                   nspcons,            /**< number of set partitioning/packing constraints  <=> p */
-   int                   nblocks,            /**< number of symmetric variable blocks             <=> q */
-   SCIP_Bool             usedynamicprop,     /**< whether dynamic propagation should be used */
-   SCIP_Bool             mayinteract,        /**< whether symmetries corresponding to orbitope might interact
-                                              *   with symmetries handled by other routines */
+   int                   nrows,              /**< number of rows of variable matrix */
+   int                   ncols,              /**< number of columns of variable matrix */
    SCIP_Bool             resolveprop,        /**< should propagation be resolved? */
    SCIP_Bool             ismodelcons,        /**< whether the orbitope is a model constraint */
+   SCIP_Bool             checkpporbitope,    /**< Check if full orbitope constraints can be upgraded to pp-orbitopes? */
    SCIP_Bool             initial,            /**< should the LP relaxation of constraint be in the initial LP?
                                               *   Usually set to TRUE. Set to FALSE for 'lazy constraints'. */
    SCIP_Bool             separate,           /**< should the constraint be separated during LP processing?
@@ -128,9 +95,8 @@ SCIP_RETCODE SCIPcreateConsOrbitope(
                                               *   Usually set to FALSE. Set to TRUE to for constraints that represent node data. */
    );
 
-/** creates and captures an orbitope constraint
- *  in its most basic variant, i. e., with all constraint flags set to their default values, which can be set
- *  afterwards using SCIPsetConsFLAGNAME() in scip.h
+/** creates and captures an orbitope constraint in its most basic variant, i. e., with all constraint flags set to their
+ *  default values, which can be set afterwards using SCIPsetConsFLAGNAME()
  *
  *  @see SCIPcreateConsOrbitope() for the default constraint flag configuration
  *
@@ -143,18 +109,12 @@ SCIP_RETCODE SCIPcreateConsBasicOrbitope(
    const char*           name,               /**< name of constraint */
    SCIP_VAR***           vars,               /**< matrix of variables on which the symmetry acts */
    SCIP_ORBITOPETYPE     orbitopetype,       /**< type of orbitope constraint */
-   int                   nspcons,            /**< number of set partitioning/packing constraints  <=> p */
-   int                   nblocks,            /**< number of symmetric variable blocks             <=> q */
-   SCIP_Bool             usedynamicprop,     /**< whether dynamic propagation should be used */
+   int                   nrows,              /**< number of rows of variable matrix */
+   int                   ncols,              /**< number of columns of variable matrix */
    SCIP_Bool             resolveprop,        /**< should propagation be resolved? */
    SCIP_Bool             ismodelcons,        /**< whether the orbitope is a model constraint */
-   SCIP_Bool             mayinteract         /**< whether symmetries corresponding to orbitope might interact
-                                              *   with symmetries handled by other routines */
+   SCIP_Bool             checkpporbitope     /**< Check if full orbitope constraints can be upgraded to pp-orbitopes? */
    );
-
-/** @} */
-
-/** @} */
 
 #ifdef __cplusplus
 }

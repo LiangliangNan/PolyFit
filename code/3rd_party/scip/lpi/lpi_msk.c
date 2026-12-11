@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -53,7 +53,7 @@
 #include "tinycthread/tinycthread.h"
 
 /* do defines for windows directly here to make the lpi more independent */
-#if defined(_WIN32) || defined(_WIN64)
+#ifdef _WIN32
 #define snprintf _snprintf
 #endif
 
@@ -68,7 +68,7 @@ typedef enum MSKoptimizertype_enum MSKoptimizertype;
 
 #define MOSEK_CALL(x)  do                                               \
                        {  /*lint --e{641}*/                                                                   \
-                          MSKrescodee _restat_;                                                               \
+                          MSKrescodee _restat_;                         \
                           _restat_ = (x);                                                                     \
                           if( (_restat_) != MSK_RES_OK && (_restat_ ) != MSK_RES_TRM_MAX_NUM_SETBACKS )       \
                           {                                                                                   \
@@ -93,6 +93,7 @@ typedef enum MSKoptimizertype_enum MSKoptimizertype;
 
 #define IS_POSINF(x) ((x) >= MSK_INFINITY)
 #define IS_NEGINF(x) ((x) <= -MSK_INFINITY)
+#define MOSEK_relDiff(val1, val2)         ( ((val1)-(val2))/(MAX3(1.0,REALABS(val1),REALABS(val2))) )
 
 #ifdef SCIP_THREADSAFE
    #if defined(_Thread_local)
@@ -162,11 +163,16 @@ static int numdualobj               =  0;
 struct SCIP_LPi
 {
    MSKenv_t              mosekenv;           /**< Mosek environment */
+#ifdef SCIP_REUSEENV
+   int*                  numlp;              /**< pointer to count on number of tasks in environment */
+   MSKenv_t*             reusemosekenv;      /**< pointer to reused Mosek environment */
+#endif
    MSKtask_t             task;               /**< Mosek task */
    int                   optimizecount;      /**< optimization counter (mainly for debugging) */
    MSKrescodee           termcode;           /**< termination code of last optimization run */
    int                   itercount;          /**< iteration count of last optimization run */
    SCIP_PRICING          pricing;            /**< SCIP pricing setting */
+   int                   scaling;            /**< SCIP scaling setting */
    int                   lpid;               /**< id for LP within same task */
    MSKoptimizertype      lastalgo;           /**< algorithm type of last solving call */
    MSKstakeye*           skx;                /**< basis status for columns */
@@ -271,7 +277,10 @@ void MSKAPI printstr(
       return;
 #endif
 
-   SCIPmessagePrintInfo((SCIP_MESSAGEHDLR *) handle, "MOSEK: %s", str);
+   if ( handle == NULL )
+      printf("MOSEK: %s", str);
+   else
+      SCIPmessagePrintInfo((SCIP_MESSAGEHDLR *) handle, "MOSEK: %s", str);
 }
 
 #if DEBUG_CHECK_DATA > 0
@@ -858,6 +867,10 @@ SCIP_RETCODE SCIPlpiCreate(
    (*lpi)->mosekenv = reusemosekenv;
    (*lpi)->lpid = numlp++;
 
+   /* remember address of numlp and reusemosekenv, in case they are thread-local and SCIPlpiFree is called from different thread */
+   (*lpi)->numlp = &numlp;
+   (*lpi)->reusemosekenv = &reusemosekenv;
+
 #else
 
    MOSEK_CALL( MSK_makeenv(&(*lpi)->mosekenv, NULL) );
@@ -877,6 +890,7 @@ SCIP_RETCODE SCIPlpiCreate(
    MOSEK_CALL( MSK_putintparam((*lpi)->task, MSK_IPAR_SIM_DEGEN, DEGEN_LEVEL) );
    MOSEK_CALL( MSK_putintparam((*lpi)->task, MSK_IPAR_SIM_SWITCH_OPTIMIZER, MSK_ON) );
    MOSEK_CALL( MSK_puttaskname((*lpi)->task, (char*) name) );
+   MOSEK_CALL( MSK_putobjname((*lpi)->task, "obj") );
 
    /* disable errors for huge values */
    MOSEK_CALL( MSK_putdouparam((*lpi)->task, MSK_DPAR_DATA_TOL_AIJ_HUGE, MSK_INFINITY * 2)); /* not clear why the *2 is needed */
@@ -889,9 +903,11 @@ SCIP_RETCODE SCIPlpiCreate(
    /* disable warnings for large bounds */
    MOSEK_CALL( MSK_putdouparam((*lpi)->task, MSK_DPAR_DATA_TOL_BOUND_WRN, MSK_INFINITY));
 
+   (*lpi)->optimizecount = 0;
    (*lpi)->termcode = MSK_RES_OK;
    (*lpi)->itercount = 0;
    (*lpi)->pricing = SCIP_PRICING_LPIDEFAULT;
+   (*lpi)->scaling = 1;
    (*lpi)->lastalgo = MSK_OPTIMIZER_FREE;
    (*lpi)->skx = NULL;
    (*lpi)->skc = NULL;
@@ -937,12 +953,15 @@ SCIP_RETCODE SCIPlpiFree(
    BMSfreeMemoryArrayNull(&(*lpi)->skc);
 
 #ifdef SCIP_REUSEENV
-   assert(numlp > 0);
-   numlp--;
-   if ( numlp == 0 )
+   /* decrement the numlp that belongs to the thread where SCIPlpiCreate was called */
+   assert(*(*lpi)->numlp > 0);
+   --(*(*lpi)->numlp);
+   /* if numlp reached zero, then also free the Mosek environment (that belongs to the thread where SCIPlpiCreate was called) */
+   if( *(*lpi)->numlp == 0 )
    {
-      MOSEK_CALL( MSK_deleteenv(&reusemosekenv) );
-      reusemosekenv = NULL;
+      /* free reused environment */
+      MOSEK_CALL( MSK_deleteenv((*lpi)->reusemosekenv) );
+      *(*lpi)->reusemosekenv = NULL;
    }
 #else
    MOSEK_CALL( MSK_deleteenv(&(*lpi)->mosekenv) );
@@ -1153,8 +1172,21 @@ SCIP_RETCODE SCIPlpiDelCols(
    assert(lpi != NULL);
    assert(lpi->mosekenv != NULL);
    assert(lpi->task != NULL);
+   assert(firstcol >= 0);
+   assert(firstcol <= lastcol + 1);
+#ifndef NDEBUG
+   {
+      int ncols;
+      SCIP_CALL( SCIPlpiGetNCols(lpi, &ncols) );
+      assert(lastcol < ncols);
+   }
+#endif
 
    SCIPdebugMessage("Calling SCIPlpiDelCols (%d)\n", lpi->lpid);
+
+   /* handle empty range */
+   if( firstcol > lastcol )
+      return SCIP_OKAY;
 
    invalidateSolution(lpi);
 
@@ -1325,8 +1357,21 @@ SCIP_RETCODE SCIPlpiDelRows(
    assert(lpi != NULL);
    assert(lpi->mosekenv != NULL);
    assert(lpi->task != NULL);
+   assert(firstrow >= 0);
+   assert(firstrow <= lastrow + 1);
+#ifndef NDEBUG
+   {
+      int nrows;
+      SCIP_CALL( SCIPlpiGetNRows(lpi, &nrows) );
+      assert(lastrow < nrows);
+   }
+#endif
 
    SCIPdebugMessage("Calling SCIPlpiDelRows (%d)\n", lpi->lpid);
+
+   /* handle empty range */
+   if( firstrow > lastrow )
+      return SCIP_OKAY;
 
    invalidateSolution(lpi);
 
@@ -1820,7 +1865,9 @@ SCIP_RETCODE getASlice(
 
    if( nnonz != 0 )
    {
+#if MSK_VERSION_MAJOR <= 9
       int surplus;
+#endif
 
       assert(beg != NULL);
       assert(ind != NULL);
@@ -1832,32 +1879,31 @@ SCIP_RETCODE getASlice(
       MOSEK_CALL( MSK_getaslicenumnz(lpi->task, iscon ? MSK_ACC_CON : MSK_ACC_VAR, first, last+1, nnonz) );
       surplus = *nnonz;
       MOSEK_CALL( MSK_getaslice(lpi->task, iscon ? MSK_ACC_CON : MSK_ACC_VAR, first, last+1, *nnonz, &surplus, beg, lpi->aptre, ind, val) );
+      assert(surplus == 0);
 #else
       if( iscon )
       {
          MOSEK_CALL( MSK_getarowslicenumnz(lpi->task, first, last+1, nnonz) );
-         surplus = *nnonz;
 #if MSK_VERSION_MAJOR == 9
+         surplus = *nnonz;
          MOSEK_CALL( MSK_getarowslice(lpi->task, first, last+1, *nnonz, &surplus, beg, lpi->aptre, ind, val) );
+         assert(surplus == 0);
 #else
          MOSEK_CALL( MSK_getarowslice(lpi->task, first, last+1, *nnonz, beg, lpi->aptre, ind, val) );
-         (void)surplus;
 #endif
       }
       else
       {
          MOSEK_CALL( MSK_getacolslicenumnz(lpi->task, first, last+1, nnonz) );
-         surplus = *nnonz;
 #if MSK_VERSION_MAJOR == 9
+         surplus = *nnonz;
          MOSEK_CALL( MSK_getacolslice(lpi->task, first, last+1, *nnonz, &surplus, beg, lpi->aptre, ind, val) );
+         assert(surplus == 0);
 #else
          MOSEK_CALL( MSK_getacolslice(lpi->task, first, last+1, *nnonz, beg, lpi->aptre, ind, val) );
-         (void)surplus;
 #endif
       }
 #endif
-
-      assert(surplus == 0);
    }
 
 #if DEBUG_CHECK_DATA > 0
@@ -1888,12 +1934,13 @@ SCIP_RETCODE SCIPlpiGetCols(
    assert(lpi->task != NULL);
    assert((lb != NULL && ub != NULL) || (lb == NULL && ub == NULL));
    assert((nnonz != NULL && beg != NULL && ind != NULL && val != NULL) || (nnonz == NULL && beg == NULL && ind == NULL && val == NULL));
-
+   assert(firstcol >= 0);
+   assert(firstcol <= lastcol + 1);
 #ifndef NDEBUG
    {
       int ncols;
       SCIP_CALL( SCIPlpiGetNCols(lpi, &ncols) );
-      assert(0 <= firstcol && firstcol <= lastcol && lastcol < ncols);
+      assert(lastcol < ncols);
    }
 #endif
 
@@ -1926,12 +1973,13 @@ SCIP_RETCODE SCIPlpiGetRows(
    assert(lpi->task != NULL);
    assert((lhs != NULL && rhs != NULL) || (lhs == NULL && rhs == NULL));
    assert((nnonz != NULL && beg != NULL && ind != NULL && val != NULL) || (nnonz == NULL && beg == NULL && ind == NULL && val == NULL));
-
+   assert(firstrow >= 0);
+   assert(firstrow <= lastrow + 1);
 #ifndef NDEBUG
    {
       int nrows;
       SCIP_CALL( SCIPlpiGetNRows(lpi, &nrows) );
-      assert(0 <= firstrow && firstrow <= lastrow && lastrow < nrows);
+      assert(lastrow < nrows);
    }
 #endif
 
@@ -1965,11 +2013,19 @@ SCIP_RETCODE SCIPlpiGetColNames(
    assert(lpi != NULL);
    assert(lpi->mosekenv != NULL);
    assert(lpi->task != NULL);
-   assert(0 <= firstcol && firstcol <= lastcol);
    assert(colnames != NULL || namestoragesize == 0);
    assert(namestorage != NULL || namestoragesize == 0);
    assert(namestoragesize >= 0);
    assert(storageleft != NULL);
+   assert(firstcol >= 0);
+   assert(firstcol <= lastcol + 1);
+#ifndef NDEBUG
+   {
+      int ncols;
+      SCIP_CALL( SCIPlpiGetNCols(lpi, &ncols) );
+      assert(lastcol < ncols);
+   }
+#endif
 
    SCIPerrorMessage("SCIPlpiGetColNames() has not been implemented yet.\n");
 
@@ -1990,11 +2046,19 @@ SCIP_RETCODE SCIPlpiGetRowNames(
    assert(lpi != NULL);
    assert(lpi->mosekenv != NULL);
    assert(lpi->task != NULL);
-   assert(0 <= firstrow && firstrow <= lastrow);
    assert(rownames != NULL || namestoragesize == 0);
    assert(namestorage != NULL || namestoragesize == 0);
    assert(namestoragesize >= 0);
    assert(storageleft != NULL);
+   assert(firstrow >= 0);
+   assert(firstrow <= lastrow + 1);
+#ifndef NDEBUG
+   {
+      int nrows;
+      SCIP_CALL( SCIPlpiGetNRows(lpi, &nrows) );
+      assert(lastrow < nrows);
+   }
+#endif
 
    SCIPerrorMessage("SCIPlpiGetRowNames() has not been implemented yet.\n");
 
@@ -2033,8 +2097,16 @@ SCIP_RETCODE SCIPlpiGetObj(
    assert(lpi != NULL);
    assert(lpi->mosekenv != NULL);
    assert(lpi->task != NULL);
-   assert(firstcol <= lastcol);
    assert(vals != NULL);
+   assert(firstcol >= 0);
+   assert(firstcol <= lastcol + 1);
+#ifndef NDEBUG
+   {
+      int ncols;
+      SCIP_CALL( SCIPlpiGetNCols(lpi, &ncols) );
+      assert(lastcol < ncols);
+   }
+#endif
 
    SCIPdebugMessage("Calling SCIPlpiGetObj (%d)\n", lpi->lpid);
 
@@ -2055,7 +2127,15 @@ SCIP_RETCODE SCIPlpiGetBounds(
    assert(lpi != NULL);
    assert(lpi->mosekenv != NULL);
    assert(lpi->task != NULL);
-   assert(firstcol <= lastcol);
+   assert(firstcol >= 0);
+   assert(firstcol <= lastcol + 1);
+#ifndef NDEBUG
+   {
+      int ncols;
+      SCIP_CALL( SCIPlpiGetNCols(lpi, &ncols) );
+      assert(lastcol < ncols);
+   }
+#endif
 
    SCIPdebugMessage("Calling SCIPlpiGetBounds (%d)\n", lpi->lpid);
 
@@ -2084,7 +2164,15 @@ SCIP_RETCODE SCIPlpiGetSides(
    assert(lpi != NULL);
    assert(lpi->mosekenv != NULL);
    assert(lpi->task != NULL);
-   assert(firstrow <= lastrow);
+   assert(firstrow >= 0);
+   assert(firstrow <= lastrow + 1);
+#ifndef NDEBUG
+   {
+      int nrows;
+      SCIP_CALL( SCIPlpiGetNRows(lpi, &nrows) );
+      assert(lastrow < nrows);
+   }
+#endif
 
    SCIPdebugMessage("Calling SCIPlpiGetSides (%d)\n", lpi->lpid);
 
@@ -2273,7 +2361,6 @@ SCIP_RETCODE SolveWSimplex(
 #if FORCE_NO_MAXITER > 0
    MOSEK_CALL( MSK_putintparam(lpi->task, MSK_IPAR_SIM_MAX_ITERATIONS, 2000000000) );
 #endif
-
 
 #if DEBUG_CHECK_DATA > 0
    SCIP_CALL( scip_checkdata(lpi, "Begin optimize with simplex") );
@@ -2495,7 +2582,6 @@ SCIP_RETCODE SolveWSimplex(
       }
    }
 #endif
-
 
 #if DEBUG_PRINT_STAT > 0
    SCIPdebugMessage("Max iter stat    : Count %d branchup = %d branchlo = %d primal %d dual %d\n",
@@ -3520,6 +3606,52 @@ SCIP_Bool SCIPlpiIsStable(
    assert(lpi->mosekenv != NULL);
    assert(lpi->task != NULL);
 
+   /* if an objective limit is set and Mosek claims that it is exceeded, we should check that this is indeed the case;
+    * if not this points at numerical instability; note that this aligns with an assert in lp.c */
+   if( SCIPlpiIsObjlimExc(lpi) )
+   {
+      MSKobjsensee objsen;
+      SCIP_Real objlimit;
+      SCIP_Real objvalue;
+      MSKrescodee res;
+
+      res = MSK_getobjsense(lpi->task, &objsen);
+      if ( res != MSK_RES_OK )
+         return FALSE;
+
+      if ( objsen == MSK_OBJECTIVE_SENSE_MINIMIZE )
+      {
+         res = MSK_getdouparam(lpi->task, MSK_DPAR_UPPER_OBJ_CUT, &objlimit);
+      }
+      else /* objsen == MSK_OBJECTIVE_SENSE_MAX */
+      {
+         res = MSK_getdouparam(lpi->task, MSK_DPAR_LOWER_OBJ_CUT, &objlimit);
+      }
+      if ( res != MSK_RES_OK )
+         return FALSE;
+
+      if ( lpi->termcode == MSK_RES_TRM_OBJECTIVE_RANGE )
+      {
+         /* if we reached the objective limit, return this value */
+         res = MSK_getdouparam(lpi->task, MSK_DPAR_UPPER_OBJ_CUT, &objvalue);
+      }
+      else
+      {
+         /* otherwise get the value from Mosek */
+         res = MSK_getprimalobj(lpi->task, lpi->lastsolvetype, &objvalue);
+      }
+      if ( res != MSK_RES_OK )
+         return FALSE;
+
+      if ( objsen == MSK_OBJECTIVE_SENSE_MAXIMIZE )
+      {
+         objlimit *= -1.0;
+         objvalue *= -1.0;
+      }
+      if ( ! SCIPlpiIsInfinity(lpi, objlimit) && MOSEK_relDiff(objvalue, objlimit) < -1e-9 ) /*lint !e666*/
+         return FALSE;
+   }
+
    return ( lpi->termcode == MSK_RES_OK
       || lpi->termcode == MSK_RES_TRM_MAX_ITERATIONS
       || lpi->termcode == MSK_RES_TRM_MAX_TIME
@@ -4337,7 +4469,7 @@ SCIP_RETCODE SCIPlpiGetBInvCol(
  */
 SCIP_RETCODE SCIPlpiGetBInvARow(
    SCIP_LPI*             lpi,                /**< LP interface structure */
-   int                   row,                /**< row number */
+   int                   r,                  /**< row number */
    const SCIP_Real*      binvrow,            /**< row in (A_B)^-1 from prior call to SCIPlpiGetBInvRow(), or NULL */
    SCIP_Real*            coef,               /**< vector to return coefficients of the row */
    int*                  inds,               /**< array to store the non-zero indices, or NULL */
@@ -4379,7 +4511,7 @@ SCIP_RETCODE SCIPlpiGetBInvARow(
 
       /* get dense vector */
       SCIP_ALLOC( BMSallocMemoryArray(&binv, nrows) );
-      SCIP_CALL( SCIPlpiGetBInvRow(lpi, row, binv, NULL, NULL) );
+      SCIP_CALL( SCIPlpiGetBInvRow(lpi, r, binv, NULL, NULL) );
    }
    else
       binv = (SCIP_Real*)binvrow;
@@ -4859,7 +4991,7 @@ SCIP_RETCODE SCIPlpiFreeState(
    return SCIP_OKAY;
 }
 
-/** checks, whether the given LP state contains simplex basis information */
+/** checks whether the given LP state contains simplex basis information */
 SCIP_Bool SCIPlpiHasStateBasis(
    SCIP_LPI*             lpi,                /**< LP interface structure */
    SCIP_LPISTATE*        lpistate            /**< LP state information (like basis information), or NULL */
@@ -5115,17 +5247,7 @@ SCIP_RETCODE SCIPlpiGetIntpar(
    case SCIP_LPPAR_FASTMIP:                   /* fast mip setting of LP solver */
       return  SCIP_PARAMETERUNKNOWN;
    case SCIP_LPPAR_SCALING:                   /* should LP solver use scaling? */
-      MOSEK_CALL( MSK_getintparam(lpi->task, MSK_IPAR_SIM_SCALING, ival) );
-      if( *ival == MSK_SCALING_NONE )
-         *ival = 0;
-      else if( *ival == MSK_SCALING_FREE )
-         *ival = 1;
-#if MSK_VERSION_MAJOR < 10
-      else if( *ival == MSK_SCALING_AGGRESSIVE )
-         *ival = 2;
-#endif
-      else /* MSK_SCALING_MODERATE should not be used by the interface */
-         return SCIP_PARAMETERWRONGVAL;
+      *ival = lpi->scaling;
       break;
    case SCIP_LPPAR_PRESOLVING:                /* should LP solver use presolving? */
       MOSEK_CALL( MSK_getintparam(lpi->task, MSK_IPAR_PRESOLVE_USE, ival) );
@@ -5194,11 +5316,8 @@ SCIP_RETCODE SCIPlpiSetIntpar(
    case SCIP_LPPAR_FASTMIP:                   /* fast mip setting of LP solver */
       return SCIP_PARAMETERUNKNOWN;
    case SCIP_LPPAR_SCALING:                   /* should LP solver use scaling? */
-#if MSK_VERSION_MAJOR < 10
       assert( ival >= 0 && ival <= 2 );
-#else
-      assert( ival >= 0 && ival <= 1 );
-#endif
+      lpi->scaling = ival;
       if( ival == 0 )
       {
          MOSEK_CALL( MSK_putintparam(lpi->task, MSK_IPAR_SIM_SCALING, MSK_SCALING_NONE) );

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -96,9 +96,10 @@ DIJKSTRA_Bool dijkstraHeapIsValid(
    /* check heap property */
    for (i = 0; i < used / 2; ++i)
    {
-      if ( value[entry[i]] > value[entry[i + i]] )
+      unsigned int child = i + i + 1;
+      if ( value[entry[i]] > value[entry[child]] )
          return FALSE;
-      if ( i + i + 1 < used && value[entry[i]] > value[entry[i + i + 1]] )
+      if ( child + 1 < used && value[entry[i]] > value[entry[child + 1]] )
          return FALSE;
    }
 
@@ -122,7 +123,7 @@ void dijkstraSiftDown(
    unsigned int ent;
    unsigned int e;
 
-   child = current + current;
+   child = current + current + 1;
    ent = entry[current];
    val = value[ent];
 
@@ -145,7 +146,7 @@ void dijkstraSiftDown(
       order[e] = current;
 
       current = child;
-      child += child;
+      child += child + 1;
    }
    entry[current] = ent;
    order[ent] = current;
@@ -171,7 +172,7 @@ void dijkstraSiftUp(
 
    while ( current > 0 )
    {
-      parent = current / 2;
+      parent = (current - 1) / 2;
       e = entry[parent];
 
       if ( value[e] <= val )
@@ -250,7 +251,7 @@ unsigned int dijkstra(
          head = G->head[e];
          weight = G->weight[e] + dist[tail];
 
-	 /* Can we improve the current shortest path? */
+         /* Can we improve the current shortest path? */
          if ( dist[head] > weight )
          {
             assert( dijkstraHeapIsValid(entry, dist, order, used, G->nodes) );
@@ -337,7 +338,7 @@ unsigned int dijkstraPair(
 
       /* stop if we have found the target node */
       if ( tail == target )
-	 break;
+         break;
 
       /* remove node from heap */
       --used;
@@ -356,7 +357,7 @@ unsigned int dijkstraPair(
          head = G->head[e];
          weight = G->weight[e] + dist[tail];
 
-	 /* Can we improve the current shortest path? */
+         /* Can we improve the current shortest path? */
          if ( dist[head] > weight )
          {
             assert( dijkstraHeapIsValid(entry, dist, order, used, G->nodes) );
@@ -444,7 +445,7 @@ unsigned int dijkstraPairCutoff(
 
       /* stop if we have found the target node */
       if ( tail == target )
-	 break;
+         break;
 
       /* remove node from heap */
       --used;
@@ -467,7 +468,7 @@ unsigned int dijkstraPairCutoff(
          head = G->head[e];
          weight = G->weight[e] + dist[tail];
 
-	 /* Can we improve the current shortest path? */
+         /* Can we improve the current shortest path? */
          if ( dist[head] > weight )
          {
             assert( dijkstraHeapIsValid(entry, dist, order, used, G->nodes) );
@@ -558,7 +559,7 @@ unsigned int dijkstraPairCutoffIgnore(
 
       /* stop if we have found the target node */
       if ( tail == target )
-	 break;
+         break;
 
       /* remove node from heap */
       --used;
@@ -586,7 +587,7 @@ unsigned int dijkstraPairCutoffIgnore(
 
          weight = G->weight[e] + dist[tail];
 
-	 /* Can we improve the current shortest path? */
+         /* Can we improve the current shortest path? */
          if ( dist[head] > weight )
          {
             assert( dijkstraHeapIsValid(entry, dist, order, used, G->nodes) );

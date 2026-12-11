@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -75,8 +75,10 @@
 #include "scip/scip_sol.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
+#include "scip/symmetry_graph.h"
+#include "symmetry/struct_symmetry.h"
 #include <ctype.h>
-#include <string.h>
+
 
 /* constraint handler properties */
 #define CONSHDLR_NAME          "linking"
@@ -421,7 +423,7 @@ SCIP_RETCODE consdataLinearize(
    return SCIP_OKAY;
 }
 
-/** creates the binary  variables */
+/** creates the binary variables */
 static
 SCIP_RETCODE consdataCreateBinvars(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -443,13 +445,11 @@ SCIP_RETCODE consdataCreateBinvars(
    assert(consdata != NULL);
    assert(consdata->nbinvars == 0);
    assert(consdata->binvars == NULL);
+   assert(SCIPvarIsIntegral(consdata->linkvar));
+   assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(consdata->linkvar)));
+   assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(consdata->linkvar)));
 
    SCIPdebugMsg(scip, "create binary variables for linking variable <%s>\n", SCIPvarGetName(consdata->linkvar));
-
-   /* author bzfhende
-    *
-    * TODO ensure that this method is only called for integer linking variables, because it does not make sense for continuous linking variables.
-    */
 
    linkvar = consdata->linkvar;
    lb = SCIPconvertRealToInt(scip, SCIPvarGetLbGlobal(linkvar));
@@ -495,6 +495,7 @@ SCIP_RETCODE consdataCreateBinvars(
    }
 
    consdata->nbinvars = nbinvars;
+   consdata->lastnonfixed = nbinvars - 1;
 
    assert(consdata->nfixedzeros == 0);
    assert(consdata->nfixedones == 0);
@@ -542,7 +543,7 @@ SCIP_RETCODE consdataCreate(
    assert(consdata != NULL);
    assert(linkvar != NULL);
    assert(binvars != NULL || nbinvars == 0);
-   assert(SCIPvarGetType(linkvar) != SCIP_VARTYPE_CONTINUOUS || nbinvars > 0);
+   assert(SCIPvarIsIntegral(linkvar) || nbinvars > 0);
 
    /* allocate memory for consdata */
    SCIP_CALL( SCIPallocBlockMemory(scip, consdata) );
@@ -797,10 +798,11 @@ SCIP_RETCODE processRealBoundChg(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(nchgbds != NULL);
    assert(mustcheck != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -1233,11 +1235,12 @@ SCIP_RETCODE processBinvarFixings(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(nchgbds != NULL);
    assert(addcut != NULL);
    assert(mustcheck != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -1284,7 +1287,7 @@ SCIP_RETCODE processBinvarFixings(
          fixedonefound = FALSE;
 #endif
 
-         for( v = 0; v < nvars && consdata->nfixedones == 1 && !(*cutoff); ++v )
+         for( v = 0; v < nvars && consdata->nfixedones == 1 && !(*cutoff); ++v )  /* cppcheck-suppress knownConditionTrueFalse */
          {
             var = vars[v];
             assert(SCIPvarIsBinary(var));
@@ -1326,7 +1329,7 @@ SCIP_RETCODE processBinvarFixings(
       /* now all other variables are fixed to zero:
        * the constraint is feasible, and if it's not modifiable, it is redundant
        */
-      if( !SCIPconsIsModifiable(cons) && consdata->nfixedones == 1 )
+      if( !SCIPconsIsModifiable(cons) && consdata->nfixedones == 1 )  /* cppcheck-suppress knownConditionTrueFalse */
       {
          SCIPdebugMsg(scip, " -> disabling set linking constraint <%s>\n", SCIPconsGetName(cons));
          SCIP_CALL( SCIPdelConsLocal(scip, cons) );
@@ -1549,7 +1552,9 @@ SCIP_Bool checkCons(
    return SCIPisFeasEQ(scip, linksum, linkvarval) && SCIPisFeasEQ(scip, setpartsum, 1.0);
 }
 
-#if 0
+#ifdef SCIP_DISABLED_CODE
+/* The following should work, but does not seem to be tested well. */
+
 /** transfer aggregated integer variables to the corresponding binary variables */
 static
 SCIP_RETCODE aggregateVariables(
@@ -1823,10 +1828,11 @@ SCIP_RETCODE separateCons(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(separated != NULL);
    assert(nchgbds != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -1916,11 +1922,12 @@ SCIP_RETCODE enforcePseudo(
    assert(!SCIPhasCurrentNodeLP(scip));
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(infeasible != NULL);
    assert(nchgbds != NULL);
    assert(solvelp != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    addcut = FALSE;
    mustcheck = TRUE;
@@ -1975,9 +1982,10 @@ SCIP_RETCODE enforceConstraint(
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enforcing %d linking constraints for %s solution\n", nconss, sol == NULL ? "LP" : "relaxation");
 
@@ -2010,6 +2018,61 @@ SCIP_RETCODE enforceConstraint(
    return SCIP_OKAY;
 }
 
+/** adds symmetry information of constraint to a symmetry detection graph */
+static
+SCIP_RETCODE addSymmetryInformation(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries that need to be added */
+   SCIP_CONS*            cons,               /**< constraint */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether symmetry information could be added */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** vars;
+   SCIP_Real* vals;
+   SCIP_Real constant = 0.0;
+   int nlocvars;
+   int nvars;
+   int i;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+   assert(graph != NULL);
+   assert(success != NULL);
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+
+   /* get active variables of the constraint */
+   nvars = SCIPgetNVars(scip);
+   nlocvars = consdata->nbinvars + 1;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &vars, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &vals, nvars) );
+
+   /* get binary variables */
+   for( i = 0; i < consdata->nbinvars; ++i )
+   {
+      vars[i] = consdata->binvars[i];
+      vals[i] = consdata->vals[i];
+   }
+
+   /* get linking variable */
+   vars[consdata->nbinvars] = consdata->linkvar;
+   vals[consdata->nbinvars] = -1.0;
+
+   SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant, SCIPisTransformed(scip)) );
+
+   SCIP_CALL( SCIPextendPermsymDetectionGraphLinear(scip, graph, vars, vals, nlocvars,
+         cons, -constant, -constant, success) );
+
+   SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
+
+   return SCIP_OKAY;
+}
+
 /*
  * Callback methods of constraint handler
  */
@@ -2020,7 +2083,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyLinking)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrLinking(scip) );
@@ -2037,8 +2101,9 @@ SCIP_DECL_CONSFREE(consFreeLinking)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* free constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -2090,7 +2155,6 @@ SCIP_DECL_CONSINITPRE(consInitpreLinking)
 static
 SCIP_DECL_CONSINITSOL(consInitsolLinking)
 {  /*lint --e{715}*/
-
    /* add nlrow representations to NLP, if NLP had been constructed */
    if( SCIPisNLPConstructed(scip) )
    {
@@ -2145,9 +2209,10 @@ SCIP_DECL_CONSDELETE(consDeleteLinking)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(consdata != NULL);
    assert(*consdata != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -2179,10 +2244,11 @@ SCIP_DECL_CONSTRANS(consTransLinking)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(SCIPgetStage(scip) == SCIP_STAGE_TRANSFORMING);
    assert(sourcecons != NULL);
    assert(targetcons != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* free constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -2250,9 +2316,10 @@ SCIP_DECL_CONSSEPALP(consSepalpLinking)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "separating %d/%d linking constraints\n", nusefulconss, nconss);
 
@@ -2290,9 +2357,10 @@ SCIP_DECL_CONSSEPASOL(consSepasolLinking)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "separating %d/%d " CONSHDLR_NAME " constraints\n", nusefulconss, nconss);
 
@@ -2351,9 +2419,10 @@ SCIP_DECL_CONSENFOPS(consEnfopsLinking)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "pseudo enforcing %d " CONSHDLR_NAME " constraints\n", nconss);
 
@@ -2398,9 +2467,10 @@ SCIP_DECL_CONSCHECK(consCheckLinking)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_FEASIBLE;
 
@@ -2482,9 +2552,10 @@ SCIP_DECL_CONSPROP(consPropLinking)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "propagating %d/%d " CONSHDLR_NAME " constraints\n", nusefulconss, nconss);
 
@@ -2529,9 +2600,10 @@ SCIP_DECL_CONSPRESOL(consPresolLinking)
    SCIP_Bool mustcheck;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "presolve %d linking constraints\n", nconss);
 
@@ -2804,7 +2876,7 @@ SCIP_DECL_CONSPRESOL(consPresolLinking)
          }
          cutoff = infeasible;
 
-         SCIP_CALL(SCIPdelCons(scip, cons));
+         SCIP_CALL( SCIPdelCons(scip, cons) );
          ++(*ndelconss);
       }
 
@@ -2863,9 +2935,10 @@ SCIP_DECL_CONSPRESOL(consPresolLinking)
       }
    }
 
-#if 0
+#ifdef SCIP_DISABLED_CODE
+   /* The following should work, but does not seem to be tested well. */
+
    /* transfer aggregated linking variables to the corresponding binary variables */
-   assert(conshdlrdata->varmap != NULL);
    SCIP_CALL( aggregateVariables(scip, conshdlrdata->varmap, conss, nconss, naggrvars, &cutoff) );
 #endif
 
@@ -3080,8 +3153,9 @@ static
 SCIP_DECL_CONSACTIVE(consActiveLinking)
 {  /*lint --e{715}*/
    assert(cons != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(SCIPconsIsTransformed(cons));
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    if( SCIPgetStage(scip) == SCIP_STAGE_SOLVING && SCIPisNLPConstructed(scip) )
    {
@@ -3098,8 +3172,9 @@ SCIP_DECL_CONSDEACTIVE(consDeactiveLinking)
 {  /*lint --e{715}*/
    SCIP_CONSDATA* consdata;
 
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(SCIPconsIsTransformed(cons));
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* get constraint data */
    consdata = SCIPconsGetData(cons);
@@ -3122,21 +3197,26 @@ SCIP_DECL_CONSDEACTIVE(consDeactiveLinking)
 static
 SCIP_DECL_CONSENABLE(consEnableLinking)
 {  /*lint --e{715}*/
-#if 0
+#ifdef SCIP_DISABLED_CODE
    SCIP_CONSHDLRDATA* conshdlrdata;
+#endif
    SCIP_CONSDATA* consdata;
 
+#ifdef SCIP_DISABLED_CODE
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
+#endif
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
 
-   if( consdata->nbinvars <= 1 )
+   if( consdata->nbinvars <= 1 && SCIPgetStage(scip) >= SCIP_STAGE_TRANSFORMED )
    {
       SCIP_CALL( SCIPdisableCons(scip, cons) );
       assert(consdata->nbinvars == 0 || SCIPvarGetLbGlobal(consdata->binvars[0]) > 0.5);
    }
+#ifdef SCIP_DISABLED_CODE
+   /** @todo The following might help, but it would need to be tested whether it speeds up the solution process. */
    else if( conshdlrdata->linearize )
    {
       SCIP_CALL( consdataLinearize(scip, cons, consdata) );
@@ -3172,12 +3252,7 @@ SCIP_DECL_CONSCOPY(consCopyLinking)
    int nbinvars;
    int v;
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(sourcecons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a linking constraint\n");
-      SCIPABORT();
-      return SCIP_INVALIDDATA;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(sourcecons)), CONSHDLR_NAME, SCIP_INVALIDDATA );
 
    (*valid) = TRUE;
 
@@ -3261,27 +3336,34 @@ SCIP_DECL_CONSPARSE(consParseLinking)
 
    if( linkvar == NULL )
    {
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "unknown variable name at '%s'\n", str);
+      SCIPerrorMessage("unknown variable name at '%s'\n", str);
       *success = FALSE;
       return SCIP_OKAY;
    }
+
+   /* find "==" */
+   endptr = strchr(endptr, '=');
+
+   /* if the string end has been reached without finding the "==" */
+   if( endptr == NULL )
+   {
+      SCIPerrorMessage("Could not find initializing '='.\n");
+      *success = FALSE;
+      return SCIP_OKAY;
+   }
+
    str = endptr;
+
+   /* skip "==" */
+   str += *(str+1) == '=' ? 2 : 1;
+
+   /* skip whitespace */
+   SCIP_CALL( SCIPskipSpace((char**)&str) );
 
    nbinvars = 0;
    varssize = 16;
-
    SCIP_CALL( SCIPallocBufferArray(scip, &binvars, varssize) );
    SCIP_CALL( SCIPallocBufferArray(scip, &vals, varssize) );
-
-   while( *str != '=' )
-      ++str;
-
-   /* skip '=' */
-   ++str;
-
-   /* skip whitespace */
-   while( isspace((int)*str) )
-      ++str;
 
    /* check for the string "no binary variables yet" */
    if( strncmp(str, "no binary variables yet", 24) != 0 )
@@ -3365,6 +3447,24 @@ SCIP_DECL_CONSGETNVARS(consGetNVarsLinking)
    return SCIP_OKAY;
 }
 
+/** constraint handler method which returns the permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETPERMSYMGRAPH(consGetPermsymGraphLinking)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_PERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the signed permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(consGetSignedPermsymGraphLinking)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_SIGNPERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
 /*
  * Callback methods of event handler
  */
@@ -3378,8 +3478,9 @@ SCIP_DECL_EVENTEXEC(eventExecBinvar)
 
    assert(eventhdlr != NULL);
    assert(eventdata != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
    assert(event != NULL);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = (SCIP_CONSDATA*)eventdata;
    assert(consdata != NULL);
@@ -3467,6 +3568,8 @@ SCIP_RETCODE SCIPincludeConshdlrLinking(
          CONSHDLR_SEPAPRIORITY, CONSHDLR_DELAYSEPA) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransLinking) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxLinking) );
+   SCIP_CALL( SCIPsetConshdlrGetPermsymGraph(scip, conshdlr, consGetPermsymGraphLinking) );
+   SCIP_CALL( SCIPsetConshdlrGetSignedPermsymGraph(scip, conshdlr, consGetSignedPermsymGraphLinking) );
 
    /* include the linear constraint to linking constraint upgrade in the linear constraint handler */
    /* SCIP_CALL( SCIPincludeLinconsUpgrade(scip, linconsUpgdLinking, LINCONSUPGD_PRIORITY, CONSHDLR_NAME) ); */
@@ -3522,8 +3625,9 @@ SCIP_RETCODE SCIPcreateConsLinking(
    int k;
 
    assert(scip != NULL);
-   assert(!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(linkvar)));
-   assert(!SCIPisInfinity(scip, SCIPvarGetUbGlobal(linkvar)));
+   assert(linkvar != NULL);
+   assert(binvars != NULL || nbinvars == 0);
+   assert(vals != NULL || nbinvars == 0);
 
    /* find the linking constraint handler */
    conshdlr = SCIPfindConshdlr(scip, CONSHDLR_NAME);
@@ -3535,9 +3639,25 @@ SCIP_RETCODE SCIPcreateConsLinking(
 
    SCIPdebugMsg(scip, "create linking constraint for variable <%s> with %d binary variables (SCIP stage %d)\n",
       SCIPvarGetName(linkvar), nbinvars, SCIPgetStage(scip));
-   for( k = 0; k < nbinvars; k++ )
+
+   if( binvars == NULL && ( !SCIPvarIsIntegral(linkvar)
+      || SCIPisInfinity(scip, -SCIPvarGetLbGlobal(linkvar))
+      || SCIPisInfinity(scip, SCIPvarGetUbGlobal(linkvar)) ) )
+   {
+      SCIPerrorMessage("linking variable <%s> is %s\n",
+            SCIPvarGetName(linkvar), SCIPvarIsIntegral(linkvar) ? "unbounded" : "continuous");
+      return SCIP_INVALIDDATA;
+   }
+
+   for( k = 0; k < nbinvars; ++k )
    {
       SCIPdebugMsg(scip, "Var %d : <%s>\n", k, SCIPvarGetName(binvars[k]));
+      if( !SCIPisFinite(vals[k]) || SCIPisInfinity(scip, REALABS(vals[k])) )
+      {
+         SCIPerrorMessage("linking value %lf of <%s> is %s\n",
+               vals[k], SCIPvarGetName(binvars[k]), SCIPisFinite(vals[k]) ? "infinite" : "nan");
+         return SCIP_INVALIDDATA;
+      }
    }
 
    /* get constraint handler data */
@@ -3560,7 +3680,7 @@ SCIP_RETCODE SCIPcreateConsLinking(
          initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
 
    /* create binary variables for the real domain */
-   if( nbinvars == 0 )
+   if( consdata->binvars == NULL )
    {
       SCIP_CALL( consdataCreateBinvars(scip, *cons, consdata, conshdlrdata->eventhdlr, conshdlrdata->linearize) );
    }
@@ -3647,12 +3767,7 @@ SCIP_VAR* SCIPgetLinkvarLinking(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a " CONSHDLR_NAME " constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -3672,30 +3787,10 @@ SCIP_RETCODE SCIPgetBinvarsLinking(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a " CONSHDLR_NAME " constraint\n");
-      SCIPABORT();
-      return SCIP_INVALIDDATA;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDDATA );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
-
-   if( consdata->binvars == NULL )
-   {
-      SCIP_CONSHDLR* conshdlr;
-      SCIP_CONSHDLRDATA* conshdlrdata;
-
-      conshdlr = SCIPconsGetHdlr(cons);
-      assert(conshdlr != NULL);
-
-      conshdlrdata = SCIPconshdlrGetData(conshdlr);
-      assert(conshdlrdata != NULL);
-
-      SCIP_CALL( consdataCreateBinvars(scip, cons, consdata, conshdlrdata->eventhdlr, conshdlrdata->linearize) );
-   }
-
    assert(consdata->binvars != NULL);
 
    if( binvars != NULL )
@@ -3716,12 +3811,7 @@ int SCIPgetNBinvarsLinking(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a " CONSHDLR_NAME " constraint\n");
-      SCIPABORT();
-      return -1;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, -1 );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -3739,12 +3829,7 @@ SCIP_Real* SCIPgetValsLinking(
 
    assert(scip != NULL);
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a " CONSHDLR_NAME " constraint\n");
-      SCIPABORT();
-      return NULL;  /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -3763,12 +3848,7 @@ SCIP_RETCODE SCIPgetBinvarsDataLinking(
 {
    SCIP_CONSDATA* consdata;
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a " CONSHDLR_NAME " constraint\n");
-      SCIPABORT();
-      return SCIP_ERROR;
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_ERROR );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);

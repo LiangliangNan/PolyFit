@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -38,16 +38,19 @@
 #define __STDC_CONSTANT_MACROS
 #endif
 
+#include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include <math.h>
 #include <limits.h>
 #include <float.h>
-#include <assert.h>
 
 /*
  * include build configuration flags
  */
+#include "scip/config.h"
+#include "scip/scip_export.h"
 
 
 /*
@@ -75,12 +78,19 @@
  *
  * normally, SCIP_VARARGS_FIRST_ should be sufficient
  * the SCIP_VARARGS_FIRST_/SCIP_VARARGS_FIRST kludge is to work around a bug in MSVC (https://stackoverflow.com/questions/4750688/how-to-single-out-the-first-parameter-sent-to-a-macro-taking-only-a-variadic-par)
+ * (compiling with -Zc:preprocessor would disable the bug)
  */
 #define SCIP_VARARGS_FIRST_(firstarg, ...) firstarg
 #define SCIP_VARARGS_FIRST(args) SCIP_VARARGS_FIRST_ args
 
-/** get all but the first parameter from variadic arguments */
-#define SCIP_VARARGS_REST(firstarg, ...) __VA_ARGS__
+/** get all but the first parameter from variadic arguments
+ *
+ * normally, SCIP_VARARGS_REST_ should be sufficient
+ * the SCIP_VARARGS_REST_/SCIP_VARARGS_REST kludge is to work around a bug in MSVC
+ * (compiling with -Zc:preprocessor would disable the bug)
+ */
+#define SCIP_VARARGS_REST_(firstarg, ...) __VA_ARGS__
+#define SCIP_VARARGS_REST(args) SCIP_VARARGS_REST_ args
 
 /*
  * Boolean values
@@ -99,25 +109,15 @@
 #endif
 
 /*
- * Add some macros for differing functions on Windows
- */
-#if defined(_WIN32) || defined(_WIN64)
-
-#define strcasecmp _stricmp
-#define strncasecmp _strnicmp
-#define getcwd _getcwd
-#endif
-
-/*
- * Define the marco SCIP_EXPORT if it is not included from the generated header
+ * Define the macro SCIP_EXPORT if it is not included from the generated header
  */
 #ifndef SCIP_EXPORT
-#if defined(_WIN32) || defined(_WIN64)
-#define SCIP_EXPORT __declspec(dllexport)
+#if defined(_WIN32)
+#define SCIP_EXPORT __declspec(dllexport)                         /**< mark symbol to be exported in DLL */
 #elif defined(__GNUC__) && __GNUC__ >= 4
-#define SCIP_EXPORT __attribute__((__visibility__("default")))
+#define SCIP_EXPORT __attribute__((__visibility__("default")))    /**< mark symbol to be visible in shared library */
 #else
-#define SCIP_EXPORT
+#define SCIP_EXPORT                                               /**< no symbol export attribute known for current compiler */
 #endif
 #endif
 
@@ -131,30 +131,12 @@
 #endif
 
 
+#define SCIP_VERSION     (100*SCIP_VERSION_MAJOR + 10*SCIP_VERSION_MINOR + SCIP_VERSION_PATCH) /**< SCIP version number (multiplied by 100 to get integer number) */
+#define SCIP_VERSION_SUB 0                 /**< @deprecated SCIP sub version number. Always 0. */
+#define SCIP_SUBVERSION  SCIP_VERSION_SUB  /**< @deprecated SCIP sub version number. Always 0. */
+#define SCIP_APIVERSION  SCIP_VERSION_API  /**< SCIP API version number */
+#define SCIP_COPYRIGHT   "Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)"
 
-#include "scip/type_retcode.h"
-#include "scip/type_message.h"
-#include "scip/pub_message.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-
-#define SCIP_VERSION                803 /**< SCIP version number (multiplied by 100 to get integer number) */
-#define SCIP_SUBVERSION               0 /**< SCIP sub version number */
-#define SCIP_APIVERSION             104 /**< SCIP API version number */
-#define SCIP_COPYRIGHT   "Copyright (C) 2002-2022 Konrad-Zuse-Zentrum fuer Informationstechnik Berlin (ZIB)"
-
-
-/*
- * CIP format variable characters
- */
-
-#define SCIP_VARTYPE_BINARY_CHAR 'B'
-#define SCIP_VARTYPE_INTEGER_CHAR 'I'
-#define SCIP_VARTYPE_IMPLINT_CHAR 'M'
-#define SCIP_VARTYPE_CONTINUOUS_CHAR 'C'
 
 /*
  * Long Integer values
@@ -169,7 +151,7 @@ extern "C" {
 #define SCIP_LONGINT_MAX          LLONG_MAX
 #define SCIP_LONGINT_MIN          LLONG_MIN
 #ifndef SCIP_LONGINT_FORMAT
-#if defined(_WIN32) || defined(_WIN64)
+#ifdef _WIN32
 #define SCIP_LONGINT_FORMAT           "I64d"
 #else
 #define SCIP_LONGINT_FORMAT           "lld"
@@ -181,8 +163,10 @@ extern "C" {
  */
 
 #define SCIP_Real double                               /**< type used for floating point values */
+
 #define SCIP_REAL_MAX         (SCIP_Real)DBL_MAX
 #define SCIP_REAL_MIN        -(SCIP_Real)DBL_MAX
+#define SCIP_REAL_UNITROUNDOFF        (1.0 / 9007199254740992)
 #define SCIP_REAL_FORMAT               "lf"
 
 #define SCIP_DEFAULT_INFINITY         1e+20  /**< default value considered to be infinity */
@@ -196,7 +180,7 @@ extern "C" {
 #define SCIP_DEFAULT_BOUNDSTREPS       0.05  /**< default minimal relative improve for strengthening bounds */
 #define SCIP_DEFAULT_PSEUDOCOSTEPS    1e-01  /**< default minimal variable distance value to use for pseudo cost updates */
 #define SCIP_DEFAULT_PSEUDOCOSTDELTA  1e-04  /**< default minimal objective distance value to use for pseudo cost updates */
-#define SCIP_DEFAULT_RECOMPFAC        1e+07  /**< default minimal decrease factor that causes the recomputation of a value (e.g., pseudo objective) instead of an update */
+#define SCIP_DEFAULT_RECOMPFAC        1e+06  /**< default minimal decrease factor that causes the recomputation of a value (e.g., pseudo objective) instead of an update */
 #define SCIP_DEFAULT_HUGEVAL          1e+15  /**< values larger than this are considered huge and should be handled separately (e.g., in activity computation) */
 #define SCIP_MAXEPSILON               1e-03  /**< maximum value for any numerical epsilon */
 #define SCIP_MINEPSILON               1e-20  /**< minimum value for any numerical epsilon */
@@ -222,16 +206,11 @@ extern "C" {
 
 #ifndef SQR
 #define SQR(x)        ((x)*(x))
-#define SQRT(x)       (sqrt(x))
 #endif
 
-/* platform-dependent specification of the log1p, which is numerically more stable around x = 0.0 */
+/* specification of log1p, which is numerically more stable around x = 0.0 */
 #ifndef LOG1P
-#if defined(_WIN32) || defined(_WIN64)
-#define LOG1P(x) (log(1.0+x))
-#else
 #define LOG1P(x) (log1p(x))
-#endif
 #endif
 
 #ifndef LOG2
@@ -243,7 +222,7 @@ extern "C" {
 #endif
 
 #ifndef ABS
-#define ABS(x)        ((x) >= 0 ? (x) : -(x))
+#define ABS(x)    ((x) >= 0 ? (x) : -(x))
 #endif
 
 #ifndef MAX
@@ -297,6 +276,7 @@ extern "C" {
  */
 
 #define SCIP_MAXSTRLEN             1024 /**< maximum string length in SCIP */
+#define SCIP_SPACECONTROL      " tnvfr" /**< control specifier for escaped spaces */
 
 /*
  * Memory settings
@@ -323,7 +303,7 @@ extern "C" {
  * Tree settings
  */
 
-#define SCIP_MAXTREEDEPTH             65534  /**< maximal allowed depth of the branch-and-bound tree */
+#define SCIP_MAXTREEDEPTH     1073741822 /**< maximal allowed depth of the branch-and-bound tree */
 
 /*
  * Probing scoring settings
@@ -451,8 +431,28 @@ extern "C" {
 #endif
 #endif
 
-#ifdef __cplusplus
-}
+
+/** checks if name matches reference */
+#ifdef SCIP_CHECK_NAME
+
+#define SCIP_STRINGEQ(name, reference, retcode)                                                                       \
+   do                                                                                                                 \
+   {                                                                                                                  \
+      const char* _name_ = name;                                                                                      \
+      const char* _reference_ = reference;                                                                            \
+      if( strcmp(_name_, _reference_) != 0 )                                                                          \
+      {                                                                                                               \
+         SCIPerrorMessage("<%s> does not match <%s>\n", _name_, _reference_);                                         \
+         SCIPABORT();                                                                                                 \
+         return retcode; /*lint !e527*/                                                                               \
+      }                                                                                                               \
+   }                                                                                                                  \
+   while( FALSE )
+
+#else
+
+#define SCIP_STRINGEQ(name, reference, retcode)
+
 #endif
 
 #endif

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -63,14 +63,14 @@
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <ctype.h>
-#include <string.h>
+#include "scip/symmetry_graph.h"
+#include "symmetry/struct_symmetry.h"
+
 
 /**@name Constraint handler properties
  *
  * @{
  */
-
 #define CONSHDLR_NAME          "bounddisjunction"
 #define CONSHDLR_DESC          "bound disjunction constraints"
 #define CONSHDLR_ENFOPRIORITY  -3000000 /**< priority of the constraint handler for constraint enforcing */
@@ -338,7 +338,9 @@ SCIP_RETCODE consdataCreate(
       {
          int k;
          int v;
-         int nviolations;
+#ifndef NDEBUG
+         int nviolations = 0;
+#endif
          SCIP_Bool redundant;
          SCIP_VAR** varsbuffer;
          SCIP_BOUNDTYPE* boundtypesbuffer;
@@ -348,7 +350,6 @@ SCIP_RETCODE consdataCreate(
          SCIP_CALL( SCIPallocBufferArray(scip, &boundtypesbuffer, nvars) );
          SCIP_CALL( SCIPallocBufferArray(scip, &boundsbuffer, nvars) );
 
-         nviolations = 0;
          k = 0;
          redundant = FALSE;
          /* loop over variables, compare fixed ones against its bound disjunction */
@@ -371,8 +372,10 @@ SCIP_RETCODE consdataCreate(
                   k = 1;
                   redundant = TRUE;
                }
+#ifndef NDEBUG
                else
                   ++nviolations;
+#endif
             }
             else
             {
@@ -470,7 +473,7 @@ SCIP_RETCODE consdataCreateRedundant(
       SCIP_VAR* var;
       int nvarsbuffer = 0;
       int nviolated = 0;
-      int v;
+      int v = 0;
 
       SCIP_CALL( SCIPduplicateBufferArray(scip, &varsbuffer, vars, nvars) );
       SCIP_CALL( SCIPduplicateBufferArray(scip, &boundtypesbuffer, boundtypes, nvars) );
@@ -481,76 +484,100 @@ SCIP_RETCODE consdataCreateRedundant(
       SCIPsortPtrRealInt((void**)varsbuffer, boundsbuffer, (int*) boundtypesbuffer, SCIPvarComp, nvars);
 
       /* filter out redundant literals */
-      for( v = 0; v < nvars; ++v )
+      while( v < nvars )
       {
-         int w;
+         int lowerindex;
+         int upperindex;
 
-         /* if we should compress fixed variables */
-         if( SCIPisConsCompressionEnabled(scip) && varsbuffer[v] != NULL )
+         var = varsbuffer[v];
+
+         /* compress fixed variables */
+         if( SCIPisConsCompressionEnabled(scip) && SCIPisEQ(scip, SCIPvarGetLbGlobal(var), SCIPvarGetUbGlobal(var)) )
          {
-            var = varsbuffer[v];
-
-            /* if the variable is fixed */
-            if( SCIPisEQ(scip, SCIPvarGetLbGlobal(var), SCIPvarGetUbGlobal(var)) )
+            /* if the literal is feasible for the fixed variable, then the whole constraint is feasible, so we reduce
+             * it to only this literal
+             */
+            if( ( boundtypesbuffer[v] == SCIP_BOUNDTYPE_LOWER && isFeasGE(scip, var, SCIPvarGetLbLocal(var), boundsbuffer[v]) )
+               || ( boundtypesbuffer[v] == SCIP_BOUNDTYPE_UPPER && isFeasLE(scip, var, SCIPvarGetUbLocal(var), boundsbuffer[v]) ) )
             {
-               /* If the literal is feasible for the fixed variable, then the whole constraint is feasible. In this
-                * case, we reduce the constraint to only this literal. */
-               if( (boundtypesbuffer[v] == SCIP_BOUNDTYPE_LOWER && isFeasGE(scip, var, SCIPvarGetLbLocal(var), boundsbuffer[v]))
-                || (boundtypesbuffer[v] == SCIP_BOUNDTYPE_UPPER && isFeasLE(scip, var, SCIPvarGetUbLocal(var), boundsbuffer[v])) )
-               {
-                  /* save this feasible assignment at the first position */
-                  varsbuffer[0] = var;
-                  boundtypesbuffer[0] = boundtypesbuffer[v];
-                  boundsbuffer[0] = boundsbuffer[v];
-                  nvarsbuffer = 1;
-                  break;
-               }
-               else
-               {
-                  /* otherwise the literal is violated - we skip the literal */
-                  ++nviolated;
-                  continue;
-               }
+               /* save this feasible assignment at the first position */
+               varsbuffer[0] = var;
+               boundtypesbuffer[0] = boundtypesbuffer[v];
+               boundsbuffer[0] = boundsbuffer[v];
+               nvarsbuffer = 1;
+               break;
+            }
+            else
+            {
+               /* otherwise the literal is violated - we skip the literal */
+               ++nviolated;
+               ++v;
+               continue;
             }
          }
+
+         /* initialize bound indices */
+         if( boundtypesbuffer[v] == SCIP_BOUNDTYPE_LOWER )
+         {
+            lowerindex = v;
+            upperindex = -1;
+         }
+         else
+         {
+            assert(boundtypesbuffer[v] == SCIP_BOUNDTYPE_UPPER);
+
+            lowerindex = -1;
+            upperindex = v;
+         }
+
+         ++v;
 
          /* check subsequent variables with the same variable for redundancy */
-         for( w = v + 1; w < nvars && varsbuffer[v] == varsbuffer[w]; ++w )
+         while( v < nvars && varsbuffer[v] == var )
          {
-            if( boundtypesbuffer[v] == boundtypesbuffer[w] )
+            if( boundtypesbuffer[v] == SCIP_BOUNDTYPE_LOWER )
             {
-               if( boundtypesbuffer[v] == SCIP_BOUNDTYPE_LOWER )
-               {
-                  /* check whether current bound is as strong */
-                  if( SCIPisLE(scip, boundsbuffer[v], boundsbuffer[w]) )
-                     varsbuffer[v] = NULL;  /* skip current bound */
-                  else
-                     varsbuffer[w] = NULL;  /* remove later bound */
-               }
-               else
-               {
-                  assert(boundtypesbuffer[v] == SCIP_BOUNDTYPE_UPPER);
-
-                  /* check whether current bound is as strong */
-                  if( SCIPisGE(scip, boundsbuffer[v], boundsbuffer[w]) )
-                     varsbuffer[v] = NULL;  /* skip current bound */
-                  else
-                     varsbuffer[w] = NULL;  /* remove later bound */
-               }
+               /* keep the weaker lower bound */
+               if( lowerindex == -1 || boundsbuffer[lowerindex] > boundsbuffer[v] )
+                  lowerindex = v;
             }
+            else
+            {
+               assert(boundtypesbuffer[v] == SCIP_BOUNDTYPE_UPPER);
+
+               /* keep the weaker upper bound */
+               if( upperindex == -1 || boundsbuffer[upperindex] < boundsbuffer[v] )
+                  upperindex = v;
+            }
+
+            ++v;
          }
 
-         /* keep current bound if it is not redundant (possibly redundant variable w is treated later) */
-         if( varsbuffer[v] != NULL )
+         /* keep bound sequence */
+         if( upperindex != -1 && lowerindex > upperindex )
+            SCIPswapInts(&lowerindex, &upperindex);
+
+         /* keep first bound */
+         if( lowerindex != -1 )
          {
-            /* switch last and current bound */
-            varsbuffer[nvarsbuffer] = varsbuffer[v];
-            boundtypesbuffer[nvarsbuffer] = boundtypesbuffer[v];
-            boundsbuffer[nvarsbuffer] = boundsbuffer[v];
+            assert(nvarsbuffer != upperindex);
+
+            varsbuffer[nvarsbuffer] = varsbuffer[lowerindex];
+            boundtypesbuffer[nvarsbuffer] = boundtypesbuffer[lowerindex];
+            boundsbuffer[nvarsbuffer] = boundsbuffer[lowerindex];
+            ++nvarsbuffer;
+         }
+
+         /* keep second bound */
+         if( upperindex != -1 )
+         {
+            varsbuffer[nvarsbuffer] = varsbuffer[upperindex];
+            boundtypesbuffer[nvarsbuffer] = boundtypesbuffer[upperindex];
+            boundsbuffer[nvarsbuffer] = boundsbuffer[upperindex];
             ++nvarsbuffer;
          }
       }
-      assert( nvarsbuffer > 0 || SCIPisConsCompressionEnabled(scip) ); /* no variables can only happen if compression is enabled */
+      assert(nvarsbuffer > 0 || SCIPisConsCompressionEnabled(scip)); /* no variables can only happen if compression is enabled */
 
 #ifndef NDEBUG
       /* if there are no variables left, this is because all literals are infeasible */
@@ -1171,34 +1198,34 @@ SCIP_RETCODE upgradeCons(
    {
       if( !SCIPvarIsBinary(consdata->vars[v]) )
       {
-	 allbinary = FALSE;
-	 break;
+         allbinary = FALSE;
+         break;
       }
       else
       {
-	 if( consdata->boundtypes[v] == SCIP_BOUNDTYPE_LOWER )
-	 {
-	    assert(SCIPisFeasGT(scip, consdata->bounds[v], 0.0));
+         if( consdata->boundtypes[v] == SCIP_BOUNDTYPE_LOWER )
+         {
+            assert(SCIPisFeasGT(scip, consdata->bounds[v], 0.0));
 
-	    if( nvars == 2 )
-	    {
-	       SCIP_CALL( SCIPgetNegatedVar(scip, consdata->vars[v], &(newvars[v])) );
-	    }
-	    else
-	       newvars[v] = consdata->vars[v];
-	 }
-	 else
-	 {
-	    assert(consdata->boundtypes[v] == SCIP_BOUNDTYPE_UPPER);
-	    assert(SCIPisFeasLT(scip, consdata->bounds[v], 1.0));
+            if( nvars == 2 )
+            {
+               SCIP_CALL( SCIPgetNegatedVar(scip, consdata->vars[v], &(newvars[v])) );
+            }
+            else
+               newvars[v] = consdata->vars[v];
+         }
+         else
+         {
+            assert(consdata->boundtypes[v] == SCIP_BOUNDTYPE_UPPER);
+            assert(SCIPisFeasLT(scip, consdata->bounds[v], 1.0));
 
-	    if( nvars > 2 )
-	    {
-	       SCIP_CALL( SCIPgetNegatedVar(scip, consdata->vars[v], &(newvars[v])) );
-	    }
-	    else
-	       newvars[v] = consdata->vars[v];
-	 }
+            if( nvars > 2 )
+            {
+               SCIP_CALL( SCIPgetNegatedVar(scip, consdata->vars[v], &(newvars[v])) );
+            }
+            else
+               newvars[v] = consdata->vars[v];
+         }
       }
    }
 
@@ -1208,27 +1235,28 @@ SCIP_RETCODE upgradeCons(
 
       if( nvars == 2 )
       {
-	 SCIP_CALL( SCIPcreateConsSetpack(scip, &newcons, SCIPconsGetName(cons), nvars, newvars,
-	       SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
-	       SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons),
-	       SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
-	       SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
+         SCIP_CALL( SCIPcreateConsSetpack(scip, &newcons, SCIPconsGetName(cons), nvars, newvars,
+            SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
+            SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons),
+            SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
+            SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
       }
       else
       {
-	 SCIP_CALL( SCIPcreateConsLogicor(scip, &newcons, SCIPconsGetName(cons), nvars, newvars,
-	       SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
-	       SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons),
-	       SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
-	       SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
+         SCIP_CALL( SCIPcreateConsLogicor(scip, &newcons, SCIPconsGetName(cons), nvars, newvars,
+            SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons),
+            SCIPconsIsChecked(cons), SCIPconsIsPropagated(cons),
+            SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
+            SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons), SCIPconsIsStickingAtNode(cons)) );
       }
 
-      SCIPdebugMsg(scip, "updated constraint <%s> to the following %s constraint\n", SCIPconsGetName(cons), (nvars == 2 ? "setppc" : "logicor"));
+      /* add the upgraded constraint to the problem */
+      SCIPdebugMsg(scip, "upgrading constraint <%s> to the following %s constraint\n", SCIPconsGetName(cons), (nvars == 2 ? "setppc" : "logicor"));
       SCIPdebugPrintCons(scip, newcons, NULL);
-      SCIP_CALL( SCIPaddCons(scip, newcons) );
-      SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
+      SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &newcons) );
       ++(*naddconss);
 
+      /* remove the underlying constraint from the problem */
       SCIP_CALL( SCIPdelCons(scip, cons) );
       ++(*ndelconss);
    }
@@ -1315,10 +1343,11 @@ SCIP_RETCODE processWatchedVars(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(reduceddom != NULL);
    assert(mustcheck != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -1425,7 +1454,7 @@ SCIP_RETCODE processWatchedVars(
          }
 
          /* the literal is still undecided and can be used as watched variable */
-         nbranchings = SCIPvarGetNBranchingsCurrentRun(vars[v], 
+         nbranchings = SCIPvarGetNBranchingsCurrentRun(vars[v],
             boundtypes[v] == SCIP_BOUNDTYPE_LOWER ? SCIP_BRANCHDIR_DOWNWARDS : SCIP_BRANCHDIR_UPWARDS);
          if( nbranchings < nbranchings2 )
          {
@@ -1612,9 +1641,9 @@ SCIP_Bool isConsViolated(
    return TRUE;
 }
 
-/* registers variables of a constraint as branching candidates 
- * indicates whether an n-ary branch is necessary to enforce this constraint, 
- * because all active literals are w.r.t. continuous variables which bound (in the literal) is at the variable's bound 
+/* registers variables of a constraint as branching candidates
+ * indicates whether an n-ary branch is necessary to enforce this constraint,
+ * because all active literals are w.r.t. continuous variables which bound (in the literal) is at the variable's bound
  */
 static
 SCIP_RETCODE registerBranchingCandidates(
@@ -1637,9 +1666,10 @@ SCIP_RETCODE registerBranchingCandidates(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(neednarybranch != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -1689,7 +1719,7 @@ SCIP_RETCODE registerBranchingCandidates(
       violation = SCIPgetSolVal(scip, sol, var) - bounds[v];
 
       /* if variable is continuous, then we cannot branch on one of the variable bounds */
-      if( SCIPvarGetType(vars[v]) != SCIP_VARTYPE_CONTINUOUS ||
+      if( SCIPvarIsIntegral(vars[v]) ||
          ((SCIPisInfinity(scip, -varlb) || !SCIPisFeasEQ(scip, bounds[v], varlb)) &&
           (SCIPisInfinity(scip,  varub) || !SCIPisFeasEQ(scip, bounds[v], varub))) )
       {
@@ -1720,11 +1750,12 @@ SCIP_RETCODE enforceCurrentSol(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
    assert(cutoff != NULL);
    assert(infeasible != NULL);
    assert(reduceddom != NULL);
    assert(registeredbrcand != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "enforce bound disjunction constraint <%s>\n", SCIPconsGetName(cons));
 
@@ -1779,7 +1810,8 @@ SCIP_RETCODE createNAryBranch(
 
    assert(cons != NULL);
    assert(SCIPconsGetHdlr(cons) != NULL);
-   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -1898,9 +1930,10 @@ SCIP_RETCODE enforceConstraint(
    SCIP_CONS* narybranchcons; /* constraint that is a candidate for an n-ary branch */
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "Enforcing %d bound disjunction constraints for %s solution\n", nconss, sol == NULL ? "LP" : "relaxation");
 
@@ -1955,6 +1988,90 @@ SCIP_RETCODE enforceConstraint(
    return SCIP_OKAY;
 }
 
+/** adds symmetry information of constraint to a symmetry detection graph */
+static
+SCIP_RETCODE addSymmetryInformation(
+   SCIP*                 scip,               /**< SCIP pointer */
+   SYM_SYMTYPE           symtype,            /**< type of symmetries that need to be added */
+   SCIP_CONS*            cons,               /**< constraint */
+   SYM_GRAPH*            graph,              /**< symmetry detection graph */
+   SCIP_Bool*            success             /**< pointer to store whether symmetry information could be added */
+   )
+{
+   SCIP_CONSDATA* consdata;
+   SCIP_VAR** vars;
+   SCIP_Real* vals;
+   SCIP_Real constant;
+   SCIP_Real bound;
+   int consnodeidx;
+   int opnodeidx;
+   int nodeidx;
+   int nconsvars;
+   int nlocvars;
+   int nvars;
+   int i;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+   assert(graph != NULL);
+   assert(success != NULL);
+
+   *success = TRUE;
+
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+
+   /* add node initializing constraint (with artificial rhs) */
+   SCIP_CALL( SCIPaddSymgraphConsnode(scip, graph, cons, 0.0, 0.0, &consnodeidx) );
+
+   /* create nodes and edges for each literal in the bounddisjunction */
+   nvars = SCIPgetNVars(scip);
+   nconsvars = consdata->nvars;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &vars, nvars) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &vals, nvars) );
+
+   for( i = 0; i < nconsvars; ++i )
+   {
+      /* add node and edge for bound expression of literal */
+      SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_BDDISJ, &opnodeidx) ); /*lint !e641*/
+      SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, consnodeidx, opnodeidx, FALSE, 0.0) );
+
+      /* get active variables */
+      vars[0] = consdata->vars[i];
+      vals[0] = consdata->boundtypes[i] == SCIP_BOUNDTYPE_UPPER ? 1.0 : -1.0;
+      nlocvars = 1;
+      constant = 0.0;
+
+      SCIP_CALL( SCIPgetSymActiveVariables(scip, symtype, &vars, &vals, &nlocvars, &constant,
+            SCIPisTransformed(scip)) );
+
+      /* add node and edge for bound on literal (bound adapted by constant) */
+      bound = consdata->boundtypes[i] == SCIP_BOUNDTYPE_UPPER ? consdata->bounds[i] : -consdata->bounds[i];
+      bound -= constant;
+
+      SCIP_CALL( SCIPaddSymgraphValnode(scip, graph, bound, &nodeidx) );
+      SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, opnodeidx, nodeidx, FALSE, 0.0) );
+
+      /* check whether variable is (multi-)aggregated */
+      nodeidx = opnodeidx;
+      if( nlocvars > 1 )
+      {
+         /* encode aggregation by a sum-expression and connect it to bdexpr node */
+         SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_SUM, &nodeidx) ); /*lint !e641*/
+         SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, opnodeidx, nodeidx, FALSE, 0.0) );
+      }
+
+      /* add nodes and edges for variables in aggregation (ignore constant, has been treated above) */
+      SCIP_CALL( SCIPaddSymgraphVarAggregation(scip, graph, nodeidx, vars, vals, nlocvars, 0.0) );
+   }
+
+   SCIPfreeBufferArray(scip, &vals);
+   SCIPfreeBufferArray(scip, &vars);
+
+   return SCIP_OKAY;
+}
+
 /**@} */
 
 /**@name Callback methods of constraint handler
@@ -1968,7 +2085,8 @@ SCIP_DECL_CONSHDLRCOPY(conshdlrCopyBounddisjunction)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of constraint handler */
    SCIP_CALL( SCIPincludeConshdlrBounddisjunction(scip) );
@@ -1985,8 +2103,9 @@ SCIP_DECL_CONSFREE(consFreeBounddisjunction)
    SCIP_CONSHDLRDATA* conshdlrdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* free constraint handler data */
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -2010,8 +2129,9 @@ SCIP_DECL_CONSEXITPRE(consExitpreBounddisjunction)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(scip != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -2127,9 +2247,10 @@ static
 SCIP_DECL_CONSDELETE(consDeleteBounddisjunction)
 {  /*lint --e{715}*/
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(consdata != NULL);
    assert(*consdata != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    /* free LP row and bound disjunction constraint */
    consdataFree(scip, consdata);
@@ -2138,7 +2259,7 @@ SCIP_DECL_CONSDELETE(consDeleteBounddisjunction)
 }
 
 
-/** transforms constraint data into data belonging to the transformed problem */ 
+/** transforms constraint data into data belonging to the transformed problem */
 static
 SCIP_DECL_CONSTRANS(consTransBounddisjunction)
 {  /*lint --e{715}*/
@@ -2148,10 +2269,11 @@ SCIP_DECL_CONSTRANS(consTransBounddisjunction)
    /*debugMsg(scip, "Trans method of bound disjunction constraints\n");*/
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(SCIPgetStage(scip) == SCIP_STAGE_TRANSFORMING);
    assert(sourcecons != NULL);
    assert(targetcons != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    sourcedata = SCIPconsGetData(sourcecons);
    assert(sourcedata != NULL);
@@ -2164,7 +2286,7 @@ SCIP_DECL_CONSTRANS(consTransBounddisjunction)
    SCIP_CALL( SCIPcreateCons(scip, targetcons, SCIPconsGetName(sourcecons), conshdlr, targetdata,
          SCIPconsIsInitial(sourcecons), SCIPconsIsSeparated(sourcecons), SCIPconsIsEnforced(sourcecons),
          SCIPconsIsChecked(sourcecons), SCIPconsIsPropagated(sourcecons),
-         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons), 
+         SCIPconsIsLocal(sourcecons), SCIPconsIsModifiable(sourcecons),
          SCIPconsIsDynamic(sourcecons), SCIPconsIsRemovable(sourcecons), SCIPconsIsStickingAtNode(sourcecons)) );
 
    return SCIP_OKAY;
@@ -2204,9 +2326,10 @@ SCIP_DECL_CONSENFOPS(consEnfopsBounddisjunction)
    SCIP_CONS* narybranchcons; /* constraint that is a candidate for an n-ary branch */
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    SCIPdebugMsg(scip, "pseudo enforcing %d bound disjunction constraints\n", nconss);
 
@@ -2264,9 +2387,10 @@ SCIP_DECL_CONSCHECK(consCheckBounddisjunction)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_FEASIBLE;
 
@@ -2290,7 +2414,7 @@ SCIP_DECL_CONSCHECK(consCheckBounddisjunction)
                assert(consdata->vars[v] != NULL);
                if( v > 0 )
                   SCIPinfoMessage(scip, NULL, ", ");
-               SCIPinfoMessage(scip, NULL, "<%s> = %.15g", 
+               SCIPinfoMessage(scip, NULL, "<%s> = %.15g",
                   SCIPvarGetName(consdata->vars[v]), SCIPgetSolVal(scip, sol, consdata->vars[v]));
             }
             SCIPinfoMessage(scip, NULL, ")\n");
@@ -2318,9 +2442,10 @@ SCIP_DECL_CONSPROP(consPropBounddisjunction)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(nconss == 0 || conss != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -2362,9 +2487,10 @@ SCIP_DECL_CONSPRESOL(consPresolBounddisjunction)
    int c;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(scip != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    *result = SCIP_DIDNOTFIND;
 
@@ -2418,7 +2544,11 @@ SCIP_DECL_CONSPRESOL(consPresolBounddisjunction)
             *result = SCIP_CUTOFF;
             return SCIP_OKAY;
          }
-         else if( consdata->nvars == 1 )
+
+         if( SCIPconsGetNUpgradeLocks(cons) >= 1 )
+            continue;
+
+         if( consdata->nvars == 1 )
          {
             SCIPdebugMsg(scip, "bound disjunction constraint <%s> has only one undecided literal\n",
                SCIPconsGetName(cons));
@@ -2473,9 +2603,10 @@ SCIP_DECL_CONSPRESOL(consPresolBounddisjunction)
                      SCIPconsIsModifiable(cons), SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons),
                      SCIPconsIsStickingAtNode(cons)) );
                }
-               SCIP_CALL( SCIPaddCons(scip, lincons) );
-               SCIP_CALL( SCIPreleaseCons(scip, &lincons) );
-               (*nupgdconss)++;
+
+               /* add the upgraded constraint to the problem */
+               SCIP_CALL( SCIPaddConsUpgrade(scip, cons, &lincons) );
+               ++(*nupgdconss);
             }
 
             SCIP_CALL( SCIPdelCons(scip, cons) );
@@ -2510,10 +2641,11 @@ SCIP_DECL_CONSRESPROP(consRespropBounddisjunction)
    int v;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(cons != NULL);
    assert(infervar != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -2547,9 +2679,9 @@ SCIP_DECL_CONSRESPROP(consRespropBounddisjunction)
          assert(consdata->vars[v] != infervar || consdata->boundtypes[v] != consdata->boundtypes[inferinfo]);
 
          /* the reason literal must have been violated
-          * we do not check for multi-aggregated variables, since SCIPvarGetXbAtIndex is not implemented for them */
-         /* Use a weaker comparison to SCIPvarGetXbAtIndex here (i.e., SCIPisXT instead of SCIPisFeasXT),
-          * because SCIPvarGetXbAtIndex might differ from the local bound at time bdchgidx by epsilon. */
+          * we do not check for multi-aggregated variables, since SCIPgetVarXbAtIndex is not implemented for them */
+         /* Use a weaker comparison to SCIPgetVarXbAtIndex here (i.e., SCIPisXT instead of SCIPisFeasXT),
+          * because SCIPgetVarXbAtIndex might differ from the local bound at time bdchgidx by epsilon. */
          assert(SCIPvarGetStatus(vars[v]) == SCIP_VARSTATUS_MULTAGGR
             || (boundtypes[v] == SCIP_BOUNDTYPE_LOWER
                && SCIPisLT(scip, SCIPgetVarUbAtIndex(scip, vars[v], bdchgidx, TRUE), bounds[v]))
@@ -2600,9 +2732,10 @@ SCIP_DECL_CONSACTIVE(consActiveBounddisjunction)
    SCIP_CONSDATA* consdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(cons != NULL);
    assert(SCIPconsIsTransformed(cons));
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -2637,9 +2770,10 @@ SCIP_DECL_CONSDEACTIVE(consDeactiveBounddisjunction)
    SCIP_CONSDATA* consdata;
 
    assert(conshdlr != NULL);
-   assert(strcmp(SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME) == 0);
    assert(cons != NULL);
    assert(SCIPconsIsTransformed(cons));
+
+   SCIP_STRINGEQ( SCIPconshdlrGetName(conshdlr), CONSHDLR_NAME, SCIP_INVALIDCALL );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
@@ -2740,8 +2874,7 @@ SCIP_DECL_CONSPARSE(consParseBounddisjunction)
    SCIPdebugMsg(scip, "parse <%s> as bounddisjunction constraint\n", str);
 
    /* skip white space */
-   while( *str != '\0' && isspace((unsigned char)*str) )
-      ++str;
+   SCIP_CALL( SCIPskipSpace((char**)&str) );
 
    /* check for string "bounddisjunction" */
    if( strncmp(str, "bounddisjunction(", 16) != 0 )
@@ -2763,24 +2896,30 @@ SCIP_DECL_CONSPARSE(consParseBounddisjunction)
    SCIP_CALL( SCIPallocBufferArray(scip, &bounds, varssize) );
 
    /* parse string until ")" */
-   while( *str != '\0' && *str != ')' )
+   while( *str != ')' )
    {
       SCIP_VAR* var;
 
-      /* parse variable name */ 
+      /* parse variable name */
       SCIP_CALL( SCIPparseVarName(scip, str, &var, &endptr) );
-      str = endptr;
 
       if( var == NULL )
       {
-         SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "Error while parsing variable.\n");
-         *success = FALSE;
-         goto TERMINATE;
+         endptr = strchr(endptr, ')');
+
+         if( endptr == NULL )
+         {
+            *success = FALSE;
+            goto TERMINATE;
+         }
+
+         break;
       }
 
+      str = endptr;
+
       /* skip white space */
-      while( *str != '\0' && isspace((unsigned char)*str) && *str != '>' && *str != '<' )
-         ++str;
+      SCIP_CALL( SCIPskipSpace((char**)&str) );
 
       /* parse bound type */
       switch( *str )
@@ -2808,22 +2947,15 @@ SCIP_DECL_CONSPARSE(consParseBounddisjunction)
       /* skip '=' */
       ++str;
 
-      /* skip white space */
-      while( *str != '\0' && isspace((unsigned char)*str) )
-         ++str;
-
       /* parse bound value */
-      if( !SCIPstrToRealValue(str, &bounds[nvars], &endptr) )
+      if( !SCIPparseReal(scip, str, &bounds[nvars], &endptr) )
       {
          SCIPverbMessage(scip, SCIP_VERBLEVEL_MINIMAL, NULL, "Syntax error during parsing of the weight: %s\n", str);
          *success = FALSE;
          goto TERMINATE;
       }
 
-      /* skip white space */
       str = endptr;
-      while( (*str != '\0' && isspace((unsigned char)*str)) || *str == ',' )
-         ++str;
 
       /* set variable */
       vars[nvars++] = var;
@@ -2837,13 +2969,19 @@ SCIP_DECL_CONSPARSE(consParseBounddisjunction)
          SCIP_CALL( SCIPreallocBufferArray(scip, &boundtypes, varssize) );
          SCIP_CALL( SCIPreallocBufferArray(scip, &bounds, varssize) );
       }
+
+      /* skip white space */
+      SCIP_CALL( SCIPskipSpace((char**)&str) );
+
+      /* skip ',' */
+      if( *str == ',' )
+         ++str;
    }
-   /* ignore if the string ended without ")" */
 
    /* add bounddisjunction */
    if( *success && nvars > 0 )
    {
-      SCIP_CALL( SCIPcreateConsBounddisjunction(scip, cons, name, nvars, vars, boundtypes, bounds, 
+      SCIP_CALL( SCIPcreateConsBounddisjunction(scip, cons, name, nvars, vars, boundtypes, bounds,
             initial, separate, enforce, check, propagate, local, modifiable, dynamic, removable, stickingatnode) );
    }
 
@@ -2897,6 +3035,24 @@ SCIP_DECL_CONSGETNVARS(consGetNVarsBounddisjunction)
    return SCIP_OKAY;
 }
 
+/** constraint handler method which returns the permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETPERMSYMGRAPH(consGetPermsymGraphBounddisjunction)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_PERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
+/** constraint handler method which returns the signed permutation symmetry detection graph of a constraint */
+static
+SCIP_DECL_CONSGETSIGNEDPERMSYMGRAPH(consGetSignedPermsymGraphBounddisjunction)
+{  /*lint --e{715}*/
+   SCIP_CALL( addSymmetryInformation(scip, SYM_SYMTYPE_SIGNPERM, cons, graph, success) );
+
+   return SCIP_OKAY;
+}
+
 /**@} */
 
 /**@name Callback methods of event handler
@@ -2909,8 +3065,9 @@ SCIP_DECL_EVENTEXEC(eventExecBounddisjunction)
 {  /*lint --e{715}*/
    assert(eventhdlr != NULL);
    assert(eventdata != NULL);
-   assert(strcmp(SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME) == 0);
    assert(event != NULL);
+
+   SCIP_STRINGEQ( SCIPeventhdlrGetName(eventhdlr), EVENTHDLR_NAME, SCIP_INVALIDCALL );
 
    /*SCIPdebugMsg(scip, "exec method of event handler for bound disjunction constraints\n");*/
 
@@ -2957,9 +3114,10 @@ SCIP_DECL_CONFLICTEXEC(conflictExecBounddisjunction)
    int i;
 
    assert(conflicthdlr != NULL);
-   assert(strcmp(SCIPconflicthdlrGetName(conflicthdlr), CONFLICTHDLR_NAME) == 0);
    assert(bdchginfos != NULL || nbdchginfos == 0);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPconflicthdlrGetName(conflicthdlr), CONFLICTHDLR_NAME, SCIP_INVALIDCALL );
 
    /* don't process already resolved conflicts */
    if( resolved )
@@ -3070,7 +3228,7 @@ SCIP_DECL_CONFLICTEXEC(conflictExecBounddisjunction)
             FALSE, FALSE, FALSE, FALSE, TRUE, local, FALSE, dynamic, removable, FALSE) );
 
       /* add conflict to SCIP */
-      SCIP_CALL( SCIPaddConflict(scip, node, cons, validnode, conftype, cutoffinvolved) );
+      SCIP_CALL( SCIPaddConflict(scip, node, &cons, validnode, conftype, cutoffinvolved) );
       SCIPdebugMsg(scip, "added conflict\n");
       *result = SCIP_CONSADDED;
    }
@@ -3163,6 +3321,8 @@ SCIP_RETCODE SCIPincludeConshdlrBounddisjunction(
    SCIP_CALL( SCIPsetConshdlrResprop(scip, conshdlr, consRespropBounddisjunction) );
    SCIP_CALL( SCIPsetConshdlrTrans(scip, conshdlr, consTransBounddisjunction) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxBounddisjunction) );
+   SCIP_CALL( SCIPsetConshdlrGetPermsymGraph(scip, conshdlr, consGetPermsymGraphBounddisjunction) );
+   SCIP_CALL( SCIPsetConshdlrGetSignedPermsymGraph(scip, conshdlr, consGetSignedPermsymGraphBounddisjunction) );
 
    return SCIP_OKAY;
 }
@@ -3225,6 +3385,10 @@ SCIP_RETCODE SCIPcreateConsBounddisjunction(
       for( v1 = 0; v1 < nvars; v1++ )
       {
          int v2;
+
+         /* check that the bounds are sensible, i.e., not nan or inf */
+         assert( SCIPisFinite(bounds[v1]) );
+
          for( v2 = v1+1; v2 < nvars; v2++ )
          {
             assert(vars[v1] != vars[v2] || (SCIPboundtypeOpposite(boundtypes[v1]) == boundtypes[v2]
@@ -3364,12 +3528,7 @@ int SCIPgetNVarsBounddisjunction(
 {
    SCIP_CONSDATA* consdata;
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a bound disjunction constraint\n");
-      SCIPABORT();
-      return 0; /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, 0 );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -3385,12 +3544,7 @@ SCIP_VAR** SCIPgetVarsBounddisjunction(
 {
    SCIP_CONSDATA* consdata;
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a bound disjunction constraint\n");
-      SCIPABORT();
-      return NULL; /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -3406,12 +3560,7 @@ SCIP_BOUNDTYPE* SCIPgetBoundtypesBounddisjunction(
 {
    SCIP_CONSDATA* consdata;
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a bound disjunction constraint\n");
-      SCIPABORT();
-      return NULL; /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
@@ -3427,12 +3576,7 @@ SCIP_Real* SCIPgetBoundsBounddisjunction(
 {
    SCIP_CONSDATA* consdata;
 
-   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
-   {
-      SCIPerrorMessage("constraint is not a bound disjunction constraint\n");
-      SCIPABORT();
-      return NULL; /*lint !e527*/
-   }
+   SCIP_STRINGEQ( SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME, NULL );
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -115,7 +115,7 @@ SCIP_RETCODE SCIPcomputeDecompConsLabels(
 /** creates a decomposition of the variables from a labeling of the constraints
  *
  *  NOTE: by default, the variable labeling is based on a Dantzig-Wolfe decomposition. This means that constraints in named
- *  blocks have have precedence over linking constraints. If a variable exists in constraints from
+ *  blocks have precedence over linking constraints. If a variable exists in constraints from
  *  two or more named blocks, then this variable is marked as a linking variable.
  *  If a variable occurs in exactly one named block i>=0, it is assigned label i.
  *  Variables which are only in linking constraints are unlabeled. However, SCIPdecompGetVarsLabels() will

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -55,7 +55,7 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define PROP_NAME               "probing"
 #define PROP_DESC               "probing propagator on binary variables"
@@ -258,13 +258,13 @@ SCIP_RETCODE sortVariables(
 
 #ifndef VARIANT_B
          tmp = -MAX(nlocksdown, nlocksup)
-	    + 10.0 * MIN(nimplzero, nimplone)
-	    + 100.0 * MIN(nclqzero, nclqone);
+            + 10.0 * MIN(nimplzero, nimplone)
+            + 100.0 * MIN(nclqzero, nclqone);
 #else
          tmp = - ABS(nlocksdown - nlocksup)
-	    + MIN(nlocksdown, nlocksup)
-	    + 500.0 * nimplzero + 50.0 * nimplone
-	    + 50000.0 * nclqzero + 5000.0 * nclqone;
+            + MIN(nlocksdown, nlocksup)
+            + 500.0 * nimplzero + 50.0 * nimplone
+            + 50000.0 * nclqzero + 5000.0 * nclqone;
 #endif
 
          if( tmp > maxscore )
@@ -353,7 +353,7 @@ SCIP_RETCODE applyProbing(
    int                   oldnfixedvars,      /**< number of previously fixed variables */
    int                   oldnaggrvars,       /**< number of previously aggregated variables */
    SCIP_Bool*            delay,              /**< pointer to store whether propagator should be delayed */
-   SCIP_Bool*            cutoff              /**< pointer to store whether cutoff occured */
+   SCIP_Bool*            cutoff              /**< pointer to store whether cutoff occurred */
    )
 {
    SCIP_Real* zeroimpllbs;
@@ -496,7 +496,7 @@ SCIP_RETCODE applyProbing(
             {
                SCIP_Bool fixed;
 
-	       if( SCIPgetStage(scip) != SCIP_STAGE_SOLVING || SCIPnodeGetDepth(SCIPgetCurrentNode(scip)) == 0 )
+               if( SCIPgetStage(scip) != SCIP_STAGE_SOLVING || SCIPnodeGetDepth(SCIPgetCurrentNode(scip)) == 0 )
                {
                   /* the variable can be fixed to FALSE */
                   SCIP_CALL( SCIPfixVar(scip, vars[i], 0.0, cutoff, &fixed) );
@@ -735,7 +735,8 @@ SCIP_DECL_PROPCOPY(propCopyProbing)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(prop != NULL);
-   assert(strcmp(SCIPpropGetName(prop), PROP_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPpropGetName(prop), PROP_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method for propagator */
    SCIP_CALL( SCIPincludePropProbing(scip) );
@@ -1292,20 +1293,6 @@ SCIP_RETCODE SCIPapplyProbingVar(
       {
          proplbs[i] = SCIPvarGetLbLocal(vars[i]);
          propubs[i] = SCIPvarGetUbLocal(vars[i]);
-#if 0
-#ifdef SCIP_DEBUG
-         if( SCIPisGT(scip, proplbs[i], SCIPvarGetLbGlobal(vars[i])) )
-         {
-            SCIPdebugMsg(scip, " -> <%s>[%g,%g] >= %g\n", SCIPvarGetName(vars[i]),
-               SCIPvarGetLbGlobal(vars[i]), SCIPvarGetUbGlobal(vars[i]), proplbs[i]);
-         }
-         if( SCIPisLT(scip, propubs[i], SCIPvarGetUbGlobal(vars[i])) )
-         {
-            SCIPdebugMsg(scip, " -> <%s>[%g,%g] <= %g\n", SCIPvarGetName(vars[i]),
-               SCIPvarGetLbGlobal(vars[i]), SCIPvarGetUbGlobal(vars[i]), propubs[i]);
-         }
-#endif
-#endif
       }
    }
 
@@ -1368,7 +1355,7 @@ SCIP_RETCODE SCIPanalyzeDeductionsProbing(
    assert(cutoff != NULL);
 
    /* @todo the asserts below could be relaxed by taking domain holes into account */
-   if( SCIPvarGetType(probingvar) != SCIP_VARTYPE_CONTINUOUS )
+   if( SCIPvarIsIntegral(probingvar) )
    {
       /* adjust bounds to actually used ones */
       leftub  = SCIPfloor(scip, leftub);
@@ -1416,7 +1403,7 @@ SCIP_RETCODE SCIPanalyzeDeductionsProbing(
       /* new bounds of the variable is the union of the propagated bounds of the left and right case */
       newlb = MIN(leftproplbs[j], rightproplbs[j]);
       newub = MAX(leftpropubs[j], rightpropubs[j]);
-      varisinteger = (SCIPvarGetType(var) < SCIP_VARTYPE_CONTINUOUS);
+      varisinteger = SCIPvarIsIntegral(var);
 
       /* check for fixed variables */
       if( SCIPisEQ(scip, newlb, newub) )
@@ -1712,7 +1699,7 @@ SCIP_RETCODE SCIPanalyzeDeductionsProbing(
                   SCIPvarGetName(probingvar), SCIPvarGetName(probingvar), SCIPvarGetName(var), rightproplbs[j]);
             }
          }
-         else if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY )
+         else if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || SCIPvarIsImpliedIntegral(var) )
          {
             /* check for implications for lower or upper bounds (only store implications with bounds tightened at least by 0.5)
              * in case of binary variables, this should have been handled in the previous cases, since every boundchange also fixes the variable

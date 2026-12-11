@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -44,11 +44,7 @@
 #include "scip/scip_message.h"
 #include "scip/scip_prob.h"
 #include "scip/scip_reader.h"
-#include <string.h>
 
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <strings.h> /*lint --e{766}*/ /* needed for strncasecmp() */
-#endif
 
 /*
  * The SMPS reader coordinates the reading of the cor, tim and sto files. The public reading methods from the cor, tim
@@ -222,7 +218,8 @@ SCIP_DECL_READERCOPY(readerCopySmps)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderSmps(scip) );
@@ -257,6 +254,9 @@ SCIP_DECL_READERREAD(readerReadSmps)
 
    assert(scip != NULL);
    assert(filename != NULL);
+   assert(result != NULL);
+
+   *result = SCIP_DIDNOTRUN;
 
    /* copy filename */
    SCIP_CALL( SCIPduplicateBufferArray(scip, &tmpfilename, filename, (int)strlen(filename)+1) );
@@ -298,17 +298,17 @@ SCIP_DECL_READERREAD(readerReadSmps)
       /* get extension from filename */
       SCIPsplitFilename(tmpinput, NULL, NULL, &fileextension, NULL);
 
-      if( strcasecmp(fileextension, COR_FILEEXTENSION) == 0 )
+      if( SCIPstrcasecmp(fileextension, COR_FILEEXTENSION) == 0 )
       {
          (void) SCIPsnprintf(corfilename, SCIP_MAXSTRLEN, "%s%s", parent, smpsinputField0(smpsi));
          hascorfile = TRUE;
       }
-      else if( strcasecmp(fileextension, TIM_FILEEXTENSION) == 0 )
+      else if( SCIPstrcasecmp(fileextension, TIM_FILEEXTENSION) == 0 )
       {
          (void) SCIPsnprintf(timfilename, SCIP_MAXSTRLEN, "%s%s", parent, smpsinputField0(smpsi));
          hastimfile = TRUE;
       }
-      else if( strcasecmp(fileextension, STO_FILEEXTENSION) == 0 )
+      else if( SCIPstrcasecmp(fileextension, STO_FILEEXTENSION) == 0 )
       {
          (void) SCIPsnprintf(stofilename, SCIP_MAXSTRLEN, "%s%s", parent, smpsinputField0(smpsi));
          hasstofile = TRUE;
@@ -421,7 +421,6 @@ SCIP_DECL_READERREAD(readerReadSmps)
 
    SCIPfclose(fp);
 
- /* cppcheck-suppress unusedLabel */
 TERMINATE:
    smpsinputFree(scip, &smpsi);
 

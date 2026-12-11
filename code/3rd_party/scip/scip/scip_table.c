@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -36,15 +36,16 @@
  * @author Marc Pfetsch
  * @author Michael Winkler
  * @author Kati Wolter
+ * @author Mohammed Ghannam
  *
  * @todo check all SCIP_STAGE_* switches, and include the new stages TRANSFORMED and INITSOLVE
  */
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
+#include "scip/scip_table.h"
 #include "scip/debug.h"
 #include "scip/pub_message.h"
-#include "scip/scip_table.h"
 #include "scip/set.h"
 #include "scip/struct_mem.h"
 #include "scip/struct_scip.h"
@@ -52,7 +53,12 @@
 #include "scip/table.h"
 
 
-/** creates a statistics table and includes it in SCIP */
+/** creates a statistics table and includes it in SCIP
+ *
+ *  @pre This method can be called if SCIP is in one of the following stages:
+         - \ref SCIP_STAGE_INIT
+         - \ref SCIP_STAGE_PROBLEM
+ */
 SCIP_RETCODE SCIPincludeTable(
    SCIP*                 scip,               /**< SCIP data structure */
    const char*           name,               /**< name of statistics table */
@@ -65,6 +71,7 @@ SCIP_RETCODE SCIPincludeTable(
    SCIP_DECL_TABLEINITSOL ((*tableinitsol)), /**< solving process initialization method of statistics table */
    SCIP_DECL_TABLEEXITSOL ((*tableexitsol)), /**< solving process deinitialization method of statistics table */
    SCIP_DECL_TABLEOUTPUT ((*tableoutput)),   /**< output method */
+   SCIP_DECL_TABLECOLLECT((*tablecollect)),  /**< data collection method */
    SCIP_TABLEDATA*       tabledata,          /**< statistics table data */
    int                   position,           /**< position of statistics table */
    SCIP_STAGE            earlieststage       /**< output of the statistics table is only printed from this stage onwards */
@@ -83,7 +90,7 @@ SCIP_RETCODE SCIPincludeTable(
 
    SCIP_CALL( SCIPtableCreate(&table, scip->set, scip->messagehdlr, scip->mem->setmem,
          name, desc, active, tablecopy,
-         tablefree, tableinit, tableexit, tableinitsol, tableexitsol, tableoutput, tabledata,
+         tablefree, tableinit, tableexit, tableinitsol, tableexitsol, tableoutput, tablecollect, tabledata,
          position, earlieststage) );
    SCIP_CALL( SCIPsetIncludeTable(scip->set, table) );
 

@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -58,7 +58,7 @@ size_t SCIPfread(void *ptr, size_t size, size_t nmemb, SCIP_FILE *stream)
    int nbytesread;
 
    nbytesread = gzread((gzFile)stream, ptr, (unsigned int) (size * nmemb));
-   /* An error occured if nbytesread < 0. To be compatible with fread(), we return 0, which signifies an error there. */
+   /* An error occurred if nbytesread < 0. To be compatible with fread(), we return 0, which signifies an error there. */
    if ( nbytesread < 0 )
       return 0;
 
@@ -77,7 +77,7 @@ int SCIPfprintf(SCIP_FILE *stream, const char *format, ...)
    int n;
 
    va_start(ap, format); /*lint !e826*/
-#if defined(_WIN32) || defined(_WIN64)
+#if defined(_MSC_VER) && _MSC_VER < 1900
    n = _vsnprintf(buffer, BUFFER_LEN, format, ap);
 #else
    n = vsnprintf(buffer, BUFFER_LEN, format, ap);

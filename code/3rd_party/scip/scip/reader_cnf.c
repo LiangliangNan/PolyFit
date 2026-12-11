@@ -3,7 +3,7 @@
 /*                  This file is part of the program and library             */
 /*         SCIP --- Solving Constraint Integer Programs                      */
 /*                                                                           */
-/*  Copyright 2002-2022 Zuse Institute Berlin                                */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
 /*                                                                           */
 /*  Licensed under the Apache License, Version 2.0 (the "License");          */
 /*  you may not use this file except in compliance with the License.         */
@@ -51,7 +51,7 @@
 #include "scip/scip_prob.h"
 #include "scip/scip_reader.h"
 #include "scip/scip_var.h"
-#include <string.h>
+
 
 #define READER_NAME             "cnfreader"
 #define READER_DESC             "file reader for SAT problems in conjunctive normal form"
@@ -134,7 +134,7 @@ SCIP_RETCODE readCnfLine(
 }
 
 /* Read SAT formula in "CNF File Format".
- * 
+ *
  *  The specification is taken from the
  *
  *  Satisfiability Suggested Format
@@ -142,10 +142,10 @@ SCIP_RETCODE readCnfLine(
  *  Online available at http://www.intellektik.informatik.tu-darmstadt.de/SATLIB/Benchmarks/SAT/satformat.ps
  *
  *  The method reads all files of CNF format. Other formats (SAT, SATX, SATE) are not supported.
- */  
+ */
 static
 SCIP_RETCODE readCnf(
-   SCIP*                 scip,               /**< SCIP data structure */   
+   SCIP*                 scip,               /**< SCIP data structure */
    SCIP_FILE*            file                /**< input file */
    )
 {
@@ -382,7 +382,8 @@ SCIP_DECL_READERCOPY(readerCopyCnf)
 {  /*lint --e{715}*/
    assert(scip != NULL);
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
 
    /* call inclusion method of reader */
    SCIP_CALL( SCIPincludeReaderCnf(scip) );
@@ -399,9 +400,12 @@ SCIP_DECL_READERREAD(readerReadCnf)
    SCIP_RETCODE retcode;
 
    assert(reader != NULL);
-   assert(strcmp(SCIPreaderGetName(reader), READER_NAME) == 0);
    assert(filename != NULL);
    assert(result != NULL);
+
+   SCIP_STRINGEQ( SCIPreaderGetName(reader), READER_NAME, SCIP_INVALIDCALL );
+
+   *result = SCIP_DIDNOTRUN;
 
    /* open file */
    f = SCIPfopen(filename, "r");
