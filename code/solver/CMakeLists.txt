@@ -16,6 +16,7 @@ set(solver_SOURCES
 #        linear_program_solver_LPSOLVE.cpp
         linear_program_solver_SCIP.cpp
         linear_program_solver_GUROBI.cpp
+        linear_program_solver_HiGHS.cpp
         )
 
 
@@ -54,10 +55,11 @@ endif ()
 
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
+        3rd_highs
         3rd_scip
+        3rd_soplex
 #        3rd_lpsolve
 #        3rd_glpk
-        3rd_soplex
         ${CMAKE_DL_LIBS}
         )
 

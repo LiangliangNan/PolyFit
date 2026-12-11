@@ -97,12 +97,13 @@ Please note, PolyFit assumes that the model is closed and all necessary planes a
 ---
 
 ### About the solvers
-Two solvers are provided in PolyFit: SCIP (with its source code in `code/3rd_party`) and Gurobi.
-**SCIP always works**: it needs no license and no installation, so the packages built by the CI use it.
+Three solvers are provided in PolyFit: HiGHS and SCIP (both with their source code in `code/3rd_party`) and Gurobi.
+**HiGHS and SCIP always work**: they need no license and no installation, so the packages built by the CI use HiGHS.
+HiGHS is the faster of the two on the test models, so it is the solver of the start.
 Gurobi is faster and more reliable, and it is found automatically when it is installed.
 When Gurobi is installed and its license of the machine is valid, the application starts with Gurobi.
-Without Gurobi, or without a valid license, it starts with SCIP, and the log says why Gurobi cannot be used.
-In the code, `LinearProgramSolver::DEFAULT` asks for that choice: Gurobi when it is available, and SCIP otherwise.
+Without Gurobi, or without a valid license, it starts with HiGHS, and the log says why Gurobi cannot be used.
+In the code, `LinearProgramSolver::DEFAULT` asks for that choice: Gurobi when it is available, and HiGHS otherwise.
 To use Gurobi, install it and obtain a license (free for academic use) from
 [here](https://www.gurobi.com/downloads/end-user-license-agreement-academic/). You may also need to modify the path(s)
 to Gurobi in [FindGUROBI.cmake](./code/cmake/FindGUROBI.cmake), so that CMake can find Gurobi. When the build finds

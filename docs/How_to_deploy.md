@@ -177,6 +177,6 @@ python -c "import polyfit; print(polyfit.__name__)"
 - Use the same Python for the build and for the run. CMake records the interpreter
   of the build.
 - The wheel does not contain the Gurobi library: Gurobi needs a licence. The module
-  uses the Gurobi of the machine when there is one, and SCIP otherwise. SCIP is part
+  uses the Gurobi of the machine when there is one, and HiGHS otherwise. HiGHS is part
   of the source code.
 - The examples of the module are in `code/python/Examples`.

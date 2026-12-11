@@ -32,8 +32,9 @@ class SOLVER_API LinearProgramSolver
 public:
 	/** @brief The solvers that the class can use. */
 	enum SolverName {
-		DEFAULT,	// Gurobi when this machine can use it, SCIP otherwise
+		DEFAULT,	// Gurobi when this machine can use it, HiGHS otherwise
 		GUROBI,		// commercial, and needs a licence; a build without Gurobi cannot use it
+		HIGHS,		// part of the source code, so it always works
 		SCIP,		// part of the source code, so it always works
 //		GLPK,		// removed in this version (too slow)
 //		LPSOLVE,	// removed in this version (too slow)
@@ -71,7 +72,7 @@ public:
 	 * @param program The problem. It is not modified, except that the variables receive the
 	 *      values of the solution.
 	 * @param solver The solver to use. DEFAULT asks for the best solver that this machine can use,
-	 *      which is Gurobi when it is installed with a valid licence and SCIP otherwise.
+	 *      which is Gurobi when it is installed with a valid licence and HiGHS otherwise.
 	 * @return False if the solver failed.
 	 */
 	bool solve(const LinearProgram* program, SolverName solver);
@@ -98,14 +99,16 @@ private:
 #ifdef HAS_GUROBI
 	/** @brief Tells if the licence of the Gurobi installed on this machine is valid. */
 	static bool _gurobi_license_is_valid();
-#endif
-
-private:
-#ifdef HAS_GUROBI
+	/** @brief Builds the problem in Gurobi, solves it and takes the solution back. */
 	bool _solve_GUROBI(const LinearProgram* program);
 #endif
+
+	/** @brief Builds the problem in HiGHS, solves it and takes the solution back. */
+	bool _solve_HiGHS(const LinearProgram* program);
+
 	/** @brief Builds the problem in SCIP, solves it and takes the solution back. */
 	bool _solve_SCIP(const LinearProgram* program);
+
 //	bool _solve_GLPK(const LinearProgram* program);
 //	bool _solve_LPSOLVE(const LinearProgram* program);
 

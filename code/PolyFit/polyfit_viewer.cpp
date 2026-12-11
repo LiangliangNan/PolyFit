@@ -82,7 +82,7 @@ PolyFitViewer::PolyFitViewer(const std::string& log_file)
     , default_coverage_(0.0f)
     , default_complexity_(0.0f)
     // the first item of the combo box is the solver of the start: Gurobi when this machine can
-    // use it, and SCIP otherwise
+    // use it, and HiGHS otherwise
     , solver_index_(0)
     , show_about_(false)
     , num_points_(0)
@@ -600,13 +600,16 @@ std::vector<LinearProgramSolver::SolverName> PolyFitViewer::solver_choices() {
     // build without it) must not be in the list.
     if (LinearProgramSolver::is_available(LinearProgramSolver::GUROBI))
         choices.push_back(LinearProgramSolver::GUROBI);
+    choices.push_back(LinearProgramSolver::HIGHS);
     choices.push_back(LinearProgramSolver::SCIP);
     return choices;
 }
 
 
 const char* PolyFitViewer::solver_name(LinearProgramSolver::SolverName solver) {
-    return solver == LinearProgramSolver::GUROBI ? "GUROBI" : "SCIP";
+    if (solver == LinearProgramSolver::GUROBI)
+        return "GUROBI";
+    return solver == LinearProgramSolver::HIGHS ? "HIGHS" : "SCIP";
 }
 
 

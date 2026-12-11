@@ -70,7 +70,7 @@ int main(int argc, char **argv)
     std::cout << "optimization..." << std::endl;
     FaceSelection selector(point_cloud.get(), mesh);
 
-    // DEFAULT is Gurobi when its license is valid, and SCIP otherwise.
+    // DEFAULT is Gurobi when its license is valid, and HiGHS otherwise.
     selector.optimize(&hypothesis, LinearProgramSolver::DEFAULT, 0.43, 0.27, 0.3);          // <--- tune if necessary
 
     if (mesh->n_faces() == 0) {

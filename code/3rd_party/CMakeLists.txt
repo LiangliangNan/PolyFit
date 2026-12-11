@@ -16,6 +16,7 @@ add_subdirectory(imgui)
 # SoPlex comes first: the LP interface of SCIP uses it.
 add_subdirectory(soplex)
 add_subdirectory(scip)
+add_subdirectory(highs)
 add_subdirectory(triangle)
 
 # the Python bindings

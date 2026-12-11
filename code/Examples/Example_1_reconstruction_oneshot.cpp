@@ -49,7 +49,7 @@ int main(int argc, char **argv)
     // reconstruction
     auto mesh = reconstruct(
             point_cloud.get(),
-            LinearProgramSolver::DEFAULT, // Gurobi when its license is valid, and SCIP otherwise
+            LinearProgramSolver::DEFAULT, // Gurobi when its license is valid, and HiGHS otherwise
             0.43f,  // Weight of data_fitting
             0.27f,  // Weight of model_coverage
             0.3f    // Weight of model_complexity

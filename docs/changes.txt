@@ -70,6 +70,17 @@ tags are in brackets. This file lists the major changes only: the full history i
     21 test models are about 6% faster in total (190.7 s to 178.8 s), and the faces, the merged
     faces and the signed volume stay the same. 0.05, 0.1 and 0.2 were tried too: they are all
     close, and 0.3 was the best on the model that takes the most time.
+  - HiGHS 1.16.1 is a second solver of the face selection, next to SCIP and Gurobi. Its source is
+    part of the build as SCIP is (code/3rd_party/highs, and the library is 3rd_highs), so the
+    build needs no HiGHS on the machine. HiGHS solves the branch-and-bound tree with several
+    threads, so it is the faster open source solver here: the 21 test models take 124 s against
+    186 s with SCIP. 20 of the 21 models are the same, file by file. Fig4f gets 2 more faces (358
+    to 360), one merged face less and a volume 0.03% larger; the two solutions have the same
+    objective value, so the model is one of two optima. The library and the installed HiGHS 1.16.1
+    give the same 21 models, and the times are 124 s against 117 s.
+    On the largest point cloud of the test (bunny-35, 20 401 binary variables and 43 864
+    constraints), HiGHS gives a model of 476 faces in 721 s, while SCIP finds no solution within
+    600 s. HiGHS is now the solver of the start and of SolverName::DEFAULT, before SCIP.
 
 2025-04-16
   - The LICENSE file is always in the package, and a build warning of the wheel is fixed.

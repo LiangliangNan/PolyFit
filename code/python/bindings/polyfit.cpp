@@ -127,6 +127,7 @@ void bind_face_selection(py::module &m) {
     py::enum_<LinearProgramSolver::SolverName>(m, "SolverName")
             .value("DEFAULT", LinearProgramSolver::DEFAULT)
             .value("GUROBI", LinearProgramSolver::GUROBI)
+            .value("HIGHS", LinearProgramSolver::HIGHS)
             .value("SCIP", LinearProgramSolver::SCIP)
             .export_values();
 
@@ -172,11 +173,11 @@ void bind_reconstruction(py::module &m) {
 
             Parameters:
                 point_cloud (PointCloud): Input point cloud.
-                solver (SolverName): Solver name (e.g., DEFAULT, SCIP or GUROBI).
+                solver (SolverName): Solver name (e.g., DEFAULT, GUROBI, HIGHS, or SCIP).
                 data_fitting (float): Weight for data fitting term (default: 0.43).
                 model_coverage (float): Weight for model coverage term (default: 0.27).
                 model_complexity (float): Weight for model complexity term (default: 0.3).
-                polygonalize (bool): Merge the faces that lie on the same plane (default: True).
+                polygonalize (bool): Merge the faces that originate from the same plane (default: True).
 
             Returns:
                 SurfaceMesh: Reconstructed polygonal mesh.

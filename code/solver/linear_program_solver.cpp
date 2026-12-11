@@ -62,8 +62,9 @@ void LinearProgramSolver::upload_solution(const LinearProgram* program) {
 
 
 bool LinearProgramSolver::is_available(SolverName solver) {
-	if (solver == DEFAULT || solver == SCIP)
-		return true;		// SCIP is part of the source code, so it always works
+	// SCIP and HiGHS are part of the source code, so they always work
+	if (solver == DEFAULT || solver == SCIP || solver == HIGHS)
+		return true;
 #ifdef HAS_GUROBI
 	if (solver == GUROBI)
 		return _gurobi_license_is_valid();
@@ -73,17 +74,20 @@ bool LinearProgramSolver::is_available(SolverName solver) {
 
 
 bool LinearProgramSolver::solve(const LinearProgram* program, SolverName solver) {
+	if (solver == SCIP)
+		return _solve_SCIP(program);
+
 #ifdef HAS_GUROBI
-	// Both GUROBI and DEFAULT ask for Gurobi. It needs a valid license: without one, SCIP does the work.
+	// Both GUROBI and DEFAULT ask for Gurobi. It needs a valid license: without one, HiGHS does the work.
 	if (solver == DEFAULT || solver == GUROBI) {
 		if (_gurobi_license_is_valid())
 			return _solve_GUROBI(program);
-		LOG(WARNING) << "Gurobi installed but license is missing or expired. Using SCIP instead." << std::endl;
+		LOG(WARNING) << "Gurobi installed but license is missing or expired. Using HiGHS instead." << std::endl;
 	}
 #else
 	if (solver == GUROBI)
-		LOG(WARNING) << "this build has no Gurobi. Using SCIP instead." << std::endl;
+		LOG(WARNING) << "this build has no Gurobi. Using HiGHS instead." << std::endl;
 #endif
-	return _solve_SCIP(program);
+	return _solve_HiGHS(program);
 }
 

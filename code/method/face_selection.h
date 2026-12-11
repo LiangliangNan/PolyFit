@@ -70,8 +70,8 @@ public:
 	 * @param data_fitting The weight of the data fitting term.
 	 * @param model_coverage The weight of the model coverage term.
 	 * @param model_complexity The weight of the model complexity term.
-	 * @param polygonalize True to merge the selected faces that lie on the same plane into one
-	 *      polygonal face (see Polygonalizer). The model keeps its faces if the merging fails.
+	 * @param polygonalize True to merge the selected faces that originate from the same plane into
+	 *		one polygonal face (see Polygonalizer). The model keeps its faces if the merging fails.
 	 * @return True on success, false on failure.
 	 */
 	bool optimize(HypothesisGenerator *generator,
@@ -79,7 +79,7 @@ public:
 	              double data_fitting,       // weight for data fitting term
 	              double model_coverage,     // weight for model coverage term
 	              double model_complexity,   // weight for model complexity term
-	              bool polygonalize = true   // merge the faces of the same plane
+	              bool polygonalize = true   // merge the faces originating from the same plane
 	);
 
 protected:
