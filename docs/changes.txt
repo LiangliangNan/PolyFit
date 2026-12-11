@@ -49,10 +49,19 @@ tags are in brackets. This file lists the major changes only: the full history i
     functions have the argument too. The application keeps the faces apart, because each face
     has its own color, and it merges a copy of the result when it saves it.
   - SCIP is now version 10.1.0 and SoPlex is version 8.1.0, both from their release packages.
-    SCIP 10 needs C++14, so the build asks for C++14. The build also makes the configuration
-    header, the export header and the git hash of the two libraries, because the release
-    packages do not have them. The models stay the same, except Fig5Bottom: it gets 10 more
-    faces and 2 more merged faces, which are within the gap of the solver.
+    SCIP 10 needs C++14, so the whole build asks for C++14. The build also makes the
+    configuration header, the export header and the git hash of the two libraries, because the
+    release packages do not have them. The models stay the same, except Fig5Bottom: it gets 10
+    more faces and 2 more merged faces, which are within the gap of the solver.
+  - HiGHS was tried as the LP backend of SCIP, in place of SoPlex. 18 of the 21 test models did not
+    change. Fig4f got 2 more faces (358 to 360) and one merged face less, and the signed volume of
+    Fig4f and other-buildingInVideo changed by less than 0.1 %. The solve was about 1.9 times slower
+    (175 s against 330 s over the 21 models), and Fig4f was 9 times slower. SoPlex stays the LP
+    backend, and the build does not need HiGHS.
+  - deploy.py signs the copied libraries again after install_name_tool. install_name_tool makes
+    the code signature of a library invalid, and on arm64 macOS a process that loads such a
+    library is killed. Without the new step, the Python module stopped at import when it copied a
+    library from outside the project.
 
 2026-12-09
   - Work on the new code base: the Polygonalizer, and a FaceSelection::optimize() that

@@ -227,6 +227,12 @@ def copy_and_fix_dependencies(source_lib, dest_dir):
                         print(f"🔄 Replacing @rpath: {new_path} -> {resolved_dep}")
                         subprocess.run(["install_name_tool", "-change", dep, f"@loader_path/{os.path.basename(resolved_dep)}", new_path])
 
+        # 🔹 install_name_tool makes the code signature of a copied library invalid. On arm64 macOS
+        # a process that loads such a library is killed, so sign every copied library again.
+        if shutil.which("codesign"):
+            for new_path in copied_libs.values():
+                subprocess.run(["codesign", "--force", "--sign", "-", new_path], check=False)
+
         print("✅ All dependencies copied and fixed successfully.")
 
     elif sys.platform.startswith("linux"):
