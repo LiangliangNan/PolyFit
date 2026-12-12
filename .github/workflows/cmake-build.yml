@@ -131,7 +131,21 @@ jobs:
           # 'python3' on Linux and macOS, 'python' on Windows
           if command -v python3 > /dev/null; then py=python3; else py=python; fi
           "$py" --version
+          set +e
           "$py" code/tests/test.py build/test_data
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+          echo "test.py failed with status $status"
+          # Status 134 means the C library aborted the process, e.g., with "corrupted size vs.
+          # prev_size in fastbins". The C backtrace shows the call that frees the memory; the
+          # Python traceback cannot show it. The step fails in any case.
+          if [ "$status" -eq 134 ] && command -v gdb > /dev/null; then
+            gdb -batch -ex run -ex "bt 40" --args "$py" code/tests/test.py build/test_data || true
+          fi
+          exit 1
 
       # Package only the Release build. Each step sets PACKAGE_PATH for the upload.
       - name: Package PolyFit (macOS)
