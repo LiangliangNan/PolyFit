@@ -393,8 +393,6 @@ void PolyFitViewer::post_draw() {
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
-
-
     // A long action starts here, after the user interface is drawn: it can then draw new
     // frames while it works.
     if (pending_action_ && !busy_) {

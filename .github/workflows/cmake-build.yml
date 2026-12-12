@@ -18,8 +18,8 @@
 #     C++ runtime is copied into the package, so no redistributable is needed.
 #
 # The two options POLYFIT_BUILD_PYTHON_BINDINGS and POLYFIT_BUILD_TESTS are OFF
-# by default. This workflow turns them on, so a broken binding or test shows up
-# here before a release.
+# by default. This workflow turns them on, and runs both tests (test.cpp and
+# test.py), so a broken binding or test shows up here before a release.
 ##############################################################################
 name: Build and Package PolyFit
 
@@ -60,11 +60,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build build-essential patchelf \
               libgl1-mesa-dev mesa-common-dev libxrandr-dev libxinerama-dev \
-              libxcursor-dev libxi-dev xvfb xauth
+              libxcursor-dev libxi-dev xvfb xauth python3-dev
 
+      # Homebrew's Python brings the header files that the Python bindings need.
       - name: Install Dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja
+        run: brew install ninja python
 
       - name: Configure (Linux)
         if: runner.os == 'Linux'
@@ -99,6 +100,38 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: cmake --build build --config ${{ matrix.build_type }} --parallel 2
+
+      # Both test programs take a folder of point clouds. The small model keeps the
+      # tests short; the results are written into the build folder, not into the source.
+      - name: Prepare the test data
+        shell: bash
+        run: |
+          mkdir -p build/test_data
+          cp data/toy_data.bvg build/test_data/
+
+      - name: Run test.cpp (Linux & macOS)
+        if: runner.os != 'Windows'
+        run: build/bin/test build/test_data
+
+      # A Visual Studio build puts a program in a folder named after the configuration.
+      - name: Run test.cpp (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: build/bin/${{ matrix.build_type }}/test.exe build/test_data
+
+      # POLYFIT_PYTHON_DIR is the folder that holds the "polyfit" package of the build.
+      - name: Run test.py (Linux & macOS)
+        if: runner.os != 'Windows'
+        env:
+          POLYFIT_PYTHON_DIR: build/lib/python
+        run: python3 code/tests/test.py build/test_data
+
+      - name: Run test.py (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          POLYFIT_PYTHON_DIR: build/lib/python
+        run: python code/tests/test.py build/test_data
 
       # Package only the Release build. Each step sets PACKAGE_PATH for the upload.
       - name: Package PolyFit (macOS)
