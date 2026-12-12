@@ -1531,6 +1531,10 @@ namespace easy3d {
 
         Face     f0 = face(h0);
         Face     f1 = new_face();
+        // f1 is part of f0, so it keeps the face properties of f0 (e.g., a color or the material part of
+        // an OBJ). Without this, every face split by an edit (e.g., triangulation) starts from the default
+        // values of those properties.
+        fprops_.copy(f0.idx(), f1.idx());
 
         set_halfedge(f0, h0);
         set_halfedge(f1, h1);
