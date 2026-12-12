@@ -81,6 +81,10 @@ tags are in brackets. This file lists the major changes only: the full history i
     On the largest point cloud of the test (bunny-35, 20 401 binary variables and 43 864
     constraints), HiGHS gives a model of 476 faces in 721 s, while SCIP finds no solution within
     600 s. HiGHS is now the solver of the start and of SolverName::DEFAULT, before SCIP.
+  - SurfaceMesh::triangulate() cuts a polygon into ears, so every triangle stays inside the face.
+    It connected all the vertices to one corner before, which put triangles outside a concave face:
+    on the saved result of Fig4g the triangles covered 5.39, while the faces cover 3.92. A vertex on
+    the boundary of an ear blocks that ear, so the new diagonal never passes through a vertex.
 
 2025-04-16
   - The LICENSE file is always in the package, and a build warning of the wheel is fixed.

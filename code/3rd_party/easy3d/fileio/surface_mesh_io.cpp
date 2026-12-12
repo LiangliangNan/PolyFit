@@ -79,8 +79,15 @@ namespace easy3d {
 		StopWatch w;
 
 		bool success = false;
-        if (ext == "obj")
-            success = io::save_obj(file_name, mesh);
+        if (ext == "obj") {
+	        success = io::save_obj(file_name, mesh);
+        	if (success && !mesh->is_triangle_mesh()) {
+        		auto copy = *mesh;
+        		copy.triangulate();
+        		auto triangulated = file_system::name_less_extension(file_name) + "_triangulated." + file_system::extension(file_name, true);
+        		io::save_obj(triangulated, &copy);
+        	}
+        }
         else {
             std::cerr << "only obj format is supported" << std::endl;
             success = false;
