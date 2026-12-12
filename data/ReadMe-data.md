@@ -14,8 +14,8 @@ The example data, the additional test data and the reconstructed 3D models are a
 https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html
 
 For your own data, you can use [Easy3D's Mapple](https://github.com/LiangliangNan/Easy3D/releases) to extract planes.
-After you load the point cloud into Mapple, go to the menu 'Point Cloud' -> 'RANSAC primitive extraction', select "Plane" as the target primitive type,
-tune the parameters if needed, and then click the "Extract" button. The extracted planar primitives are then drawn, each with a random color.
+After you load the point cloud into Mapple, go to the menu 'Process' -> 'Point Cloud' -> 'Extract primitives (RANSAC)...', select 'Plane' as the target primitive type,
+tune the parameters if needed, and then click the 'Apply' button. The extracted planar primitives are then drawn, each with a random color.
 Save the extracted planes into a 'bvg' (Binary Vertex Group) file. The ASCII 'vg' format also works, but it is slower.
 
 Below is the description of the file format and a small example file.
@@ -37,19 +37,19 @@ Below is a detailed description of the ASCII vg format. The source code of PolyF
 ```
 // coordinates of the points
 num_points: N   // N is an integer denoting the number of points
-x1  y1  z1	     // 3 floating point numbers
+x1  y1  z1	// 3 floating point numbers
 ...
 xN  yN  zN
 
 // colors of the points
 num_colors: N   // N is an integer denoting the number of colors (0, or the number of points)
-r1 g1 b1	       // 3 floating point numbers, each in the range [0, 1]; a value above 1 is divided by 255
+r1 g1 b1	// 3 floating point numbers, each in the range [0, 1]; a value above 1 is divided by 255
 ...
 rN gN bN
 
 // normals of the points
 num_normals: N  // N is an integer denoting the number of normals (0, or the number of points)
-nx1  ny1  nz1	  // 3 floating point numbers, each in the range [-1, 1]
+nx1  ny1  nz1	// 3 floating point numbers, each in the range [-1, 1]
 ...
 nxN  nyN  nzN
 
@@ -116,9 +116,8 @@ num_children: 0
 
 ### Parameters
 
-The parameters for most examples are the defaults of `reconstruct()`: fitting = 0.43, coverage = 0.27, and complexity = 0.30 (note that weights in a
-wide range can produce the same results). Slightly different weights (fitting = 0.3, coverage = 0.4, and complexity = 0.3) are used for the sofa example in Figure 4(i), where the background (ground plane) has a much higher density than the object (sofa),
-thus the smaller data fitting weight. When non-default parameters are used, they are part of the file names.
+The parameters for most examples are the defaults of `reconstruct()`: fitting = 0.43, coverage = 0.27, and complexity = 0.30 (note that weights in a range can still produce the same results). Slightly different weights (fitting = 0.3, coverage = 0.5, and complexity = 0.2) are used for the sofa example in Figure 4(i), where the background (ground plane) has a much higher density than the object (sofa),
+thus the smaller data fitting weight. When non-default parameters are used, they are part of the result file names.
 
 ---
 
