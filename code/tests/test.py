@@ -13,13 +13,11 @@
 
 """
 This is the Python version of test.cpp. It runs the Python bindings of
-reconstruct() and of the Polygonalizer on every point cloud of a folder.
+reconstruct() on every point cloud of a folder.
 
 For each input file (*.vg or *.bvg), the script loads the point cloud, calls
-polyfit.reconstruct(), and saves the result next to the input file with the
-suffix "_python.obj". It then merges the faces of the same plane with
-polyfit.Polygonalizer and saves the merged model with the suffix
-"_python_polygonalized.obj".
+polyfit.reconstruct(), which also merges the faces that lie on the same plane,
+and saves the result next to the input file with the suffix "_python.obj".
 
 If the name of the input file gives the weights (e.g.,
 "Fig5Bottom_Fitting0.4-Coverage0.5-Complexity0.1.vg"), these weights are used.
@@ -109,10 +107,10 @@ def main():
         weights = weights_from_name(name)
         if weights:
             print(f"weights of the file name: {weights[0]}, {weights[1]}, {weights[2]}")
-            mesh = polyfit.reconstruct(point_cloud, polyfit.DEFAULT, *weights, polygonalize=False)
+            mesh = polyfit.reconstruct(point_cloud, polyfit.DEFAULT, *weights)
         else:
             print("default weights of reconstruct()")
-            mesh = polyfit.reconstruct(point_cloud, polyfit.DEFAULT, polygonalize=False)
+            mesh = polyfit.reconstruct(point_cloud, polyfit.DEFAULT)
 
         if not mesh:
             print(f"reconstruction failed for file: {input_file}", file=sys.stderr)
@@ -127,22 +125,6 @@ def main():
             print(f"reconstructed model saved to file: {result_file}")
         else:
             print(f"failed saving reconstructed model to file: {result_file}", file=sys.stderr)
-            num_failed += 1
-
-        # merge the faces that lie on the same plane into a single polygonal face
-        merged = polyfit.Polygonalizer(mesh).merge()
-        if not merged:
-            print(f"merging failed for file: {input_file}", file=sys.stderr)
-            num_failed += 1
-            continue
-        print(f"merged mesh has {merged.size_of_facets()} faces")
-
-        # save the merged model next to the input file: <name>_python_polygonalized.obj
-        merged_file = base_name + "_python_polygonalized.obj"
-        if polyfit.save_mesh(merged_file, merged):
-            print(f"merged model saved to file: {merged_file}")
-        else:
-            print(f"failed saving merged model to file: {merged_file}", file=sys.stderr)
             num_failed += 1
 
     print(f"---- done: {len(input_files) - num_failed} of {len(input_files)} file(s) reconstructed")

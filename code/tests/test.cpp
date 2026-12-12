@@ -23,7 +23,6 @@
 
 #include <method/hypothesis_generator.h>
 #include <method/reconstruction.h>
-#include <method/polygonalizer.h>
 
 #include <algorithm>
 #include <iostream>
@@ -64,10 +63,9 @@ bool weights_from_name(const std::string &file_name,
 
 /**
  * @brief Reconstruct every point cloud (*.vg or *.bvg) of a folder with the one-shot simplification of PolyFit.
- * @details For each input file, this program loads the point cloud, calls reconstruct(), and writes
- *      the result next to the input file with the suffix "_cpp.obj" (e.g., toy_data.bvg gives
- *      toy_data_cpp.obj). It then merges the faces of the same plane with Polygonalizer and
- *      writes the merged model with the suffix "_cpp_polygonalized.obj".
+ * @details For each input file, this program loads the point cloud, calls reconstruct(), which also
+ *      merges the faces that lie on the same plane, and writes the result next to the input file
+ *      with the suffix "_result.obj" (e.g., toy_data.bvg gives toy_data_result.obj).
  *      If the name of the input file gives the weights (e.g.,
  *      "Fig5Bottom_Fitting0.4-Coverage0.5-Complexity0.1.vg"), these weights are used. Otherwise the
  *      default weights of reconstruct() are used.
@@ -128,14 +126,12 @@ int main(int argc, char **argv)
             std::cout << "weights of the file name: " << data_fitting << ", " << model_coverage << ", "
                       << model_complexity << std::endl;
             mesh = reconstruct(point_cloud.get(), LinearProgramSolver::DEFAULT,
-                               data_fitting, model_coverage, model_complexity,
-                               false);  // no merging: the Polygonalizer is called below
+                               data_fitting, model_coverage, model_complexity);
         }
         else {
             std::cout << "default weights of reconstruct()" << std::endl;
             mesh = reconstruct(point_cloud.get(), LinearProgramSolver::DEFAULT,
-                               0.43f, 0.27f, 0.3f,
-                               false);  // no merging: the Polygonalizer is called below
+                               0.43f, 0.27f, 0.3f);
         }
         // the point cloud is not needed anymore, and it can be released
         point_cloud.reset();
@@ -147,32 +143,12 @@ int main(int argc, char **argv)
         }
         std::cout << "reconstructed mesh has " << mesh->n_faces() << " faces" << std::endl;
 
-        // save the model next to the input file: <name>_cpp.obj
-        const std::string result_file = easy3d::file_system::name_less_extension(input_file) + "_cpp.obj";
+        // save the model next to the input file: <name>_result.obj
+        const std::string result_file = easy3d::file_system::name_less_extension(input_file) + "_result.obj";
         if (easy3d::SurfaceMeshIO::save(result_file, mesh))
             std::cout << "reconstructed model saved to file: " << result_file << std::endl;
         else {
             std::cerr << "failed saving reconstructed model to file: " << result_file << std::endl;
-            ++num_failed;
-        }
-
-        // merge the faces that lie on the same plane into a single polygonal face
-        Polygonalizer polygonalizer(mesh);
-        auto merged = polygonalizer.merge();
-        if (merged) {
-            std::cout << "merged mesh has " << merged->n_faces() << " faces" << std::endl;
-            // save the merged model next to the input file: <name>_cpp_polygonalized.obj
-            const std::string merged_file = easy3d::file_system::name_less_extension(input_file) + "_cpp_polygonalized.obj";
-            if (easy3d::SurfaceMeshIO::save(merged_file, merged))
-                std::cout << "merged model saved to file: " << merged_file << std::endl;
-            else {
-                std::cerr << "failed saving merged model to file: " << merged_file << std::endl;
-                ++num_failed;
-            }
-            delete merged;
-        }
-        else {
-            std::cerr << "merging failed for file: " << input_file << std::endl;
             ++num_failed;
         }
         delete mesh;

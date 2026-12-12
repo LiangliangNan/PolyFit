@@ -656,8 +656,8 @@ bool PolyFitViewer::open_file(const std::string& file_name) {
 
     // the default names of the files to save
     const std::string base = easy3d::file_system::name_less_extension(file_name);
-    hypothesis_mesh_file_ = base + "-hypo.obj";
-    optimized_mesh_file_ = base + "-result.obj";
+    hypothesis_mesh_file_ = base + "_hypo.obj";
+    optimized_mesh_file_ = base + "_result.obj";
 
     // the input is not refined yet: only the point set is meaningful
     render_.show_point_set = true;
