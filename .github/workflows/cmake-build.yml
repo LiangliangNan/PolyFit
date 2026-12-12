@@ -109,29 +109,29 @@ jobs:
           mkdir -p build/test_data
           cp data/toy_data.bvg build/test_data/
 
-      - name: Run test.cpp (Linux & macOS)
-        if: runner.os != 'Windows'
-        run: build/bin/test build/test_data
-
-      # A Visual Studio build puts a program in a folder named after the configuration.
-      - name: Run test.cpp (Windows)
-        if: runner.os == 'Windows'
+      # The build puts the program in 'build/bin', but a Visual Studio build adds the name of
+      # the configuration, e.g. 'build/bin/Release'. So the program is looked up, not assumed.
+      - name: Run test.cpp
         shell: bash
-        run: build/bin/${{ matrix.build_type }}/test.exe build/test_data
+        run: |
+          program=$(find build/bin -type f \( -name 'test' -o -name 'test.exe' \) | head -n 1)
+          if [ -z "$program" ]; then
+            echo "no test program in build/bin"
+            exit 1
+          fi
+          echo "test program: $program"
+          "$program" build/test_data
 
       # POLYFIT_PYTHON_DIR is the folder that holds the "polyfit" package of the build.
-      - name: Run test.py (Linux & macOS)
-        if: runner.os != 'Windows'
-        env:
-          POLYFIT_PYTHON_DIR: build/lib/python
-        run: python3 code/tests/test.py build/test_data
-
-      - name: Run test.py (Windows)
-        if: runner.os == 'Windows'
+      - name: Run test.py
         shell: bash
         env:
           POLYFIT_PYTHON_DIR: build/lib/python
-        run: python code/tests/test.py build/test_data
+        run: |
+          # 'python3' on Linux and macOS, 'python' on Windows
+          if command -v python3 > /dev/null; then py=python3; else py=python; fi
+          "$py" --version
+          "$py" code/tests/test.py build/test_data
 
       # Package only the Release build. Each step sets PACKAGE_PATH for the upload.
       - name: Package PolyFit (macOS)

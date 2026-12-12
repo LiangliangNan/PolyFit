@@ -85,16 +85,14 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    // collect the input files of the folder (no sub folders)
-    std::vector<std::string> entries;
-    easy3d::file_system::get_files(data_dir, entries, false);
+    // collect the input files of the folder (no sub folders). get_files() already gives the
+    // folder and the name of each file, so these paths are used as they are.
     std::vector<std::string> input_files;
-    for (const auto &name : entries) {
-        // get_files() can return a full path or a simple name: accept both
+    easy3d::file_system::get_files(data_dir, input_files, false);
+    input_files.erase(std::remove_if(input_files.begin(), input_files.end(), [](const std::string &name) {
         const std::string ext = easy3d::file_system::extension(name, true);
-        if (ext == "vg" || ext == "bvg")
-            input_files.push_back(easy3d::file_system::is_absolute_path(name) ? name : data_dir + "/" + name);
-    }
+        return ext != "vg" && ext != "bvg";
+    }), input_files.end());
     std::sort(input_files.begin(), input_files.end());
 
     if (input_files.empty()) {
