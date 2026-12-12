@@ -85,9 +85,10 @@ add_subdirectory(Examples)
 add_subdirectory(PolyFit)
 
 
-# Python bindings and examples. Turn them off for a build that needs the applications only.
-option(POLYFIT_BUILD_PYTHON_BINDINGS "Build the Python bindings and their package" ON)
-# Tests
+# Python bindings and examples. OFF: a build needs the applications only. The CI
+# turns them on.
+option(POLYFIT_BUILD_PYTHON_BINDINGS "Build the Python bindings and their package" OFF)
+# Tests. OFF by default; the CI turns them on.
 option(POLYFIT_BUILD_TESTS "Build the tests" OFF)
 
 if (POLYFIT_BUILD_PYTHON_BINDINGS)

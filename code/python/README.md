@@ -22,8 +22,8 @@ source code. Here’s how:
 - Run CMake to configure the project and build PolyFit (see detailed instructions [here](../../ReadMe.md)). 
 - After building, the Python bindings module will be located in `YOUR_BUILD_DIRECTORY/lib/python/polyfit`.
 
-Note: the bindings are built by default. A build that needs the applications only can pass
-`-DPOLYFIT_BUILD_PYTHON_BINDINGS=OFF` to CMake; the CI of PolyFit does this.
+Note: the bindings are off by default. Add `-DPOLYFIT_BUILD_PYTHON_BINDINGS=ON` to CMake to
+build them; the CI of PolyFit turns them on.
 
 #### Use PolyFit bindings in Python code
 

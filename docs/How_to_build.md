@@ -43,7 +43,7 @@ PolyFit needs no Qt and no CGAL. The user interface is built on Easy3D, GLFW and
     cmake --build build --config Release --parallel
     ```
 
-    The applications are then in `build/bin`: `PolyFit.app` on macOS and `PolyFit` (`PolyFit.exe` on Windows) elsewhere. The programs use SCIP, which is part of the source code. If Gurobi is installed, CMake finds it and the programs can use it too. Do you need the applications only? Add `-DPOLYFIT_BUILD_PYTHON_BINDINGS=OFF` to the first command.
+    The applications are then in `build/bin`: `PolyFit.app` on macOS and `PolyFit` (`PolyFit.exe` on Windows) elsewhere. The programs use SCIP, which is part of the source code. If Gurobi is installed, CMake finds it and the programs can use it too. The Python bindings and the tests are off by default. Add `-DPOLYFIT_BUILD_PYTHON_BINDINGS=ON` or `-DPOLYFIT_BUILD_TESTS=ON` to the first command to build them.
 
 **Step #3. Package the application (optional).** `code/PolyFit/deploy/package_polyfit.py` copies the application, the libraries it loads and its resources into a folder that runs without the build tree. See [How to deploy](./How_to_deploy.md) for the command of your platform.
 

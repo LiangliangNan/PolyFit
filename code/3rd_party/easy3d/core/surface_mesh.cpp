@@ -31,15 +31,6 @@
 
 namespace easy3d {
 
-    namespace {
-
-        /// The cross product of two 2D vectors.
-        inline float cross2(const vec2& a, const vec2& b) {
-            return a.x * b.y - a.y * b.x;
-        }
-
-    }
-
     SurfaceMesh::SurfaceMesh()
     {
         // allocate standard properties
@@ -1075,7 +1066,7 @@ namespace easy3d {
         // the turn direction of the convex corners
         float area2 = 0.0f;
         for (size_t i = 0; i < uv.size(); ++i)
-            area2 += cross2(uv[i], uv[(i + 1) % uv.size()]);
+            area2 += det(uv[i], uv[(i + 1) % uv.size()]);
         const float sign = (area2 >= 0.0f) ? 1.0f : -1.0f;
 
         // Find an ear: a convex corner whose triangle holds no other vertex of the polygon.
@@ -1087,7 +1078,7 @@ namespace easy3d {
                 const vec2& a = uv[(i + m - 1) % m];
                 const vec2& b = uv[i];
                 const vec2& c = uv[(i + 1) % m];
-                if (sign * cross2(b - a, c - b) <= 0.0f)
+                if (sign * det(b - a, c - b) <= 0.0f)
                     continue;   // a concave corner, or a corner on a straight line
 
                 bool holds_vertex = false;
@@ -1095,9 +1086,9 @@ namespace easy3d {
                     if (k == i || k == (i + m - 1) % m || k == (i + 1) % m)
                         continue;
                     const vec2& q = uv[k];
-                    const float d1 = sign * cross2(b - a, q - a);
-                    const float d2 = sign * cross2(c - b, q - b);
-                    const float d3 = sign * cross2(a - c, q - c);
+                    const float d1 = sign * det(b - a, q - a);
+                    const float d2 = sign * det(c - b, q - b);
+                    const float d3 = sign * det(a - c, q - c);
                     holds_vertex = d1 >= 0.0f && d2 >= 0.0f && d3 >= 0.0f &&
                                    (boundary_blocks || (d1 > 0.0f && d2 > 0.0f && d3 > 0.0f));
                 }

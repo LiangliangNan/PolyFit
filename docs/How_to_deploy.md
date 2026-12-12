@@ -103,15 +103,14 @@ Windows 10 or newer is needed, because the Universal CRT is part of the system.
 
 ### Build
 
-The bindings are built with the application by default. The option
-`-DPOLYFIT_BUILD_PYTHON_BINDINGS=OFF` turns them off; the CI of PolyFit builds the
-applications only.
+The bindings are off by default. Add `-DPOLYFIT_BUILD_PYTHON_BINDINGS=ON` to build
+them. The CI of PolyFit turns them on.
 
 You need Python for the build; pybind11 is part of `code/3rd_party`, so install
 nothing more:
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPOLYFIT_BUILD_PYTHON_BINDINGS=ON
 cmake --build build --parallel
 ```
 
