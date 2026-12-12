@@ -38,6 +38,10 @@ tags are in brackets. This file lists the major changes only: the full history i
   - A planar segment with fewer than three points, or with all its points on a line, is skipped
     before the bounding box mesh is built.
   - The error message of a degenerate case also prints the plane and the segment.
+  - Some sharp edges were not drawn. The edges lie on the surface, so they have the same depth as
+    the surface, and the depth offset that should keep them in front of it was too small to change
+    any depth value. The offset now has a normal size. The application also drew the edges before
+    the surfaces; it now draws them after, so a surface never hides the edges around it.
   - The faces of a result could all point inwards. The side of the normals came from the normal of
     the single top-most vertex, which is nearly horizontal on many models, so its sign told nothing.
     The side now comes from the signed volume of the closed model, and a negative volume reverses all

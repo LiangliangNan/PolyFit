@@ -313,32 +313,12 @@ void PolyFitViewer::draw_scene() {
         program->release();
     }
 
-    // ---- the lines ----
-    program = easy3d::ShaderManager::get_program("lines_color");
-    if (!program) {
-        std::vector<easy3d::ShaderProgram::Attribute> attributes;
-        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::POSITION, "vtx_position"));
-        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::COLOR, "vtx_color"));
-        program = easy3d::ShaderManager::create_program_from_files("lines_color", attributes);
-    }
-    if (program) {
-        program->bind();
-        program->set_uniform("MVP", MVP);
-        for (auto m : models_) {
-            if (!m->is_visible())
-                continue;
-            for (auto d : m->lines_drawables()) {
-                if (!d->is_visible())
-                    continue;
-                program->set_uniform("per_vertex_color", d->per_vertex_color() && d->color_buffer());
-                program->set_uniform("default_color", d->default_color());
-                d->draw(false);
-            }
-        }
-        program->release();
-    }
-
     // ---- the triangles ----
+    // The sharp edges lie exactly on the surfaces, so their depths are equal to the depths of the
+    // surfaces. The depth test would drop the edges, or drop pieces of them. The surfaces are drawn
+    // first, and the polygon offset moves them a little away from the camera, so the edges win. The
+    // value of 'units' is measured in the steps of the depth buffer; 'factor' adds an offset that
+    // follows the slope of the surface, which a surface seen at a steep angle needs.
     program = easy3d::ShaderManager::get_program("surface_color");
     if (!program) {
         std::vector<easy3d::ShaderProgram::Attribute> attributes;
@@ -353,10 +333,38 @@ void PolyFitViewer::draw_scene() {
         program->set_uniform("wLightPos", wLightPos);
         program->set_uniform("wCamPos", wCamPos);
         program->set_uniform("Alpha", 1.0f);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1.0f, 1.0f);
         for (auto m : models_) {
             if (!m->is_visible())
                 continue;
             for (auto d : m->triangles_drawables()) {
+                if (!d->is_visible())
+                    continue;
+                program->set_uniform("per_vertex_color", d->per_vertex_color() && d->color_buffer());
+                program->set_uniform("default_color", d->default_color());
+                d->draw(false);
+            }
+        }
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        program->release();
+    }
+
+    // ---- the lines: after the surfaces, so an edge is never hidden by the surface under it ----
+    program = easy3d::ShaderManager::get_program("lines_color");
+    if (!program) {
+        std::vector<easy3d::ShaderProgram::Attribute> attributes;
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::POSITION, "vtx_position"));
+        attributes.push_back(easy3d::ShaderProgram::Attribute(easy3d::ShaderProgram::COLOR, "vtx_color"));
+        program = easy3d::ShaderManager::create_program_from_files("lines_color", attributes);
+    }
+    if (program) {
+        program->bind();
+        program->set_uniform("MVP", MVP);
+        for (auto m : models_) {
+            if (!m->is_visible())
+                continue;
+            for (auto d : m->lines_drawables()) {
                 if (!d->is_visible())
                     continue;
                 program->set_uniform("per_vertex_color", d->per_vertex_color() && d->color_buffer());

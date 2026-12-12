@@ -1408,7 +1408,7 @@ namespace easy3d {
             return;
 
         // Let's check if wireframe and surfaces are both shown. If true, we
-        // make the depth coordinates of the surface smaller, so that displaying
+        // make the depth coordinates of the surface larger, so that displaying
         // the mesh and the surface together does not cause Z-fighting.
         std::size_t count = 0;
         for (auto m : models_) {
@@ -1420,8 +1420,11 @@ namespace easy3d {
             }
         }
         if (count > 0) {
+            // The edges lie exactly on the surface, so their depths are equal to the depths of the
+            // surface. The depth test (GL_LESS) then rejects the edges. The offset below moves the
+            // surface away from the camera by about one unit of the depth buffer, so the edges win.
             glEnable(GL_POLYGON_OFFSET_FILL);
-            glPolygonOffset(0.5f, -0.0001f);
+            glPolygonOffset(1.0f, 1.0f);
         }
 
         const mat4& MVP = camera_->modelViewProjectionMatrix();
