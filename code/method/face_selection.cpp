@@ -442,7 +442,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 #endif
 
 	LOG(INFO) << "#total constraints: " << program_.constraints().size();
-	LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec.";
+	// LOG(INFO) << "formulating binary program done. " << w.elapsed_seconds() << " sec.";
 
 	//////////////////////////////////////////////////////////////////////////
 
