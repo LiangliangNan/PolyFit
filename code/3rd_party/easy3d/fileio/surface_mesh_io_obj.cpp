@@ -70,9 +70,10 @@ namespace easy3d {
 			// clear mesh
 			mesh->clear();
 
-			// The property must be created after clear(): clear() removes all properties of the mesh,
-			// so a property created before it points to freed memory.
-			SurfaceMesh::HalfedgeProperty <vec2> tex_coords = mesh->halfedge_property<vec2>("h:texcoord");
+			// Created only when the file has texture coordinates. A mesh whose file has none must not
+			// carry a property of zeros: a save would write "vt 0 0" lines, and a viewer would then
+			// draw the mesh with those coordinates.
+			SurfaceMesh::HalfedgeProperty <vec2> tex_coords;
 
 			// open file (in ASCII mode)
 			std::ifstream in(file_name.c_str());
@@ -205,6 +206,8 @@ namespace easy3d {
 					// read without texture coordinates.
 					if (with_tex_coord && f.is_valid())
 					{
+						if (!tex_coords)   // the first face that has texture coordinates
+							tex_coords = mesh->halfedge_property<vec2>("h:texcoord");
 						SurfaceMesh::HalfedgeAroundFaceCirculator h_fit = mesh->halfedges(f);
 						SurfaceMesh::HalfedgeAroundFaceCirculator h_end = h_fit;
 						unsigned v_idx = 0;
@@ -266,10 +269,10 @@ namespace easy3d {
 			// clear mesh
 			mesh->clear();
 
-			// The property must be created after clear(): clear() removes all properties of the mesh,
-			// so a property created before it points to freed memory.
-			SurfaceMesh::HalfedgeProperty <vec2> tex_coords = mesh->halfedge_property<vec2>("h:texcoord");
-
+			// Created only when the file has texture coordinates. A mesh whose file has none must not
+			// carry a property of zeros: a save would write "vt 0 0" lines, and a viewer would then
+			// draw the mesh with those coordinates.
+			SurfaceMesh::HalfedgeProperty <vec2> tex_coords;
 
 			NvTokenizer tok(data, "/");
 #ifndef NDEBUG
@@ -455,6 +458,8 @@ namespace easy3d {
 					// add texture coordinates
 					if (with_tex_coord)
 					{
+						if (!tex_coords)   // the first face that has texture coordinates
+							tex_coords = mesh->halfedge_property<vec2>("h:texcoord");
 						SurfaceMesh::HalfedgeAroundFaceCirculator h_fit = mesh->halfedges(f);
 						SurfaceMesh::HalfedgeAroundFaceCirculator h_end = h_fit;
 						unsigned v_idx = 0;
