@@ -235,7 +235,7 @@ private:
             , show_surface(true)
             , show_sharp_edges(true)
             , surface_color(1.0f, 1.0f, 0.0f)
-            , sharp_edge_color(0.8f, 0.35f, 0.0f)
+            , sharp_edge_color(0.0f, 0.0f, 0.0f)
             , show_point_set(true)
             , show_segments(false)
             , per_point_color(false)
