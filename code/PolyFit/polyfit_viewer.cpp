@@ -536,7 +536,7 @@ void PolyFitViewer::update_status() {
                         continue;
                     const easy3d::vec3 n_neighbour = easy3d::geom::facet_normal(mesh, neighbour);
                     const float error = std::abs(easy3d::dot(n_top, n_neighbour)) - 1.0f;
-                    if (std::abs(error) < 1e-5f)
+                    if (std::abs(error) < 1e-6f)
                         stack.push(neighbour);
                 }
             }
