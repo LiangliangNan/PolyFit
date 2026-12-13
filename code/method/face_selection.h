@@ -94,7 +94,7 @@ protected:
 	 * @param generator The generator that produced the candidate faces.
 	 * @param solver_name The solver for the binary program.
 	 */
-	void re_orient(HypothesisGenerator* generator, LinearProgramSolver::SolverName solver_name);
+	void reorient(HypothesisGenerator* generator, LinearProgramSolver::SolverName solver_name);
 
 private:
 	easy3d::PointCloud*  cloud_;

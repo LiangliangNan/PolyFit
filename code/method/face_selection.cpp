@@ -516,7 +516,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	}
 
     // to have the normals of the final model pointing outwards
-    re_orient(generator, solver_name);
+    reorient(generator, solver_name);
 
 	facet_attrib_supporting_vertex_group_.reset();
 	facet_attrib_supporting_point_num_.reset();
@@ -527,7 +527,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 	edge_source_planes_.reset();
 	facet_attrib_supporting_plane_.reset();
 
-    // step 4: merge the faces that lie on the same plane into one polygonal face. The model is
+    // merge the faces that lie on the same plane into one polygonal face. The model is
     // kept as it is when the merging fails.
     if (succeeded && polygonalize) {
         Polygonalizer polygonalizer(model_);
@@ -545,7 +545,7 @@ bool FaceSelection::optimize(HypothesisGenerator* generator,
 
 
 
-void FaceSelection::re_orient(HypothesisGenerator* generator, LinearProgramSolver::SolverName solver_name) {
+void FaceSelection::reorient(HypothesisGenerator* generator, LinearProgramSolver::SolverName solver_name) {
     if (model_ == nullptr)
         return;
 
