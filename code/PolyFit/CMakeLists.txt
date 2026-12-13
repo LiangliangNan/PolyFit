@@ -44,6 +44,14 @@ else()
     add_executable(${PROJECT_NAME} ${${PROJECT_NAME}_HEADERS} ${${PROJECT_NAME}_SOURCES})
 endif()
 
+if (WIN32)
+    # Windows takes the application icon from the resources of the executable, so the
+    # icon is compiled in here. The name GLFW_ICON is required: GLFW shows it in the
+    # window and in the taskbar. macOS gets the same artwork from the .app bundle above.
+    enable_language(RC)
+    target_sources(${PROJECT_NAME} PRIVATE Resources/PolyFit.rc)
+endif ()
+
 
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER "PolyFit")
 target_include_directories(${PROJECT_NAME} PRIVATE ${POLYFIT_INCLUDE_DIR})

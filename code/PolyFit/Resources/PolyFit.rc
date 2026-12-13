@@ -1,0 +1,3 @@
+// Application icon, compiled into PolyFit.exe (see CMakeLists.txt).
+// The name must be GLFW_ICON: GLFW on Windows looks for the window icon there.
+GLFW_ICON    ICON    "PolyFit.ico"
