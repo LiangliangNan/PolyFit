@@ -236,16 +236,19 @@ namespace render_utils {
             surface->set_phong_shading(false);
         }
 
-        // the sharp edges and the border edges
+        // Which edges to draw:
+        //   (1) a PolyFit model marks its sharp edges, so draw those and the border edges;
+        //   (2) another model has no such mark: a triangle mesh draws its border and crease edges;
+        //   (3) another model has no such mark and is not a triangle mesh: draw every edge.
         auto sharp_property = mesh->get_halfedge_property<bool>("e:SharpEdge");
         if (!sharp_property)
             sharp_property = mesh->get_halfedge_property<bool>("SharpEdge");
         std::vector<easy3d::vec3> edge_points;
-        if (sharp_property) { // model is reconstructed from PolyFit and thus has "e:SharpEdge"/"SharpEdge" property
+        if (sharp_property) { // case (1)
             for (auto e : mesh->edges()) {
                 const easy3d::SurfaceMesh::Halfedge h0 = mesh->halfedge(e, 0);
                 const easy3d::SurfaceMesh::Halfedge h1 = mesh->halfedge(e, 1);
-                const bool sharp = sharp_property && (sharp_property[h0] || sharp_property[h1]);
+                const bool sharp = sharp_property[h0] || sharp_property[h1];
                 const bool border = mesh->is_border(h0) || mesh->is_border(h1);
                 if (sharp || border) {
                     edge_points.push_back(mesh->position(mesh->source(h0)));
@@ -254,26 +257,31 @@ namespace render_utils {
             }
         }
         else {
-            // for models not reconstructed by PolyFit, simply the wireframe
-            if (mesh->is_triangle_mesh()) {
-                // One normal per face: each face is tested at up to three edges.
+            if (mesh->is_triangle_mesh()) { // case (2)
+                // One normal per face: each face is tested at up to three edges. A face with no
+                // area has no usable normal, so its edges always count as sharp.
                 std::vector<easy3d::vec3> face_normals(mesh->faces_size());
-                for (auto f : mesh->faces())
-                    face_normals[f.idx()] = mesh->compute_face_normal(f);
+                for (auto f : mesh->faces()) {
+                    if (!mesh->is_degenerate(f))
+                        face_normals[f.idx()] = mesh->compute_face_normal(f);
+                }
                 const float cos_threshold = 0.99985f;   // about 1 degree of bend
                 for (const auto &e : mesh->edges()) {
                     const easy3d::SurfaceMesh::Halfedge h0 = mesh->halfedge(e, 0);
                     const easy3d::SurfaceMesh::Halfedge h1 = mesh->halfedge(e, 1);
                     const bool border = mesh->is_border(h0) || mesh->is_border(h1);
+                    const easy3d::SurfaceMesh::Face f0 = mesh->face(h0);
+                    const easy3d::SurfaceMesh::Face f1 = mesh->face(h1);
                     const bool sharp = (!border) &&
-                        dot(face_normals[mesh->face(h0).idx()], face_normals[mesh->face(h1).idx()]) < cos_threshold;
+                        (mesh->is_degenerate(f0) || mesh->is_degenerate(f1) ||
+                         dot(face_normals[f0.idx()], face_normals[f1.idx()]) < cos_threshold);
                     if (border || sharp) {
                         edge_points.push_back(mesh->position(mesh->source(h0)));
                         edge_points.push_back(mesh->position(mesh->target(h0)));
                     }
                 }
             }
-            else {
+            else { // case (3)
                 for (const auto& e : mesh->edges()) {
                     edge_points.push_back(mesh->position( mesh->vertex(e, 0)));
                     edge_points.push_back(mesh->position( mesh->vertex(e, 1)));
