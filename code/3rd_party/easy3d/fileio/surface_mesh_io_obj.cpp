@@ -41,6 +41,19 @@ namespace easy3d {
 	namespace io {
 
 #if 1
+		// A face of a non-manifold input (an edge or a vertex shared by more than two faces) cannot
+		// be added to the mesh as it is. The newer Easy3D copies some vertices while it builds the
+		// mesh, so that every face is kept. The copy in this project cannot do that, so a copied
+		// vertex is added here, at the same position, and the face is added again.
+		static SurfaceMesh::Face add_face_keeping_vertices(SurfaceMesh* mesh, std::vector<SurfaceMesh::Vertex>& vertices) {
+			SurfaceMesh::Face face = mesh->add_face(vertices);
+			for (std::size_t i = 0; i < vertices.size() && !face.is_valid(); ++i) {
+				vertices[i] = mesh->add_vertex(mesh->position(vertices[i]));
+				face = mesh->add_face(vertices);
+			}
+			return face;
+		}
+
 		bool load_obj(const std::string& file_name, SurfaceMesh* mesh)
 		{
 			if (!mesh) {
@@ -183,7 +196,7 @@ namespace easy3d {
 						}
 					}
 
-					SurfaceMesh::Face f = mesh->add_face(vertices);
+					SurfaceMesh::Face f = add_face_keeping_vertices(mesh, vertices);
 
 
 					// add texture coordinates
