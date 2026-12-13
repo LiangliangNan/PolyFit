@@ -9,7 +9,7 @@
 
 
 
-![](./images/polyfit.png)
+![](images/polyfit.png)
 <p align="center">PolyFit reconstruction pipeline</p>
 
 PolyFit implements the hypothesis-and-selection-based surface reconstruction method described in the following [paper](https://3d.bk.tudelft.nl/liangliang/publications/2017/polyfit/polyfit.html):
@@ -75,7 +75,7 @@ This repository includes the following executable programs:
 - [a GUI demo](./code/PolyFit), which provides a user interface with a few buttons and screen hints. 
 
 <p align="center"> 
-     <img src="./images/gui.png" width="600"> 
+     <img src="images/gui.png" width="600"> 
 </p>
 
 
