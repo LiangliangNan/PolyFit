@@ -42,10 +42,31 @@ namespace easy3d {
 
 #if 1
 		// A face of a non-manifold input (an edge or a vertex shared by more than two faces) cannot
-		// be added to the mesh as it is. The newer Easy3D copies some vertices while it builds the
-		// mesh, so that every face is kept. The copy in this project cannot do that, so a copied
-		// vertex is added here, at the same position, and the face is added again.
+		// be added to the mesh as it is. SurfaceMeshBuilder, in the newer Easy3D, copies some
+		// vertices while it builds the mesh, so that every face is kept. The copy in this project
+		// has no such builder, so a copied vertex is added here, at the same position, and the face
+		// is added again.
+		static bool appears_once(const std::vector<SurfaceMesh::Vertex>& vertices, std::size_t pos) {
+			for (std::size_t i = 0; i < vertices.size(); ++i) {
+				if (i != pos && vertices[i] == vertices[pos])
+					return false;
+			}
+			return true;
+		}
+
 		static SurfaceMesh::Face add_face_keeping_vertices(SurfaceMesh* mesh, std::vector<SurfaceMesh::Vertex>& vertices) {
+			// A face with an out-of-range index or with less than 3 vertices stays invalid. Do not read
+			// a position for such a vertex: the mesh has no data at that index.
+			if (vertices.size() < 3)
+				return SurfaceMesh::Face();
+			for (std::size_t i = 0; i < vertices.size(); ++i) {
+				if (!mesh->is_valid(vertices[i]))
+					return SurfaceMesh::Face();
+				// A copy of a vertex that the face names twice cannot make the face valid either.
+				if (!appears_once(vertices, i))
+					return SurfaceMesh::Face();
+			}
+
 			SurfaceMesh::Face face = mesh->add_face(vertices);
 			for (std::size_t i = 0; i < vertices.size() && !face.is_valid(); ++i) {
 				vertices[i] = mesh->add_vertex(mesh->position(vertices[i]));
