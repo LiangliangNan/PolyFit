@@ -54,10 +54,10 @@ namespace easy3d {
 
         // defined by the diagonal corners
         GenericBox(const Point& pmin, const Point& pmax)
+            : min_(std::numeric_limits<FT>::max())   // as in the default constructor, so that the
+            , max_(-std::numeric_limits<FT>::max())  // first add_point() starts the box
         {
             // the user might provide wrong order
-            // min_ = pmin;
-            // max_ = pmax;
             add_point(pmin);
             add_point(pmax);
         }
