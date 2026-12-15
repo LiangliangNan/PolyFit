@@ -60,15 +60,22 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${POLYFIT_INCLUDE_DIR})
 target_link_libraries(${PROJECT_NAME} method 3rd_imgui)
 
 # The shaders and the icons are loaded at run time from the folder 'resources' next to
-# the executable.
+# the executable. In a macOS app bundle they belong in Contents/Resources, which is
+# where the bundle signature and Gatekeeper expect them.
+if (APPLE)
+    set(POLYFIT_RESOURCE_DIR "$<TARGET_FILE_DIR:${PROJECT_NAME}>/../Resources")
+else()
+    set(POLYFIT_RESOURCE_DIR "$<TARGET_FILE_DIR:${PROJECT_NAME}>/resources")
+endif()
+
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_CURRENT_SOURCE_DIR}/Resources/shaders
-        $<TARGET_FILE_DIR:${PROJECT_NAME}>/resources/shaders
+        ${POLYFIT_RESOURCE_DIR}/shaders
         COMMENT "Copying the shaders next to the executable")
 
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons
-        $<TARGET_FILE_DIR:${PROJECT_NAME}>/resources/icons
+        ${POLYFIT_RESOURCE_DIR}/icons
         COMMENT "Copying the icons next to the executable")

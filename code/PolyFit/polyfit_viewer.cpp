@@ -414,7 +414,7 @@ void PolyFitViewer::post_draw() {
 
 
 void PolyFitViewer::load_icons() {
-    const std::string directory = easy3d::file_system::executable_directory() + "/resources/icons/";
+    const std::string directory = easy3d::setting::resource_directory() + "/icons/";
     icon_open_ = icons::load(directory + "fileopen.png");
     icon_snapshot_ = icons::load(directory + "snap_shot.png");
     icon_save_ = icons::load(directory + "filesave.png");

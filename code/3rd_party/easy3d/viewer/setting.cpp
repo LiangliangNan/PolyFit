@@ -95,30 +95,38 @@ namespace easy3d {
 
 		// resource directory (containing color maps, shaders, textures, etc.)
 		std::string resource_directory() {
-            std::string parent = file_system::executable_directory();
-            std::string dir = parent + "/resources";
-            if (file_system::is_directory(dir))
-                return dir;
-            else {
-                // For macOS, if reached here, we may need to move "up" three times, because
-                // macOS puts the executable file in an application bundle, e.g.,
-                // "PolyFit.app/Contents/MacOS/PolyFit". Some IDEs may also put the 'exe' in
-                // Debug/Release subfolder, so we may try four times up at most.
-                parent = file_system::parent_directory(parent);
+            auto find_resources = [](const std::string& parent) -> std::string {
                 std::string dir = parent + "/resources";
                 if (file_system::is_directory(dir))
                     return dir;
-                else {
-                    for (int i = 0; i < 4; ++i) {
-                        parent = file_system::parent_directory(parent);
-                        std::string dir = parent + "/resources";
-                        if (file_system::is_directory(dir))
-                            return dir;
-                    }
-                }
-                // if still could not find it, return the current working directory
-                return file_system::current_working_directory();
+                // A macOS app bundle puts its resources in Contents/Resources.
+                dir = parent + "/Resources";
+                if (file_system::is_directory(dir))
+                    return dir;
+                return std::string();
+            };
+
+            std::string parent = file_system::executable_directory();
+            std::string dir = find_resources(parent);
+            if (!dir.empty())
+                return dir;
+
+            // For macOS, if reached here, we may need to move "up" three times, because
+            // macOS puts the executable file in an application bundle, e.g.,
+            // "PolyFit.app/Contents/MacOS/PolyFit". Some IDEs may also put the 'exe' in
+            // Debug/Release subfolder, so we may try four times up at most.
+            parent = file_system::parent_directory(parent);
+            dir = find_resources(parent);
+            if (!dir.empty())
+                return dir;
+            for (int i = 0; i < 4; ++i) {
+                parent = file_system::parent_directory(parent);
+                dir = find_resources(parent);
+                if (!dir.empty())
+                    return dir;
             }
+            // if still could not find it, return the current working directory
+            return file_system::current_working_directory();
 		}
 
     } // namespace setting {
