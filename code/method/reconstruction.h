@@ -16,8 +16,6 @@
 #ifndef POLYFIT_RECONSTRUCTION_H
 #define POLYFIT_RECONSTRUCTION_H
 
-#include <method/method_common.h>
-
 #include <solver/linear_program_solver.h>
 
 #include <easy3d/core/point_cloud.h>
@@ -42,7 +40,7 @@
  *      are 0.43, 0.27 and 0.30; the paper notes that weights in a wide range give the same
  *      results.
  */
-METHOD_API easy3d::SurfaceMesh* reconstruct(
+easy3d::SurfaceMesh* reconstruct(
         easy3d::PointCloud *point_cloud,         // input point cloud
         LinearProgramSolver::SolverName solver,  // solver name
         float data_fitting = 0.43f,              // weight for data fitting term

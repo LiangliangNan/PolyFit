@@ -16,8 +16,6 @@
 #ifndef POLYFIT_FACE_SELECTION_H
 #define POLYFIT_FACE_SELECTION_H
 
-#include <method/method_common.h>
-
 #include <solver/linear_program.h>
 #include <solver/linear_program_solver.h>
 
@@ -44,7 +42,7 @@ class HypothesisGenerator;
  *      hard constraints make the result manifold and watertight: each edge of the model joins
  *      two selected faces, or no face.
  */
-class METHOD_API FaceSelection
+class FaceSelection
 {
 public:
 	/**

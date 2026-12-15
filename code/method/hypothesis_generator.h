@@ -16,8 +16,6 @@
 #ifndef POLYFIT_HYPOTHESIS_GENERATOR_H
 #define POLYFIT_HYPOTHESIS_GENERATOR_H
 
-#include <method/method_common.h>
-
 #include <easy3d/core/plane.h>
 #include <easy3d/core/point_cloud.h>
 #include <easy3d/core/surface_mesh.h>
@@ -38,7 +36,7 @@
  *      (Section 5.1). The method is described in "PolyFit: Polygonal Surface Reconstruction
  *      from Point Clouds", Liangliang Nan and Peter Wonka, ICCV 2017.
  */
-class METHOD_API HypothesisGenerator
+class HypothesisGenerator
 {
 public:
 	/**

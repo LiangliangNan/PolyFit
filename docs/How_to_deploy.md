@@ -18,9 +18,8 @@ All the commands start in the root folder of the repository. Do the build first
 and its `resources` folder into a package. The script reads the platform of the host,
 so use the command of your platform.
 
-PolyFit links two libraries dynamically: `libmethod` and `libsolver` (and Gurobi,
-when the build found it). Everything else, including SCIP, is static. There is no Qt
-and no CGAL.
+PolyFit links all its libraries statically. Gurobi, when the build found it, stays a
+dynamic library. There is no Qt and no CGAL.
 
 ### macOS
 
@@ -125,7 +124,7 @@ build/lib/python/
     polyfit/
         __init__.py           imports PyPolyFit
         PyPolyFit.so          the module (.pyd on Windows)
-        libmethod.* ...       the libraries of PolyFit and their dependencies
+        *.dylib / *.so / *.dll  runtime libraries, if any (e.g. Gurobi)
         LICENSE
 ```
 

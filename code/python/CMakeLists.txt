@@ -4,8 +4,8 @@ project(PyPolyFit)
 set(CMAKE_CXX_STANDARD 11)  # pybind11 needs C++14 only if you use pybind11::overload_cast<...>
 
 pybind11_add_module(${PROJECT_NAME} MODULE bindings/polyfit.cpp)
-# 3rd_easy3d brings its own dependencies along.
-target_link_libraries(${PROJECT_NAME} PRIVATE 3rd_easy3d solver method)
+# method brings Easy3D, the solver and their dependencies along.
+target_link_libraries(${PROJECT_NAME} PRIVATE method)
 target_include_directories(${PROJECT_NAME} PRIVATE ${POLYFIT_INCLUDE_DIR})
 target_compile_definitions(${PROJECT_NAME} PRIVATE PYBIND11_SIMPLE_GIL_SAFE_ABI) # to use the Python Stable ABI
 

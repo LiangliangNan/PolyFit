@@ -28,9 +28,9 @@ endif ()
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# The static libraries (the Easy3D modules, lib3rd_rply, the solvers) are linked into shared
-# libraries: libsolver, libmethod and the Python module. On Linux and the other ELF systems
-# their objects must be position independent for that link, so ask for it for every target.
+# The static libraries (the Easy3D modules, lib3rd_rply, the solvers, solver and method) are
+# linked into programs and the Python module. On Linux and the other ELF systems their objects
+# must be position independent for that link, so ask for it for every target.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 if (MSVC)

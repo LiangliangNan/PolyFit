@@ -16,8 +16,6 @@
 #ifndef POLYFIT_POLYGONALIZER_H
 #define POLYFIT_POLYGONALIZER_H
 
-#include <method/method_common.h>
-
 #include <easy3d/core/surface_mesh.h>
 
 /**
@@ -43,7 +41,7 @@
  *      vertex to trace the boundary of a plane.
  *      The input model is not modified.
  */
-class METHOD_API Polygonalizer
+class Polygonalizer
 {
 public:
     /**

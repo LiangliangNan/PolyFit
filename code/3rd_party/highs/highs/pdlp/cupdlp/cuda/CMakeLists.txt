@@ -6,7 +6,7 @@ endif()
 
 enable_language(CXX CUDA)
 
-add_library(cudalin SHARED
+add_library(cudalin STATIC
        ${CUPDLP_INCLUDE_DIR}/cuda/cupdlp_cuda_kernels.cu
        ${CUPDLP_INCLUDE_DIR}/cuda/cupdlp_cuda_kernels.cuh
        ${CUPDLP_INCLUDE_DIR}/cuda/cupdlp_cudalinalg.cuh

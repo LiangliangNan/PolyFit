@@ -6,7 +6,7 @@ Layouts:
   Linux/Windows (portable directory):
     <output>/
       PolyFit(.exe)
-      lib/                 (Linux: libmethod, libsolver and their libraries)
+      lib/                 (Linux: runtime libraries, if any; e.g. Gurobi)
       *.dll                (Windows: the DLLs of the build and the C runtime)
       resources/           (shaders/ and icons/; the app loads them from here)
 
@@ -15,11 +15,11 @@ Layouts:
       Info.plist, Resources/PolyFit.icns, MacOS/PolyFit, MacOS/resources/
       Frameworks/          (dependencies of the executable)
 
-PolyFit links two libraries dynamically: libmethod and libsolver (plus Gurobi when
-the build found it). Everything else, including SCIP, is static. On Linux and macOS
-the script follows otool/ldd from the executable and copies the libraries that are
-not part of the system. On Windows it copies the DLLs of the build and the Visual
-C++ runtime, so the package starts on a machine without the redistributable.
+PolyFit links all its libraries statically. Gurobi, when the build found it, stays a
+dynamic library. On Linux and macOS the script follows otool/ldd from the executable
+and copies the libraries that are not part of the system. On Windows it copies the
+DLLs of the build and the Visual C++ runtime, so the package starts on a machine
+without the redistributable.
 
 Usage examples (run from the repository root; the platform is detected from the
 host, so each command works on the platform it names):

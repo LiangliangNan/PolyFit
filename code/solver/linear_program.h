@@ -16,8 +16,6 @@
 #ifndef POLYFIT_LINEAR_PROGRAM_H
 #define POLYFIT_LINEAR_PROGRAM_H
 
-#include <solver/solver_common.h>
-
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -31,7 +29,7 @@ class LinearProgram;
  *      constraints.
  * @details An element belongs to one program only. It has a name and an index in that program.
  */
-class SOLVER_API ProgramElement
+class ProgramElement
 {
 public:
 	/**
@@ -70,7 +68,7 @@ private:
 /**
  * @brief The lower and upper bound of a variable, an expression or a constraint.
  */
-class SOLVER_API Bound
+class Bound
 {
 public:
 	/** @brief The kind of bound: one value, or two values. */
@@ -137,7 +135,7 @@ private:
 /**
  * @brief A variable of a program: a value, a type and a bound.
  */
-class SOLVER_API Variable : public Bound, public ProgramElement
+class Variable : public Bound, public ProgramElement
 {
 public:
 	/** @brief The type of a variable. */
@@ -179,7 +177,7 @@ private:
 /**
  * @brief A linear expression: a sum of a coefficient times a variable.
  */
-class SOLVER_API LinearExpression : public ProgramElement
+class LinearExpression : public ProgramElement
 {
 public:
 	/**
@@ -220,7 +218,7 @@ private:
 /**
  * @brief A linear constraint: a linear expression with a bound.
  */
-class SOLVER_API LinearConstraint : public LinearExpression, public Bound
+class LinearConstraint : public LinearExpression, public Bound
 {
 public:
 	/**
@@ -237,7 +235,7 @@ public:
 /**
  * @brief The objective function of a program: a linear expression and its sense.
  */
-class SOLVER_API LinearObjective : public LinearExpression
+class LinearObjective : public LinearExpression
 {
 public:
 	/** @brief The sense of the objective. */
@@ -268,7 +266,7 @@ private:
  *      deleted by the program. A solver copies the program and returns the values of the
  *      variables.
  */
-class SOLVER_API LinearProgram
+class LinearProgram
 {
 public:
 	/** @brief Creates an empty program, without objective. */

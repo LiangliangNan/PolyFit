@@ -3,7 +3,6 @@ project(${PROJECT_NAME})
 
 
 set(solver_HEADERS
-        solver_common.h
         linear_program.h
         linear_program_solver.h
         )
@@ -20,7 +19,7 @@ set(solver_SOURCES
         )
 
 
-add_library(${PROJECT_NAME} SHARED ${solver_SOURCES} ${solver_HEADERS})
+add_library(${PROJECT_NAME} STATIC ${solver_SOURCES} ${solver_HEADERS})
 set_target_properties(${PROJECT_NAME} PROPERTIES
         FOLDER "PolyFit")
 
@@ -30,8 +29,6 @@ target_include_directories(${PROJECT_NAME} PRIVATE
         ${POLYFIT_3RD_PARTY_DIR}/scip
         ${POLYFIT_3RD_PARTY_DIR}/scip/scip
         )
-
-target_compile_definitions(${PROJECT_NAME} PRIVATE SOLVER_EXPORTS)
 
 
 if (MSVC)
@@ -62,18 +59,3 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 #        3rd_glpk
         ${CMAKE_DL_LIBS}
         )
-
-# RPATH settings for macOS and Linux
-if (APPLE)
-    # For macOS, @loader_path ensures the library looks for dependencies relative to the location of the module.
-    set_target_properties(${PROJECT_NAME} PROPERTIES
-            BUILD_RPATH "@loader_path"
-            INSTALL_RPATH "@loader_path"
-            )
-elseif (UNIX)
-    # For Linux, $ORIGIN ensures the library looks for dependencies relative to the location of the module.
-    set_target_properties(${PROJECT_NAME} PROPERTIES
-            BUILD_RPATH "$ORIGIN"
-            INSTALL_RPATH "$ORIGIN"
-            )
-endif ()

@@ -16,7 +16,6 @@
 #ifndef POLYFIT_LINEAR_PROGRAM_SOLVER_H
 #define POLYFIT_LINEAR_PROGRAM_SOLVER_H
 
-#include <solver/solver_common.h>
 #include <solver/linear_program.h>
 
 #include <vector>
@@ -27,7 +26,7 @@
  * @details The class copies the program into the solver, runs the solver and takes the solution
  *      back. The values of the result are also stored in the variables of the program.
  */
-class SOLVER_API LinearProgramSolver
+class LinearProgramSolver
 {
 public:
 	/** @brief The solvers that the class can use. */
@@ -113,8 +112,6 @@ private:
 //	bool _solve_LPSOLVE(const LinearProgram* program);
 
 private:
-	// The values are behind a pointer, so that this exported class has no standard container
-	// member. MSVC then does not warn about the DLL interface of the class (C4251).
 	std::vector<double>*	result_;
 	double				objective_value_;
 };
