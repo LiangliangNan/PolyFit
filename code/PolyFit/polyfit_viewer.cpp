@@ -68,6 +68,7 @@ PolyFitViewer* PolyFitViewer::progress_viewer_ = nullptr;
 
 PolyFitViewer::PolyFitViewer(const std::string& log_file)
     : PolyFitLog(log_file)
+    , Viewer("PolyFit")
     , hypothesis_mesh_(nullptr)
     , optimized_mesh_(nullptr)
     , hypothesis_(nullptr)
