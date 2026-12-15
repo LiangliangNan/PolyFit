@@ -41,19 +41,48 @@ Without it the bundle runs on Apple Silicon only.
 
 The script reads the libraries with `otool -L`, copies the ones that are not part of
 macOS into `Contents/Frameworks`, sets the `@rpath` names and the
-`@executable_path/../Frameworks` search path, and signs the result ad hoc. With
-`--dmg` it also makes the disk image.
+`@executable_path/../Frameworks` search path, and signs the app bundle and the copied
+libraries. With `--dmg` it also makes the disk image.
 
 Check the bundle:
 
 ```bash
 otool -L dist/PolyFit-macos.app/Contents/MacOS/PolyFit
+codesign --verify --deep --strict --verbose=2 dist/PolyFit-macos.app
 open dist/PolyFit-macos.app
 ```
 
-The ad hoc signature is not a Developer ID. macOS asks the user to confirm the first
-start of an app that came from the internet. To give PolyFit to many users, sign it
-with a Developer ID and notarize the image.
+By default the signature is ad hoc. A downloaded app with an ad hoc signature can
+start after the user chooses **Open** from the context menu, but macOS warns that the
+developer is not identified.
+
+A downloaded disk image needs a Developer ID signature and notarization. Without
+them, macOS 26 rejects the disk image as damaged. After saving notary credentials
+with `xcrun notarytool store-credentials` (for example under the profile name
+`polyfit-notary`), make a signed and notarized disk image:
+
+```bash
+python3 code/PolyFit/deploy/package_polyfit.py \
+    --build-dir build --output dist/PolyFit-macos \
+    --sign-identity "Developer ID Application: Name (TEAMID)" \
+    --dmg --notarize-profile polyfit-notary
+```
+
+`--notarize-keychain` names the keychain file when the profile is not in the login
+keychain. The script signs the disk image, submits it with `notarytool --wait`, and
+staples the ticket.
+
+The CI runs the same command when these repository secrets are set:
+
+- `MACOS_CERTIFICATE`: base64 of the Developer ID Application `.p12` file.
+- `MACOS_CERTIFICATE_PASSWORD`: password of that `.p12` file.
+- `MACOS_KEYCHAIN_PASSWORD`: password for the temporary CI keychain (optional).
+- `MACOS_NOTARY_KEY`: base64 of the App Store Connect API `.p8` key.
+- `MACOS_NOTARY_KEY_ID`: id of that API key.
+- `MACOS_NOTARY_ISSUER_ID`: issuer id of the API key (set it for a team key).
+
+Without these secrets, CI uploads a zip of the ad-hoc signed app instead of a disk
+image. The user unzips it and opens the app from the context menu.
 
 ### Linux
 
@@ -96,6 +125,9 @@ Windows 10 or newer is needed, because the Universal CRT is part of the system.
 | `--output` | The output folder. On macOS it gets the suffix `.app` when it has none. Required. |
 | `--config` | The configuration folder of a Visual Studio build. Default: `Release`. |
 | `--dmg` | Also make a disk image. macOS only. |
+| `--sign-identity` | macOS: code signing identity. Default: ad hoc (`-`). |
+| `--notarize-profile` | macOS: `notarytool` keychain profile for the disk image. |
+| `--notarize-keychain` | macOS: keychain file that holds the notary profile. |
 
 
 ## 2. The Python module

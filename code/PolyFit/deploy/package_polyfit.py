@@ -12,8 +12,8 @@ Layouts:
 
   macOS (.app bundle, plus a .dmg when --dmg is given):
     <output>.app/Contents/
-      Info.plist, Resources/PolyFit.icns, MacOS/PolyFit, MacOS/resources/
-      Frameworks/          (dependencies of the executable)
+      Info.plist, Resources/PolyFit.icns, Resources/shaders/, Resources/icons/
+      MacOS/PolyFit, Frameworks/          (dependencies of the executable)
 
 PolyFit links all its libraries statically. Gurobi, when the build found it, stays a
 dynamic library. On Linux and macOS the script follows otool/ldd from the executable
@@ -21,11 +21,20 @@ and copies the libraries that are not part of the system. On Windows it copies t
 DLLs of the build and the Visual C++ runtime, so the package starts on a machine
 without the redistributable.
 
+On macOS the app bundle is signed ad hoc by default. With --sign-identity and
+--notarize-profile the bundle is signed with a Developer ID and the disk image is
+notarized, which macOS needs for a downloaded disk image to open.
+
 Usage examples (run from the repository root; the platform is detected from the
 host, so each command works on the platform it names):
 
   # macOS: PolyFit.app plus a drag-to-install .dmg
   python3 code/PolyFit/deploy/package_polyfit.py --build-dir build --output dist/PolyFit-macos --dmg
+
+  # macOS: Developer ID signed and notarized .dmg
+  python3 code/PolyFit/deploy/package_polyfit.py --build-dir build --output dist/PolyFit-macos \
+      --sign-identity "Developer ID Application: Name (TEAMID)" --dmg \
+      --notarize-profile polyfit-notary
 
   # Linux: portable directory with lib/ and resources/
   python3 code/PolyFit/deploy/package_polyfit.py --build-dir build --output dist/PolyFit-linux
@@ -121,8 +130,54 @@ def linux_bundle(exe: Path, lib_dir: Path, search_dirs: list[Path]) -> None:
     report(bundled, "the rest are system libraries")
 
 
-def macos_bundle(exe: Path, lib_dir: Path, search_dirs: list[Path]) -> None:
-    """Copy the dylibs that *exe* loads and that are not part of macOS."""
+def sign_binary(path: Path, identity: str, *, runtime: bool = False) -> None:
+    """Sign one Mach-O file or an app bundle in place.
+
+    The identity '-' makes an ad-hoc signature. A real identity gets a secure timestamp,
+    and an app bundle also gets the hardened runtime that notarization requires.
+    """
+    cmd = ["codesign", "--force", "--sign", identity]
+    if identity != "-":
+        cmd.append("--timestamp")
+        if runtime:
+            cmd.append("--options")
+            cmd.append("runtime")
+    cmd.append(str(path))
+    res = run(cmd, check=False)
+    if res.returncode != 0:
+        raise SystemExit(f"failed to sign {path}: {res.stderr.strip()}")
+
+
+def sign_app(app: Path, identity: str) -> None:
+    """Sign the completed app bundle in place and check its seal."""
+    sign_binary(app, identity, runtime=True)
+    res = run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)], check=False)
+    if res.returncode != 0:
+        raise SystemExit(f"signature check of {app.name} failed: {res.stderr.strip() or res.stdout.strip()}")
+
+
+def notarize_dmg(dmg_path: Path, profile: str, keychain: str | None) -> None:
+    """Submit the disk image to Apple and staple the notarization ticket to it."""
+    cmd = ["xcrun", "notarytool", "submit", str(dmg_path),
+           "--keychain-profile", profile, "--wait"]
+    if keychain:
+        cmd.extend(["--keychain", keychain])
+    res = run(cmd, check=False)
+    if res.stdout:
+        print(res.stdout, end="" if res.stdout.endswith("\n") else "\n")
+    if res.stderr:
+        print(res.stderr, file=sys.stderr, end="" if res.stderr.endswith("\n") else "\n")
+    if res.returncode != 0:
+        raise SystemExit(f"notarization failed for {dmg_path}: {res.stderr.strip()}")
+    for command in (["xcrun", "stapler", "staple", str(dmg_path)],
+                    ["xcrun", "stapler", "validate", str(dmg_path)]):
+        res = run(command, check=False)
+        if res.returncode != 0:
+            raise SystemExit(f"{command[1]} failed for {dmg_path}: {res.stderr.strip() or res.stdout.strip()}")
+
+
+def macos_bundle(exe: Path, lib_dir: Path, search_dirs: list[Path], sign_identity: str) -> None:
+    """Copy and sign the dylibs that *exe* loads and that are not part of macOS."""
     def install_name_tool(*args: str) -> None:
         res = run(["install_name_tool", *args], check=False)
         if res.returncode != 0:
@@ -137,24 +192,6 @@ def macos_bundle(exe: Path, lib_dir: Path, search_dirs: list[Path]) -> None:
                 if entry.startswith("path "):
                     result.add(entry[len("path "):].split(" (offset")[0].strip())
         return result
-
-    def codesign(path: Path) -> None:
-        """Ad-hoc sign one Mach-O file.
-
-        codesign treats the executable of an .app bundle as the bundle itself, so signing
-        it in place seals the bundle around its files. Signing an identical copy outside
-        the bundle signs the same bytes without sealing anything.
-        """
-        with tempfile.TemporaryDirectory(prefix="polyfit-codesign-") as tmp:
-            target = path
-            if path == exe:
-                target = Path(tmp) / path.name
-                shutil.copy2(path, target)
-            res = run(["codesign", "--force", "--sign", "-", str(target)], check=False)
-            if res.returncode != 0:
-                raise SystemExit(f"failed to ad-hoc sign {path.name}: {res.stderr.strip()}")
-            if target != path:
-                shutil.copy2(target, path)
 
     bundled: dict[str, Path] = {}
     queue: list[Path] = [exe]
@@ -189,8 +226,7 @@ def macos_bundle(exe: Path, lib_dir: Path, search_dirs: list[Path]) -> None:
         if rpath not in rpaths(target):
             install_name_tool("-add_rpath", rpath, str(target))
     for lib in bundled.values():
-        codesign(lib)
-    codesign(exe)
+        sign_binary(lib, sign_identity, runtime=True)
 
     report(bundled, "the rest are system frameworks")
 
@@ -233,7 +269,9 @@ def windows_bundle(build_bin: Path, output_dir: Path) -> None:
     print(f"Bundled {len(names)} DLLs ({human_size(total)}), including the C runtime from {crt}.")
 
 
-def create_dmg(app: Path, dmg_path: Path) -> None:
+def create_dmg(app: Path, dmg_path: Path, sign_identity: str = "-",
+               notarize_profile: str | None = None,
+               notarize_keychain: str | None = None) -> None:
     """Create a compressed .dmg holding *app* and a link to /Applications."""
     with tempfile.TemporaryDirectory(prefix="polyfit-dmg-") as tmp:
         staging = Path(tmp)
@@ -246,6 +284,14 @@ def create_dmg(app: Path, dmg_path: Path) -> None:
     if res.returncode != 0:
         raise SystemExit(f"failed to create DMG {dmg_path}: {res.stderr.strip()}")
     print(f"Created DMG: {dmg_path} ({human_size(dmg_path.stat().st_size)})")
+    if sign_identity != "-":
+        sign_binary(dmg_path, sign_identity)
+        res = run(["codesign", "--verify", "--verbose=2", str(dmg_path)], check=False)
+        if res.returncode != 0:
+            raise SystemExit(f"signature check of {dmg_path.name} failed: {res.stderr.strip() or res.stdout.strip()}")
+    if notarize_profile:
+        notarize_dmg(dmg_path, notarize_profile, notarize_keychain)
+        print(f"Notarized DMG: {dmg_path}")
 
 
 def find_executable(build_dir: Path, config: str) -> tuple[Path, list[Path]]:
@@ -285,9 +331,31 @@ def stage(args: argparse.Namespace) -> Path:
         # The app writes a log next to itself; a release must not carry the build log.
         for log in output.rglob("*.log"):
             log.unlink()
-        macos_bundle(exe_dst, lib_dir, lib_dirs)
+        # Older builds copied the resources into Contents/MacOS, where codesign treats
+        # them as nested code. Move them beside the icon in Contents/Resources.
+        legacy_resources = exe_dst.parent / "resources"
+        if legacy_resources.is_dir():
+            macos_resources = output / "Contents" / "Resources"
+            for item in legacy_resources.iterdir():
+                destination = macos_resources / item.name
+                if destination.exists():
+                    if destination.is_dir():
+                        shutil.rmtree(destination)
+                    else:
+                        destination.unlink()
+                shutil.move(str(item), str(destination))
+            legacy_resources.rmdir()
+        if args.notarize_profile and args.sign_identity == "-":
+            raise SystemExit("--notarize-profile needs a real --sign-identity (not ad hoc)")
+        macos_bundle(exe_dst, lib_dir, lib_dirs, args.sign_identity)
+        sign_app(output, args.sign_identity)
         if args.dmg:
-            create_dmg(output, output.with_suffix(".dmg"))
+            if args.sign_identity == "-":
+                print("warning: an ad-hoc signed DMG is rejected by Gatekeeper when it is "
+                      "downloaded on macOS 26. Use a Developer ID identity and notarization.",
+                      file=sys.stderr)
+            create_dmg(output, output.with_suffix(".dmg"), args.sign_identity,
+                       args.notarize_profile, args.notarize_keychain)
     else:
         exe_dst = output / exe_src.name
         copy_file(exe_src, exe_dst)
@@ -321,6 +389,15 @@ def main() -> None:
                         help="Build configuration of a Visual Studio build (default: Release).")
     parser.add_argument("--dmg", action="store_true",
                         help="macOS: also create a .dmg that installs by dragging.")
+    parser.add_argument("--sign-identity",
+                        default=os.environ.get("MACOS_SIGN_IDENTITY", "-"),
+                        help="macOS: code signing identity (default: ad hoc, '-')")
+    parser.add_argument("--notarize-profile",
+                        default=os.environ.get("MACOS_NOTARY_PROFILE"),
+                        help="macOS: notarytool keychain profile for notarization")
+    parser.add_argument("--notarize-keychain",
+                        default=os.environ.get("MACOS_NOTARY_KEYCHAIN"),
+                        help="macOS: keychain file that holds the notary profile")
     stage(parser.parse_args())
 
 
