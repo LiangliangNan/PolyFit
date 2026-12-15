@@ -102,14 +102,7 @@ add_library(3rd_easy3d STATIC
         ${EASY3D_ALGO_SOURCES}
         )
 
-# Hide the symbols of this static library: it is linked into several shared libraries and
-# executables (libmethod, PyPolyFit, test, PolyFit, ...). On ELF systems, global symbols of
-# the copies would otherwise be interposed, so that a static object (e.g., the maps of
-# OpenglInfo) would be created in one module and destroyed in every module that linked a copy.
-set_target_properties(3rd_easy3d PROPERTIES
-        FOLDER "3rd_party"
-        CXX_VISIBILITY_PRESET hidden
-        )
+set_target_properties(3rd_easy3d PROPERTIES FOLDER "3rd_party")
 
 target_include_directories(3rd_easy3d PUBLIC ${POLYFIT_CODE_DIR} ${POLYFIT_3RD_PARTY_DIR})
 
