@@ -32,7 +32,7 @@ Result:
 
 ```
 dist/PolyFit-macos.app     the bundle (runs from any folder)
-dist/PolyFit-macos.dmg     the disk image, with a link to /Applications
+dist/PolyFit-macos.dmg     the disk image, with the app and a link to /Applications
 ```
 
 The CI builds one bundle for Apple Silicon and Intel Macs. To make such a bundle on an
@@ -72,7 +72,8 @@ python3 code/PolyFit/deploy/package_polyfit.py \
 keychain. The script signs the disk image, submits it with `notarytool --wait`, and
 staples the ticket.
 
-The CI runs the same command when these repository secrets are set:
+The CI always makes a disk image. With these repository secrets, it signs the app
+with the Developer ID and notarizes the disk image:
 
 - `MACOS_CERTIFICATE`: base64 of the Developer ID Application `.p12` file.
 - `MACOS_CERTIFICATE_PASSWORD`: password of that `.p12` file.
@@ -81,8 +82,9 @@ The CI runs the same command when these repository secrets are set:
 - `MACOS_NOTARY_KEY_ID`: id of that API key.
 - `MACOS_NOTARY_ISSUER_ID`: issuer id of the API key (set it for a team key).
 
-Without these secrets, CI uploads a zip of the ad-hoc signed app instead of a disk
-image. The user unzips it and opens the app from the context menu.
+Without these secrets, CI uploads a disk image with the ad-hoc signed app. macOS 26
+may reject that downloaded disk image as damaged. Add the secrets to publish an image
+that opens without this warning.
 
 ### Linux
 

@@ -149,11 +149,10 @@ jobs:
 
       # Package only the Release build. Each step sets PACKAGE_PATH for the upload.
       #
-      # A downloaded disk image must be signed with a Developer ID and notarized to open
-      # on macOS 26; Gatekeeper rejects an unsigned image as damaged. When the four
-      # signing secrets are present, the workflow makes that disk image. Without them,
-      # it uploads a zip of the ad-hoc signed app instead, which can be opened from the
-      # context menu after macOS warns about the unidentified developer.
+      # Each macOS package is a compressed disk image with the app and a link to
+      # /Applications. When the signing secrets are present, the app is signed with a
+      # Developer ID and the image is notarized. Without them, the image holds the
+      # ad-hoc signed app.
       - name: Package PolyFit (macOS)
         if: runner.os == 'macOS' && matrix.build_type == 'Release'
         env:
@@ -199,12 +198,13 @@ jobs:
               --sign-identity "$IDENTITY" --dmg \
               --notarize-profile polyfit-notary --notarize-keychain "$KEYCHAIN_PATH"
             echo "PACKAGE_PATH=dist/PolyFit-macos.dmg" >> "$GITHUB_ENV"
+            echo "PACKAGE_SIGNED=1" >> "$GITHUB_ENV"
           else
-            echo "::warning title=macOS artifact is not notarized::Add the macOS signing secrets to publish a notarized DMG. Uploading a zip of the ad-hoc signed app instead."
+            echo "::warning title=macOS disk image is not notarized::Add the macOS signing secrets to publish a notarized DMG."
             python3 code/PolyFit/deploy/package_polyfit.py \
-              --build-dir build --output dist/PolyFit-macos
-            ditto -c -k --keepParent dist/PolyFit-macos.app dist/PolyFit-macos.zip
-            echo "PACKAGE_PATH=dist/PolyFit-macos.zip" >> "$GITHUB_ENV"
+              --build-dir build --output dist/PolyFit-macos --dmg
+            echo "PACKAGE_PATH=dist/PolyFit-macos.dmg" >> "$GITHUB_ENV"
+            echo "PACKAGE_SIGNED=0" >> "$GITHUB_ENV"
           fi
 
       - name: Verify macOS package
@@ -214,8 +214,10 @@ jobs:
           codesign --verify --deep --strict --verbose=2 dist/PolyFit-macos.app
           if [ "${PACKAGE_PATH:-}" = "dist/PolyFit-macos.dmg" ]; then
             hdiutil verify dist/PolyFit-macos.dmg
-            xcrun stapler validate dist/PolyFit-macos.dmg
-            spctl -a -t open --context context:primary-signature -vv dist/PolyFit-macos.dmg
+            if [ "${PACKAGE_SIGNED:-0}" = "1" ]; then
+              xcrun stapler validate dist/PolyFit-macos.dmg
+              spctl -a -t open --context context:primary-signature -vv dist/PolyFit-macos.dmg
+            fi
           fi
 
       - name: Clean up macOS signing keychain

@@ -47,9 +47,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
-import plistlib
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -271,106 +269,14 @@ def windows_bundle(build_bin: Path, output_dir: Path) -> None:
     print(f"Bundled {len(names)} DLLs ({human_size(total)}), including the C runtime from {crt}.")
 
 
-def _finder_store(records: list[tuple[str, bytes, str, bytes]]) -> bytes:
-    """Encode Finder properties as a .DS_Store file.
-
-    The file is a buddy-allocated B-tree (Bud1). One leaf page holds the few
-    records of the disk image window. Finder reads it when the image opens,
-    so the layout needs no AppleScript and no Finder in a headless CI runner.
-    """
-    encoded = []
-    for name, code, kind, value in sorted(records, key=lambda r: (r[0].lower(), r[1])):
-        name_utf16 = name.encode("utf-16-be")
-        item = (struct.pack(">I", len(name_utf16) // 2) + name_utf16
-                + code + kind.encode("ascii"))
-        if kind == "blob":
-            item += struct.pack(">I", len(value))
-        encoded.append(item + value)
-    node = struct.pack(">II", 0, len(encoded)) + b"".join(encoded)
-    if len(node) > 0x1000:
-        raise SystemExit("the Finder layout needs more than one .DS_Store page")
-
-    mem = bytearray(0x4000)
-    mem[0:4] = b"Bud1"
-    struct.pack_into(">III", mem, 4, 0x800, 0x800, 0x800)
-    mem[16:32] = bytes([0, 0, 0x10, 0x0C, 0, 0, 0, 0x87,
-                        0, 0, 0x20, 0x0B, 0, 0, 0, 0])
-    # B-tree header at 0x20: root node, levels, records, nodes, page size.
-    struct.pack_into(">IIIII", mem, 0x20, 2, 0, len(encoded), 1, 0x1000)
-    # Allocator root block at 0x800: blocks and free lists by size.
-    struct.pack_into(">I", mem, 0x800, 3)
-    for index, address in enumerate((0x800 | 11, 0x20 | 5, 0x2000 | 13)):
-        struct.pack_into(">I", mem, 0x808 + 4 * index, address)
-    position = 0x808 + 256 * 4
-    struct.pack_into(">I", mem, position, 1)
-    mem[position + 4] = 4
-    mem[position + 5:position + 9] = b"DSDB"
-    struct.pack_into(">I", mem, position + 9, 1)
-    position += 13
-    for width in range(32):
-        if width < 6 or width in (11, 13, 31):
-            position += 4
-            continue
-        struct.pack_into(">II", mem, position, 1, 1 << width)
-        position += 8
-    mem[0x2000:0x2000 + len(node)] = node
-    return b"\x00\x00\x00\x01" + bytes(mem)
-
-
-def write_finder_layout(staging: Path, app_name: str) -> None:
-    """Place *app_name* on the left and Applications on the right of the window."""
-    def icon_location(x: int, y: int) -> bytes:
-        return struct.pack(">IIII", x, y, 0xFFFFFFFF, 0xFFFF0000)
-
-    window = {
-        "ContainerShowSidebar": False,
-        "PreviewPaneVisibility": False,
-        "ShowPathbar": False,
-        "ShowSidebar": False,
-        "ShowStatusBar": False,
-        "ShowTabView": False,
-        "ShowToolbar": False,
-        "SidebarWidth": 0,
-        "WindowBounds": "{{200, 380}, {660, 400}}",
-    }
-    view = {
-        "viewOptionsVersion": 1,
-        "backgroundType": 0,
-        "backgroundColorRed": 1.0,
-        "backgroundColorGreen": 1.0,
-        "backgroundColorBlue": 1.0,
-        "gridOffsetX": 0.0,
-        "gridOffsetY": 0.0,
-        "gridSpacing": 100.0,
-        "arrangeBy": "none",
-        "showIconPreview": True,
-        "showItemInfo": False,
-        "labelOnBottom": True,
-        "textSize": 16.0,
-        "iconSize": 128.0,
-        "scrollPositionX": 0.0,
-        "scrollPositionY": 0.0,
-    }
-    records = [
-        (".", b"vSrn", "long", struct.pack(">I", 1)),
-        (".", b"icvl", "type", b"icnv"),
-        (".", b"bwsp", "blob", plistlib.dumps(window, fmt=plistlib.FMT_BINARY)),
-        (".", b"icvp", "blob", plistlib.dumps(view, fmt=plistlib.FMT_BINARY)),
-        (app_name, b"Iloc", "blob", icon_location(180, 190)),
-        ("Applications", b"Iloc", "blob", icon_location(480, 185)),
-    ]
-    (staging / ".DS_Store").write_bytes(_finder_store(records))
-
-
 def create_dmg(app: Path, dmg_path: Path, sign_identity: str = "-",
                notarize_profile: str | None = None,
                notarize_keychain: str | None = None) -> None:
-    """Create a compressed .dmg with the app and a drag-to-Applications window."""
+    """Create a compressed .dmg holding *app* and a link to /Applications."""
     with tempfile.TemporaryDirectory(prefix="polyfit-dmg-") as tmp:
         staging = Path(tmp)
         shutil.copytree(app, staging / app.name, symlinks=True)
         (staging / "Applications").symlink_to("/Applications")
-        write_finder_layout(staging, app.name)
         if dmg_path.exists():
             dmg_path.unlink()
         res = run(["hdiutil", "create", "-volname", app.stem, "-srcfolder", str(staging),
