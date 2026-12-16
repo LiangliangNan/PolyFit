@@ -30,11 +30,11 @@ namespace render_utils {
 
     namespace {
 
-        double cross2(const easy3d::vec2& a, const easy3d::vec2& b) {
+        double cross2(const easy3d::dvec2& a, const easy3d::dvec2& b) {
             return a.x * b.y - a.y * b.x;
         }
 
-        bool point_in_triangle(const easy3d::vec2& p, const easy3d::vec2& a, const easy3d::vec2& b, const easy3d::vec2& c) {
+        bool point_in_triangle(const easy3d::dvec2& p, const easy3d::dvec2& a, const easy3d::dvec2& b, const easy3d::dvec2& c) {
             const double d1 = cross2(b - a, p - a);
             const double d2 = cross2(c - b, p - b);
             const double d3 = cross2(a - c, p - c);
@@ -48,17 +48,28 @@ namespace render_utils {
             if (num < 3)
                 return;
 
-            // a 2D coordinate system on the plane of the polygon
-            easy3d::vec3 axis(0.0, 0.0, 1.0);
-            if (std::abs(normal.z) > 0.9)
-                axis = easy3d::vec3(1.0, 0.0, 0.0);
-            const easy3d::vec3 u = normalize(cross(axis, normal));
-            const easy3d::vec3 w = cross(normal, u);
+            // Use double precision. A facet can have corners that are almost on a line,
+            // and float rounding can make a convex corner look reflex after many clips.
+            // That stops the ear clipping too early.
+            easy3d::dvec3 n(normal.x, normal.y, normal.z);
+            const double n_len = length(n);
+            if (n_len == 0.0)
+                return;
+            n /= n_len;
 
-            std::vector<easy3d::vec2> p(num);
+            // a 2D coordinate system on the plane of the polygon
+            easy3d::dvec3 axis(0.0, 0.0, 1.0);
+            if (std::abs(n.z) > 0.9)
+                axis = easy3d::dvec3(1.0, 0.0, 0.0);
+            const easy3d::dvec3 u = normalize(cross(axis, n));
+            const easy3d::dvec3 w = cross(n, u);
+
+            const easy3d::dvec3 origin(points[0].x, points[0].y, points[0].z);
+            std::vector<easy3d::dvec2> p(num);
             for (int i = 0; i < num; ++i) {
-                const easy3d::vec3 d = points[i] - points[0];
-                p[i] = easy3d::vec2(dot(d, u), dot(d, w));
+                const easy3d::dvec3 point(points[i].x, points[i].y, points[i].z);
+                const easy3d::dvec3 d = point - origin;
+                p[i] = easy3d::dvec2(dot(d, u), dot(d, w));
             }
 
             double area = 0.0;
@@ -71,8 +82,7 @@ namespace render_utils {
                 order[i] = (area >= 0.0) ? i : (num - 1 - i);
 
             int count = num;
-            int guard = 0;
-            while (count > 3 && guard++ < 2 * num) {
+            while (count > 3) {
                 bool ear = false;
                 for (int i = 0; i < count; ++i) {
                     const int i0 = order[(i + count - 1) % count];
@@ -100,7 +110,24 @@ namespace render_utils {
                     ear = true;
                     break;
                 }
-                if (!ear)
+                if (ear)
+                    continue;
+
+                // A collinear corner has no triangle. Drop it, so a polygon with such
+                // corners does not stop the clipping.
+                bool removed = false;
+                for (int i = 0; i < count; ++i) {
+                    const int i0 = order[(i + count - 1) % count];
+                    const int i1 = order[i];
+                    const int i2 = order[(i + 1) % count];
+                    if (cross2(p[i1] - p[i0], p[i2] - p[i1]) == 0.0) {
+                        order.erase(order.begin() + i);
+                        --count;
+                        removed = true;
+                        break;
+                    }
+                }
+                if (!removed)
                     break;
             }
 
