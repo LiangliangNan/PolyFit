@@ -1,5 +1,5 @@
 /** \cond LICENSE
- * Copyright (C) 2015 Liangliang Nan <liangliang.nan@gmail.com>
+ * Copyright (C) 2015-present Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of Easy3D. If it is useful in your research/work,
@@ -36,7 +36,16 @@
 
 #include <gtk/gtk.h>
 #include <gio/gio.h>
+#if defined(GDK_WINDOWING_X11)
+#include <gdk/gdkx.h>
+#endif
+#if defined(EASY3D_WITH_WAYLAND) && defined(GDK_WINDOWING_WAYLAND)
+#include <gdk/gdkwayland.h>
+#include <wayland-client.h>
+#endif
 
+#include <cstdint>
+#include <cstring>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -47,6 +56,230 @@ namespace easy3d {
     namespace dialog {
 
         namespace {
+
+#if defined(EASY3D_WITH_WAYLAND) && defined(GDK_WINDOWING_WAYLAND)
+            // The xdg-foreign protocol (unstable version 1, from xdg-foreign-unstable-v1.xml).
+            // Only the part that exports a parent surface is needed: GDK imports the exported
+            // handle itself in gdk_wayland_window_set_transient_for_exported().
+            const struct wl_interface *easy3d_xdg_exported_types[] = { nullptr };
+            const struct wl_message easy3d_zxdg_exported_requests[] = {
+                { "destroy", "", easy3d_xdg_exported_types },
+            };
+            const struct wl_message easy3d_zxdg_exported_events[] = {
+                { "handle", "s", easy3d_xdg_exported_types },
+            };
+            const struct wl_interface easy3d_zxdg_exported_interface = {
+                "zxdg_exported_v1", 1,
+                1, easy3d_zxdg_exported_requests,
+                1, easy3d_zxdg_exported_events,
+            };
+            const struct wl_interface *easy3d_xdg_exporter_types[] = {
+                nullptr,
+                &easy3d_zxdg_exported_interface,
+                &wl_surface_interface,
+            };
+            const struct wl_message easy3d_zxdg_exporter_requests[] = {
+                { "destroy", "", easy3d_xdg_exporter_types },
+                { "export", "no", easy3d_xdg_exporter_types + 1 },
+            };
+            const struct wl_interface easy3d_zxdg_exporter_interface = {
+                "zxdg_exporter_v1", 1,
+                2, easy3d_zxdg_exporter_requests,
+                0, nullptr,
+            };
+
+            struct exporter_binding {
+                struct wl_proxy *exporter;
+            };
+
+            void registry_global(void *data, struct wl_registry *registry, uint32_t name,
+                                 const char *interface, uint32_t) {
+                exporter_binding *binding = static_cast<exporter_binding *>(data);
+                if (binding->exporter || !interface ||
+                    std::strcmp(interface, "zxdg_exporter_v1") != 0)
+                    return;
+                binding->exporter = static_cast<struct wl_proxy *>(
+                        wl_registry_bind(registry, name, &easy3d_zxdg_exporter_interface, 1));
+            }
+
+            void registry_global_remove(void *, struct wl_registry *, uint32_t) {}
+
+            const struct wl_registry_listener registry_listener = {
+                registry_global, registry_global_remove
+            };
+
+            struct wl_proxy *bind_exporter(struct wl_display *display) {
+                if (!display)
+                    return nullptr;
+                struct wl_registry *registry = wl_display_get_registry(display);
+                if (!registry)
+                    return nullptr;
+                exporter_binding binding = { nullptr };
+                wl_registry_add_listener(registry, &registry_listener, &binding);
+                if (wl_display_roundtrip(display) < 0) {
+                    wl_registry_destroy(registry);
+                    if (binding.exporter)
+                        wl_proxy_destroy(binding.exporter);
+                    return nullptr;
+                }
+                wl_registry_destroy(registry);
+                return binding.exporter;
+            }
+
+            struct exported_listener {
+                void (*handle)(void *data, struct wl_proxy *exported, const char *handle);
+            };
+
+            void exported_handle(void *data, struct wl_proxy *, const char *handle) {
+                gdk_wayland_window_set_transient_for_exported(
+                        static_cast<GdkWindow *>(data), const_cast<char *>(handle));
+            }
+
+            exported_listener easy3d_exported_listener = { exported_handle };
+
+            struct wl_proxy *export_surface(struct wl_proxy *exporter, struct wl_surface *surface) {
+                return wl_proxy_marshal_flags(exporter, 1, &easy3d_zxdg_exported_interface,
+                        wl_proxy_get_version(exporter), 0, nullptr, surface);
+            }
+#endif
+
+            // The parent of a dialog: the handle is connected to the dialog when GTK realizes it
+            // (creates its window), because a transient relation needs the dialog window.
+            struct parent_context {
+                WindowHandle parent;
+                GdkWindow *foreign_parent = nullptr;
+#if defined(EASY3D_WITH_WAYLAND) && defined(GDK_WINDOWING_WAYLAND)
+                struct wl_proxy *exporter = nullptr;
+                struct wl_proxy *exported = nullptr;
+#endif
+            };
+
+            bool backend_available(WindowSystem system) {
+                (void)system;
+#if defined(GDK_WINDOWING_X11)
+                if (system == WindowSystem::x11)
+                    return true;
+#endif
+#if defined(EASY3D_WITH_WAYLAND) && defined(GDK_WINDOWING_WAYLAND)
+                if (system == WindowSystem::wayland)
+                    return true;
+#endif
+                return false;
+            }
+
+            bool is_backend(GdkDisplay *display, WindowSystem system) {
+                (void)display;
+                (void)system;
+#if defined(GDK_WINDOWING_X11)
+                if (system == WindowSystem::x11)
+                    return GDK_IS_X11_DISPLAY(display);
+#endif
+#if defined(EASY3D_WITH_WAYLAND) && defined(GDK_WINDOWING_WAYLAND)
+                if (system == WindowSystem::wayland)
+                    return GDK_IS_WAYLAND_DISPLAY(display);
+#endif
+                return false;
+            }
+
+            // A GDK screen that uses the parent's display server, opening a display for that
+            // backend if the program has no GDK display on it yet.
+            GdkScreen *screen_for(WindowSystem system) {
+                GdkDisplayManager *manager = gdk_display_manager_get();
+                if (!manager)
+                    return nullptr;
+                GdkDisplay *match = nullptr;
+                GSList *displays = gdk_display_manager_list_displays(manager);
+                for (GSList *item = displays; item && !match; item = item->next) {
+                    GdkDisplay *display = GDK_DISPLAY(item->data);
+                    if (is_backend(display, system))
+                        match = display;
+                }
+                g_slist_free(displays);
+                if (!match) {
+                    const char *backend = system == WindowSystem::x11 ? "x11" : "wayland";
+                    gdk_set_allowed_backends(backend);
+                    GdkDisplay *opened = gdk_display_manager_open_display(manager, nullptr);
+                    gdk_set_allowed_backends(nullptr);
+                    if (opened) {
+                        if (is_backend(opened, system))
+                            match = opened;
+                        else
+                            gdk_display_close(opened);
+                    }
+                }
+                return match ? gdk_display_get_default_screen(match) : nullptr;
+            }
+
+            void set_parent_on_realize(GtkWidget *dialog, gpointer data) {
+                parent_context *context = static_cast<parent_context *>(data);
+                GdkWindow *window = gtk_widget_get_window(dialog);
+                if (!window)
+                    return;
+                if (context->parent.system == WindowSystem::x11) {
+#if defined(GDK_WINDOWING_X11)
+                    GdkDisplay *display = gtk_widget_get_display(dialog);
+                    if (!display || !GDK_IS_X11_DISPLAY(display))
+                        return;
+                    const Window xid = static_cast<Window>(
+                            reinterpret_cast<uintptr_t>(context->parent.handle));
+                    GdkWindow *parent = gdk_x11_window_foreign_new_for_display(display, xid);
+                    if (parent) {
+                        gdk_window_set_transient_for(window, parent);
+                        context->foreign_parent = parent;
+                    }
+#endif
+                } else if (context->parent.system == WindowSystem::wayland) {
+#if defined(EASY3D_WITH_WAYLAND) && defined(GDK_WINDOWING_WAYLAND)
+                    GdkDisplay *gdk_display = gtk_widget_get_display(dialog);
+                    if (!gdk_display || !GDK_IS_WAYLAND_DISPLAY(gdk_display))
+                        return;
+                    struct wl_display *display = context->parent.display
+                            ? static_cast<struct wl_display *>(context->parent.display)
+                            : gdk_wayland_display_get_wl_display(gdk_display);
+                    struct wl_proxy *exporter = bind_exporter(display);
+                    if (!exporter)
+                        return;
+                    context->exporter = exporter;
+                    struct wl_proxy *exported = export_surface(
+                            exporter, static_cast<struct wl_surface *>(context->parent.handle));
+                    if (!exported)
+                        return;
+                    context->exported = exported;
+                    wl_proxy_add_listener(exported, (void (**)(void)) &easy3d_exported_listener,
+                                          window);
+                    wl_display_roundtrip(display);
+#endif
+                }
+            }
+
+            void free_parent_context(gpointer data, GClosure *) {
+                parent_context *context = static_cast<parent_context *>(data);
+                if (context->foreign_parent)
+                    g_object_unref(context->foreign_parent);
+#if defined(EASY3D_WITH_WAYLAND) && defined(GDK_WINDOWING_WAYLAND)
+                if (context->exported)
+                    wl_proxy_marshal_flags(context->exported, 0, nullptr,
+                            wl_proxy_get_version(context->exported), WL_MARSHAL_FLAG_DESTROY);
+                if (context->exporter)
+                    wl_proxy_marshal_flags(context->exporter, 0, nullptr,
+                            wl_proxy_get_version(context->exporter), WL_MARSHAL_FLAG_DESTROY);
+#endif
+                delete context;
+            }
+
+            // Gives the dialog its parent window when an explicit X11 or Wayland handle was given.
+            void set_parent(GtkWidget *dialog, const WindowHandle &parent) {
+                if (!parent.handle || !backend_available(parent.system))
+                    return;
+                GdkScreen *screen = screen_for(parent.system);
+                if (!screen)
+                    return;
+                gtk_window_set_screen(GTK_WINDOW(dialog), screen);
+                parent_context *context = new parent_context;
+                context->parent = parent;
+                g_signal_connect_data(G_OBJECT(dialog), "realize", G_CALLBACK(set_parent_on_realize),
+                                      context, free_parent_context, static_cast<GConnectFlags>(0));
+            }
 
             // GTK can be initialised by a program that does not use it as its own toolkit: the
             // dialogs then have their own connection to the display.
@@ -72,8 +305,44 @@ namespace easy3d {
                 return slash == std::string::npos ? path : path.substr(slash + 1);
             }
 
-            // The filters as GTK filters: a named filter accepting its globs.
+            // GTK matches filter patterns case-sensitively. Latin letters become character
+            // classes (a -> [Aa]), as nativefiledialog-extended does.
+            std::string case_insensitive_glob(const std::string &pattern) {
+                std::string result;
+                result.reserve(pattern.size() * 4);
+                for (char c : pattern) {
+                    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                        result += '[';
+                        result += c;
+                        result += char(c ^ 0x20);
+                        result += ']';
+                    } else {
+                        result += c;
+                    }
+                }
+                return result;
+            }
+
+            // The extension of the first real pattern in a filter, e.g. "obj" for
+            // "*.obj *.ply". Empty when the patterns name no extension.
+            std::string first_extension(const std::string &patterns_text) {
+                std::istringstream patterns(patterns_text);
+                std::string pattern;
+                while (patterns >> pattern) {
+                    if (pattern.compare(0, 2, "*.") != 0)
+                        continue;
+                    const std::string ext = pattern.substr(2);
+                    if (ext.empty() || ext.find_first_of("*?[]/\\,") != std::string::npos)
+                        continue;
+                    return ext;
+                }
+                return std::string();
+            }
+
+            // The filters as GTK filters: a named filter accepting its globs. GTK keeps no
+            // filter active (shown as "(None)") until one is selected, so select the first.
             void set_filters(GtkFileChooser *chooser, const std::vector<std::string> &filters) {
+                GtkFileFilter *first = nullptr;
                 for (const detail::filter_pair &pair : detail::filter_pairs(filters)) {
                     GtkFileFilter *filter = gtk_file_filter_new();
                     gtk_file_filter_set_name(filter, pair.label.c_str());
@@ -82,10 +351,56 @@ namespace easy3d {
                     while (patterns >> pattern) {
                         if (pattern == "*.*")
                             pattern = "*";
-                        gtk_file_filter_add_pattern(filter, pattern.c_str());
+                        gtk_file_filter_add_pattern(filter, case_insensitive_glob(pattern).c_str());
                     }
+                    const std::string ext = first_extension(pair.patterns);
+                    if (!ext.empty())
+                        g_object_set_data_full(G_OBJECT(filter), "easy3d-save-extension",
+                                               g_strdup(ext.c_str()), g_free);
                     gtk_file_chooser_add_filter(chooser, filter);
+                    if (!first)
+                        first = filter;
                 }
+                if (first)
+                    gtk_file_chooser_set_filter(chooser, first);
+            }
+
+            // Gives the dialog the keyboard focus before it runs, as nativefiledialog-extended
+            // does on X11 and Wayland.
+            gint run_dialog(GtkWidget *dialog) {
+                gtk_widget_show_all(dialog);
+#if defined(GDK_WINDOWING_X11)
+                GdkWindow *window = gtk_widget_get_window(dialog);
+                if (window && GDK_IS_X11_DISPLAY(gtk_widget_get_display(dialog))) {
+                    gdk_window_set_events(window, static_cast<GdkEventMask>(
+                            gdk_window_get_events(window) | GDK_PROPERTY_CHANGE_MASK));
+                    gtk_window_present_with_time(GTK_WINDOW(dialog), gdk_x11_get_server_time(window));
+                } else
+#endif
+                {
+                    gtk_window_present(GTK_WINDOW(dialog));
+                }
+                return gtk_dialog_run(GTK_DIALOG(dialog));
+            }
+
+            // Adds the extension of the selected filter when the typed save name has no dot.
+            void append_save_extension(GtkButton *, gpointer data) {
+                GtkFileChooser *chooser = GTK_FILE_CHOOSER(data);
+                gchar *current = gtk_file_chooser_get_current_name(chooser);
+                if (!current)
+                    return;
+                const std::string name(current);
+                g_free(current);
+                if (name.empty() || name.find('.') != std::string::npos)
+                    return;
+                GtkFileFilter *filter = gtk_file_chooser_get_filter(chooser);
+                if (!filter)
+                    return;
+                const char *ext = static_cast<const char *>(
+                        g_object_get_data(G_OBJECT(filter), "easy3d-save-extension"));
+                if (!ext || !*ext)
+                    return;
+                gtk_file_chooser_set_current_name(chooser, (name + "." + ext).c_str());
             }
 
             void set_folder(GtkFileChooser *chooser, const std::string &directory) {
@@ -137,7 +452,8 @@ namespace easy3d {
                     const std::string &title,
                     const std::string &message,
                     Type type,
-                    const std::vector<std::string> &buttons) {
+                    const std::vector<std::string> &buttons,
+                    const WindowHandle &parent) {
                 if (!ensure_gtk())
                     return -1;
 
@@ -145,12 +461,13 @@ namespace easy3d {
                         nullptr, GTK_DIALOG_MODAL, message_type(type), GTK_BUTTONS_NONE,
                         "%s", message.c_str());
                 gtk_window_set_title(GTK_WINDOW(dialog), title.c_str());
+                set_parent(dialog, parent);
 
                 for (std::size_t i = 0; i < buttons.size(); ++i)
                     gtk_dialog_add_button(GTK_DIALOG(dialog), buttons[i].c_str(), int(100 + i));
                 gtk_dialog_set_default_response(GTK_DIALOG(dialog), 100);
 
-                const gint pressed = gtk_dialog_run(GTK_DIALOG(dialog));
+                const gint pressed = run_dialog(dialog);
                 gtk_widget_destroy(dialog);
                 flush_events();
 
@@ -164,20 +481,22 @@ namespace easy3d {
 
         std::vector<std::string> open(
                 const std::string &title,
-                const std::string &default_directory,
+                const std::string &default_dir,
                 const std::vector<std::string> &filters,
                 bool multiple) {
             std::vector<std::string> files;
             if (!ensure_gtk())
                 return files;
+            const WindowHandle parent = active_window();
 
             GtkWidget *dialog = chooser_dialog(title, GTK_FILE_CHOOSER_ACTION_OPEN);
             GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
+            set_parent(dialog, parent);
             gtk_file_chooser_set_select_multiple(chooser, multiple ? TRUE : FALSE);
             set_filters(chooser, filters);
-            set_folder(chooser, default_directory);
+            set_folder(chooser, default_dir);
 
-            if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+            if (run_dialog(dialog) == GTK_RESPONSE_ACCEPT) {
                 GSList *names = gtk_file_chooser_get_filenames(chooser);
                 for (GSList *item = names; item; item = item->next) {
                     files.emplace_back(static_cast<const char *>(item->data));
@@ -198,9 +517,11 @@ namespace easy3d {
                 bool confirm_overwrite) {
             if (!ensure_gtk())
                 return std::string();
+            const WindowHandle parent = active_window();
 
             GtkWidget *dialog = chooser_dialog(title, GTK_FILE_CHOOSER_ACTION_SAVE);
             GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
+            set_parent(dialog, parent);
             gtk_file_chooser_set_do_overwrite_confirmation(chooser, confirm_overwrite ? TRUE : FALSE);
             set_filters(chooser, filters);
             set_folder(chooser, parent_of(default_file_name));
@@ -208,8 +529,12 @@ namespace easy3d {
             if (!name.empty())
                 gtk_file_chooser_set_current_name(chooser, name.c_str());
 
+            GtkWidget *accept = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+            if (accept)
+                g_signal_connect(G_OBJECT(accept), "pressed", G_CALLBACK(append_save_extension), chooser);
+
             std::string path;
-            if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT)
+            if (run_dialog(dialog) == GTK_RESPONSE_ACCEPT)
                 path = chosen_file(chooser);
             gtk_widget_destroy(dialog);
             flush_events();
@@ -217,16 +542,20 @@ namespace easy3d {
         }
 
 
-        std::string open_folder(const std::string &title, const std::string &default_directory) {
+        std::string open_folder(
+                const std::string &title,
+                const std::string &default_dir) {
             if (!ensure_gtk())
                 return std::string();
+            const WindowHandle parent = active_window();
 
             GtkWidget *dialog = chooser_dialog(title, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
             GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
-            set_folder(chooser, default_directory);
+            set_parent(dialog, parent);
+            set_folder(chooser, default_dir);
 
             std::string path;
-            if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT)
+            if (run_dialog(dialog) == GTK_RESPONSE_ACCEPT)
                 path = chosen_file(chooser);
             gtk_widget_destroy(dialog);
             flush_events();
@@ -282,25 +611,70 @@ namespace easy3d {
 
         std::string open(
                 const std::string &title,
-                const std::string &default_directory,
+                const std::string &default_dir,
                 const std::vector<std::string> &filters) {
-            const std::vector<std::string> files = open(title, default_directory, filters, false);
+            const std::vector<std::string> files = open(title, default_dir, filters, false);
             return files.empty() ? std::string() : files.front();
         }
 
 
-        Response message(const std::string &title, const std::string &message, Choice choice, Type type) {
+        Response message(
+                const std::string &title,
+                const std::string &message,
+                Choice choice,
+                Type type) {
+            const WindowHandle parent = active_window();
             const int count = detail::button_count(choice);
             std::vector<std::string> buttons;
             buttons.reserve(count);
             for (int i = 0; i < count; ++i)
                 buttons.push_back(detail::button_label(choice, i));
 
-            const int pressed = alert(title, message, type, buttons);
+            const int pressed = alert(title, message, type, buttons, parent);
             if (pressed >= 0 && pressed < count)
                 return detail::response_of(choice, pressed);
             return Response::cancel;
         }
+
+
+        WindowHandle active_window() {
+            if (!ensure_gtk())
+                return WindowHandle();
+            GdkDisplay *display = gdk_display_get_default();
+            if (!display)
+                return WindowHandle();
+#if defined(GDK_WINDOWING_X11)
+            if (GDK_IS_X11_DISPLAY(display)) {
+                GdkScreen *screen = gdk_display_get_default_screen(display);
+                GdkWindow *root = screen ? gdk_screen_get_root_window(screen) : nullptr;
+                if (root) {
+                    GdkAtom actual_type = 0;
+                    gint actual_format = 0;
+                    gint actual_length = 0;
+                    guchar *data = nullptr;
+                    if (gdk_property_get(root,
+                            gdk_atom_intern_static_string("_NET_ACTIVE_WINDOW"),
+                            gdk_atom_intern_static_string("WINDOW"),
+                            0, sizeof(unsigned long), FALSE,
+                            &actual_type, &actual_format, &actual_length, &data)) {
+                        unsigned long xid = 0;
+                        if (actual_format == 32 && actual_length > 0 && data) {
+                            const std::size_t size = static_cast<std::size_t>(actual_length)
+                                    < sizeof(xid) ? static_cast<std::size_t>(actual_length) : sizeof(xid);
+                            std::memcpy(&xid, data, size);
+                        }
+                        if (data)
+                            g_free(data);
+                        if (xid)
+                            return WindowHandle(WindowSystem::x11,
+                                    reinterpret_cast<void *>(static_cast<uintptr_t>(xid)));
+                    }
+                }
+            }
+#endif
+            return WindowHandle();
+        }
+
 
     } // namespace dialog
 
@@ -312,6 +686,7 @@ namespace easy3d {
 // portable-file-dialogs did it: zenity (or its forks matedialog and qarma) and kdialog.
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -470,19 +845,28 @@ namespace easy3d {
             // to it, as for a dialog that belongs to the application itself.
             class parent_hint {
             public:
-                parent_hint()
-                        : x11_(x11_api::instance()), display_(nullptr), root_(None), active_(None) {
-                    if (x11_.valid()) {
+                explicit parent_hint(const WindowHandle &parent)
+                        : x11_(x11_api::instance()), display_(nullptr), root_(None), active_(None),
+                          owns_display_(false) {
+                    if (!x11_.valid())
+                        return;
+                    const bool explicit_x11 = parent.system == WindowSystem::x11 && parent.handle;
+                    if (explicit_x11 && parent.display) {
+                        display_ = static_cast<Display *>(parent.display);
+                    } else {
                         display_ = x11_.open_display(nullptr);
-                        if (display_) {
-                            root_ = DefaultRootWindow(display_);
-                            active_ = active_window();
-                        }
+                        owns_display_ = display_ != nullptr;
+                    }
+                    if (display_) {
+                        root_ = DefaultRootWindow(display_);
+                        active_ = explicit_x11
+                                ? static_cast<Window>(reinterpret_cast<uintptr_t>(parent.handle))
+                                : active_window();
                     }
                 }
 
                 ~parent_hint() {
-                    if (display_)
+                    if (display_ && owns_display_)
                         x11_.close_display(display_);
                 }
 
@@ -518,6 +902,13 @@ namespace easy3d {
                         return false;
                     attach_window(window);
                     return true;
+                }
+
+                // Returns focus and stacking to the parent after the helper closes.
+                void restore_parent() const {
+                    if (!display_ || active_ == None)
+                        return;
+                    activate(active_);
                 }
 
             private:
@@ -626,10 +1017,7 @@ namespace easy3d {
                     return None;
                 }
 
-                void attach_window(Window window) {
-                    if (window == active_)
-                        return;
-                    x11_.set_transient_for_hint(display_, window, active_);
+                void activate(Window window) const {
                     x11_.raise_window(display_, window);
                     const Atom net_active = x11_.intern_atom(display_, "_NET_ACTIVE_WINDOW", True);
                     if (net_active != None) {
@@ -647,10 +1035,18 @@ namespace easy3d {
                     x11_.flush(display_);
                 }
 
+                void attach_window(Window window) {
+                    if (window == active_)
+                        return;
+                    x11_.set_transient_for_hint(display_, window, active_);
+                    activate(window);
+                }
+
                 const x11_api &x11_;
                 Display *display_;
                 Window root_;
                 Window active_;
+                bool owns_display_;
             };
 
             // Runs a helper directly (without a shell) and collects its standard output. Some
@@ -692,8 +1088,8 @@ namespace easy3d {
             // Runs a helper and collects its standard output. The exit code is -1 if the helper
             // could not be run at all.
             int run(const std::vector<std::string> &command, std::string &output,
-                    const std::string &title) {
-                parent_hint hint;
+                    const std::string &title, const WindowHandle &parent) {
+                parent_hint hint(parent);
                 int fd = -1;
                 const pid_t pid = start_process(command, fd);
                 if (pid < 0)
@@ -737,6 +1133,7 @@ namespace easy3d {
                 do {
                     waited = waitpid(pid, &status, 0);
                 } while (waited < 0 && errno == EINTR);
+                hint.restore_parent();
                 if (waited < 0 || !WIFEXITED(status))
                     return -1;
                 return WEXITSTATUS(status);
@@ -823,7 +1220,8 @@ namespace easy3d {
                     const std::string &title,
                     const std::string &message,
                     Type type,
-                    const std::vector<std::string> &buttons) {
+                    const std::vector<std::string> &buttons,
+                    const WindowHandle &parent) {
                 const helper_program &helper = desktop_helper();
                 if (helper.executable.empty() || buttons.empty())
                     return -1;
@@ -876,7 +1274,7 @@ namespace easy3d {
                 }
 
                 std::string output;
-                const int code = run(command, output, title);
+                const int code = run(command, output, title, parent);
                 if (code < 0)
                     return -1;
                 if (buttons.size() == 1)
@@ -898,10 +1296,11 @@ namespace easy3d {
 
         std::vector<std::string> open(
                 const std::string &title,
-                const std::string &default_directory,
+                const std::string &default_dir,
                 const std::vector<std::string> &filters,
                 bool multiple) {
             std::vector<std::string> files;
+            const WindowHandle parent = active_window();
             const helper_program &helper = desktop_helper();
             if (helper.executable.empty())
                 return files;
@@ -909,7 +1308,7 @@ namespace easy3d {
             std::vector<std::string> command{helper.executable};
             if (helper.kdialog_style) {
                 command.push_back("--getopenfilename");
-                command.push_back(default_directory);
+                command.push_back(default_dir);
                 command.push_back(kdialog_filters(filters));
                 command.push_back("--title");
                 command.push_back(title);
@@ -922,8 +1321,8 @@ namespace easy3d {
                 command.push_back("--modal");
                 command.push_back("--title");
                 command.push_back(title);
-                if (!default_directory.empty())
-                    command.push_back("--filename=" + default_directory);
+                if (!default_dir.empty())
+                    command.push_back("--filename=" + default_dir);
                 zenity_filters(command, filters);
                 if (multiple) {
                     command.push_back("--separator=\n");
@@ -932,7 +1331,7 @@ namespace easy3d {
             }
 
             std::string output;
-            if (run(command, output, title) != 0) // a cancelled dialog exits with a non-zero code
+            if (run(command, output, title, parent) != 0) // a cancelled dialog exits with a non-zero code
                 return files;
             return selected_files(output);
         }
@@ -947,6 +1346,7 @@ namespace easy3d {
             // dialog asks by itself, so only the signature shared with the other platforms
             // carries the flag.
             (void) confirm_overwrite;
+            const WindowHandle parent = active_window();
 
             const helper_program &helper = desktop_helper();
             if (helper.executable.empty())
@@ -971,13 +1371,16 @@ namespace easy3d {
             }
 
             std::string output;
-            if (run(command, output, title) != 0)
+            if (run(command, output, title, parent) != 0)
                 return std::string();
             return selected_path(output);
         }
 
 
-        std::string open_folder(const std::string &title, const std::string &default_directory) {
+        std::string open_folder(
+                const std::string &title,
+                const std::string &default_dir) {
+            const WindowHandle parent = active_window();
             const helper_program &helper = desktop_helper();
             if (helper.executable.empty())
                 return std::string();
@@ -985,7 +1388,7 @@ namespace easy3d {
             std::vector<std::string> command{helper.executable};
             if (helper.kdialog_style) {
                 command.push_back("--getexistingdirectory");
-                command.push_back(default_directory);
+                command.push_back(default_dir);
                 command.push_back("--title");
                 command.push_back(title);
             } else {
@@ -994,12 +1397,12 @@ namespace easy3d {
                 command.push_back("--modal");
                 command.push_back("--title");
                 command.push_back(title);
-                if (!default_directory.empty())
-                    command.push_back("--filename=" + default_directory);
+                if (!default_dir.empty())
+                    command.push_back("--filename=" + default_dir);
             }
 
             std::string output;
-            if (run(command, output, title) != 0)
+            if (run(command, output, title, parent) != 0)
                 return std::string();
             return selected_path(output);
         }
@@ -1031,25 +1434,61 @@ namespace easy3d {
 
         std::string open(
                 const std::string &title,
-                const std::string &default_directory,
+                const std::string &default_dir,
                 const std::vector<std::string> &filters) {
-            const std::vector<std::string> files = open(title, default_directory, filters, false);
+            const std::vector<std::string> files = open(title, default_dir, filters, false);
             return files.empty() ? std::string() : files.front();
         }
 
 
-        Response message(const std::string &title, const std::string &message, Choice choice, Type type) {
+        Response message(
+                const std::string &title,
+                const std::string &message,
+                Choice choice,
+                Type type) {
+            const WindowHandle parent = active_window();
             const int count = detail::button_count(choice);
             std::vector<std::string> buttons;
             buttons.reserve(count);
             for (int i = 0; i < count; ++i)
                 buttons.push_back(detail::button_label(choice, i));
 
-            const int pressed = alert(title, message, type, buttons);
+            const int pressed = alert(title, message, type, buttons, parent);
             if (pressed >= 0 && pressed < count)
                 return detail::response_of(choice, pressed);
             return Response::cancel;
         }
+
+
+        WindowHandle active_window() {
+            const x11_api &api = x11_api::instance();
+            if (!api.valid())
+                return WindowHandle();
+            Display *display = api.open_display(nullptr);
+            if (!display)
+                return WindowHandle();
+            const Window root = DefaultRootWindow(display);
+            const Atom atom = api.intern_atom(display, "_NET_ACTIVE_WINDOW", True);
+            Window xid = None;
+            if (atom != None) {
+                Atom type = None;
+                int format = 0;
+                unsigned long count = 0, after = 0;
+                unsigned char *data = nullptr;
+                if (api.get_window_property(display, root, atom, 0, 1, False, XA_WINDOW,
+                                            &type, &format, &count, &after, &data) == Success && data) {
+                    if (format == 32 && count > 0)
+                        xid = *reinterpret_cast<Window *>(data);
+                    api.free_memory(data);
+                }
+            }
+            api.close_display(display);
+            if (xid != None)
+                return WindowHandle(WindowSystem::x11,
+                        reinterpret_cast<void *>(static_cast<uintptr_t>(xid)));
+            return WindowHandle();
+        }
+
 
     } // namespace dialog
 

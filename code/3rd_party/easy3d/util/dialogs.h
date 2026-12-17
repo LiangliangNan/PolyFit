@@ -1,5 +1,5 @@
 /** \cond LICENSE
- * Copyright (C) 2015 Liangliang Nan <liangliang.nan@gmail.com>
+ * Copyright (C) 2015-present Liangliang Nan <liangliang.nan@gmail.com>
  * https://3d.bk.tudelft.nl/liangliang/
  *
  * This file is part of Easy3D. If it is useful in your research/work,
@@ -40,7 +40,7 @@ namespace easy3d
         /**
          * \brief Open a native file open dialog.
          * \param title The title of the dialog, e.g., "Please choose the file(s) to open".
-         * \param default_directory The default directory, e.g.,
+         * \param default_dir The default directory, e.g.,
          *                             file_system::append_path(resource::directory(), "data/").
          * \param filters The accepted file filters. A filter lists the patterns it accepts in
          *              parentheses, e.g.,
@@ -54,7 +54,7 @@ namespace easy3d
          */
         std::vector<std::string> open(
                 const std::string& title,
-                const std::string& default_directory,
+                const std::string& default_dir,
                 const std::vector<std::string>& filters,
                 bool multiple
                 );
@@ -62,7 +62,7 @@ namespace easy3d
         /**
          * \brief Open a native file open dialog.
          * \param title The title of the dialog, e.g., "Please choose a file to open".
-         * \param default_directory The default directory, e.g.,
+         * \param default_dir The default directory, e.g.,
          *                             file_system::append_path(resource::directory(), "data/").
          * \param filters The accepted file filters, each listing the patterns it accepts in
          *                parentheses, e.g.,
@@ -75,7 +75,7 @@ namespace easy3d
          */
         std::string open(
                 const std::string& title = "Please choose a file to open",
-                const std::string& default_directory = "",
+                const std::string& default_dir = "",
                 const std::vector<std::string>& filters = { "All Files (*.*)" }
                 );
 
@@ -109,12 +109,12 @@ namespace easy3d
         /**
          * \brief Open a folder dialog.
          * \param title The title of the dialog, e.g., "Please choose a folder".
-         * \param default_directory The suggested directory, e.g., /project/data/
+         * \param default_dir The suggested directory, e.g., /project/data/
          * \return The chosen folder (empty if no folder was chosen).
          */
         std::string open_folder(
                 const std::string& title = "Please choose a folder",
-                const std::string& default_directory = ""
+                const std::string& default_dir = ""
                 );
 
         // -----------------------------------------------------------------------------
